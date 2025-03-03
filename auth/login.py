@@ -9,6 +9,8 @@ from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi.templating import Jinja2Templates
+from fastapi.responses import HTMLResponse
 from jose import JWTError, jwt
 from pydantic import BaseModel, EmailStr, constr, validator
 
@@ -17,8 +19,9 @@ from auth.signup import get_db_connection, SECRET_KEY, ALGORITHM
 # Load environment variables
 load_dotenv()
 
-# Initialize router
+# Initialize router and templates
 router = APIRouter(prefix="/auth", tags=["auth"])
+templates = Jinja2Templates(directory="templates")
 
 # OAuth2 scheme
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
@@ -384,8 +387,9 @@ async def initiate_account_deletion(
         cursor.close()
         conn.close()
 
-@router.post("/delete-account/confirm")
+@router.post("/delete-account/confirm", response_class=HTMLResponse)
 async def confirm_account_deletion(
+    request: Request,
     request_data: ConfirmDeleteRequest,
     current_user = Depends(get_current_user)
 ):
@@ -426,7 +430,14 @@ async def confirm_account_deletion(
         
         conn.commit()
         
-        return {"message": "Account successfully deleted"}
+        # Return deletion confirmation page
+        return templates.TemplateResponse(
+            "account_deleted.html",
+            {
+                "request": request,
+                "home_url": str(request.base_url)
+            }
+        )
         
     except HTTPException:
         raise

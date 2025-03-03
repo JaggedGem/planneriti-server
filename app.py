@@ -1,13 +1,20 @@
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.templating import Jinja2Templates
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
+import os
 
 # Import authentication routers
 from auth.signup import router as signup_router
 from auth.login import router as login_router
 
 app = FastAPI(title="PlannerITI API Server")
+
+# Configure templates
+templates = Jinja2Templates(directory="templates")
 
 # Security headers middleware
 @app.middleware("http")
@@ -18,7 +25,8 @@ async def add_security_headers(request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    response.headers["Content-Security-Policy"] = "default-src 'self'"
+    # Update CSP to allow inline styles since our templates use them
+    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'"
     return response
 
 # CORS middleware

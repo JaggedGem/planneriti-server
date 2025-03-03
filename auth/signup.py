@@ -9,6 +9,8 @@ from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
 from fastapi.security import OAuth2PasswordBearer
+from fastapi.templating import Jinja2Templates
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, validator, constr
 from jose import JWTError, jwt
 from email_validator import validate_email, EmailNotValidError
@@ -16,8 +18,9 @@ from email_validator import validate_email, EmailNotValidError
 # Load environment variables
 load_dotenv()
 
-# Initialize router
+# Initialize router and templates
 router = APIRouter(prefix="/auth", tags=["auth"])
+templates = Jinja2Templates(directory="templates")
 
 # JWT settings
 SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_hex(32)
@@ -171,8 +174,8 @@ async def signup(user_data: UserCreate, request: Request):
         cursor.close()
         conn.close()
 
-@router.get("/verify-email")
-async def verify_email(token: str = Query(...)):
+@router.get("/verify-email", response_class=HTMLResponse)
+async def verify_email(request: Request, token: str = Query(...)):
     """Verify user's email address using the verification token."""
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -194,7 +197,14 @@ async def verify_email(token: str = Query(...)):
             )
         
         if user["is_verified"]:
-            return {"message": "Email already verified"}
+            # Return already verified template
+            return templates.TemplateResponse(
+                "email_verified.html",
+                {
+                    "request": request,
+                    "login_url": str(request.base_url) + "login"
+                }
+            )
         
         # Update user as verified and remove verification token
         cursor.execute("""
@@ -206,10 +216,14 @@ async def verify_email(token: str = Query(...)):
         
         conn.commit()
         
-        return {
-            "message": "Email verified successfully",
-            "email": user["email"]
-        }
+        # Return success template
+        return templates.TemplateResponse(
+            "email_verified.html",
+            {
+                "request": request,
+                "login_url": str(request.base_url) + "login"
+            }
+        )
         
     except HTTPException:
         raise
