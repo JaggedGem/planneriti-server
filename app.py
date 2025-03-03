@@ -9,15 +9,12 @@ class DataPayload(BaseModel):
 
 @app.get("/")
 def home():
-    return {"message": "Welcome to the basic FastAPI server!"}
+    return {"message": "PlannerITI API"}
 
-@app.get("/api/hello")
-def hello(name: str = "World"):
-    return {"message": f"Hello, {name}!"}
 
-@app.post("/api/data")
-def receive_data(payload: DataPayload):
-    return {"received": payload.data, "status": "success"}
+@app.head("/api/keepalive")
+def keepalive():
+    return {"status": "alive"}
 
 if __name__ == "__main__":
     import uvicorn

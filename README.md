@@ -51,3 +51,21 @@ curl -X POST -H "Content-Type: application/json" -d '{"data": {"key": "value"}}'
 ```
 
 Visit http://localhost:5000/docs for interactive API documentation.
+
+## Production Deployment
+
+For production environments, use Gunicorn with Uvicorn workers:
+
+```bash
+gunicorn app:app -w 4 -k uvicorn.workers.UvicornWorker -b 0.0.0.0:5000
+```
+
+Configuration options:
+- `-w 4`: Number of worker processes (2-4 x NUM_CORES recommended)
+- `-k uvicorn.workers.UvicornWorker`: Use Uvicorn's worker class
+- `-b 0.0.0.0:5000`: Bind address and port
+
+For better reliability, you can also use Hypercorn:
+```bash
+hypercorn app:app -w 4 -b 0.0.0.0:5000
+```
