@@ -2,15 +2,18 @@ from fastapi import FastAPI, Depends, Request, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 import os
 from dotenv import load_dotenv
 
 # Import authentication routers
 from auth.signup import router as signup_router
 from auth.login import router as login_router
+from auth.admin_auth import admin_auth
+# Import schedule utilities
+from utils.schedule_utils import get_schedule, save_schedule, DEFAULT_SCHEDULE
 
 # Load environment variables
 load_dotenv()
@@ -29,7 +32,8 @@ async def validate_token(request: Request, call_next):
         "/auth/verify-email",
         "/auth/get-salt",
         "/auth/reset-password",
-        "/auth/delete-account/confirm"
+        "/auth/delete-account/confirm",
+        "/api/schedule"  # Make schedule endpoint publicly accessible
     ]
     
     # Check if the current path is in the unprotected list
@@ -78,6 +82,9 @@ app.include_router(login_router)
 class DataPayload(BaseModel):
     data: Dict[str, Any]
 
+class SchedulePayload(BaseModel):
+    schedule: List[Dict[str, Any]]
+
 @app.get("/")
 def home():
     return {"message": "PlannerITI API"}
@@ -85,6 +92,48 @@ def home():
 @app.head("/api/keepalive")
 def keepalive():
     return {"status": "alive"}
+
+# Public schedule endpoint - accessible to everyone
+@app.get("/api/schedule")
+def get_public_schedule():
+    """Get the current schedule in the required format"""
+    schedule = get_schedule()
+    return schedule
+
+# Admin panel for schedule management
+@app.get("/admin/schedule-panel", response_class=HTMLResponse)
+def schedule_admin_panel(username: str = Depends(admin_auth)):
+    """Admin panel for managing schedule"""
+    return templates.TemplateResponse(
+        "schedule_admin.html", 
+        {"request": {}, "schedule": get_schedule()}
+    )
+
+# Update schedule endpoint (admin only)
+@app.post("/admin/schedule")
+def update_schedule(payload: SchedulePayload, username: str = Depends(admin_auth)):
+    """Update the schedule with custom times"""
+    success = save_schedule(payload.schedule)
+    if success:
+        return {"message": "Schedule updated successfully", "schedule": get_schedule()}
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid schedule format"
+        )
+
+# Reset schedule to default (admin only)
+@app.post("/admin/schedule/reset")
+def reset_schedule(username: str = Depends(admin_auth)):
+    """Reset the schedule to default"""
+    success = save_schedule(DEFAULT_SCHEDULE)
+    if success:
+        return {"message": "Schedule reset to default", "schedule": get_schedule()}
+    else:
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to reset schedule"
+        )
 
 if __name__ == "__main__":
     import uvicorn

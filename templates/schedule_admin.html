@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Schedule Management - PlannerITI</title>
+    <style>
+        :root {
+            --bg-primary: #121212;
+            --bg-secondary: #1e1e1e;
+            --accent-color: #6200ee;
+            --accent-light: #9d46ff;
+            --text-primary: #ffffff;
+            --text-secondary: #b0b0b0;
+            --success-color: #03DAC5;
+            --error-color: #CF6679;
+            --border-radius: 8px;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        body {
+            background-color: var(--bg-primary);
+            color: var(--text-primary);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 2rem;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 800px;
+            background-color: var(--bg-secondary);
+            border-radius: var(--border-radius);
+            padding: 2rem;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+            animation: fadeIn 0.5s ease-in-out;
+        }
+
+        header {
+            margin-bottom: 2rem;
+            text-align: center;
+        }
+
+        h1 {
+            font-size: 2rem;
+            margin-bottom: 0.5rem;
+            color: var(--text-primary);
+        }
+
+        .subtitle {
+            color: var(--text-secondary);
+        }
+
+        .schedule-form {
+            display: flex;
+            flex-direction: column;
+            gap: 1.5rem;
+        }
+
+        .period-card {
+            background-color: rgba(255, 255, 255, 0.05);
+            border-radius: var(--border-radius);
+            padding: 1.5rem;
+            transition: all 0.2s ease;
+        }
+
+        .period-card:hover {
+            background-color: rgba(255, 255, 255, 0.08);
+            transform: translateY(-2px);
+        }
+
+        .period-header {
+            font-weight: bold;
+            margin-bottom: 1rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .period-number {
+            padding: 0.25rem 0.75rem;
+            background-color: var(--accent-color);
+            border-radius: 50px;
+            font-size: 0.9rem;
+        }
+
+        .time-inputs {
+            display: flex;
+            gap: 1rem;
+            flex-wrap: wrap;
+        }
+
+        .time-group {
+            flex: 1;
+            min-width: 200px;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 0.5rem;
+            color: var(--text-secondary);
+            font-size: 0.9rem;
+        }
+
+        input[type="time"] {
+            width: 100%;
+            padding: 0.75rem;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: var(--border-radius);
+            background-color: rgba(0, 0, 0, 0.2);
+            color: var(--text-primary);
+            font-size: 1rem;
+            outline: none;
+            transition: all 0.2s;
+        }
+
+        input[type="time"]:focus {
+            border-color: var(--accent-color);
+            box-shadow: 0 0 0 2px rgba(98, 0, 238, 0.2);
+        }
+
+        .actions {
+            margin-top: 2rem;
+            display: flex;
+            justify-content: center;
+            gap: 1rem;
+        }
+
+        .btn {
+            padding: 0.75rem 1.5rem;
+            border: none;
+            border-radius: var(--border-radius);
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .btn-primary {
+            background-color: var(--accent-color);
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background-color: var(--accent-light);
+            transform: translateY(-2px);
+        }
+
+        .btn-reset {
+            background-color: transparent;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: var(--text-secondary);
+        }
+
+        .btn-reset:hover {
+            background-color: rgba(255, 255, 255, 0.05);
+        }
+
+        .notification {
+            position: fixed;
+            top: 2rem;
+            right: 2rem;
+            padding: 1rem 1.5rem;
+            border-radius: var(--border-radius);
+            font-weight: 500;
+            opacity: 0;
+            transform: translateY(-10px);
+            transition: all 0.3s ease;
+            z-index: 100;
+            max-width: 300px;
+        }
+
+        .notification.success {
+            background-color: var(--success-color);
+            color: #000;
+        }
+
+        .notification.error {
+            background-color: var(--error-color);
+            color: #000;
+        }
+
+        .notification.show {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        .api-info {
+            margin-top: 3rem;
+            text-align: center;
+            color: var(--text-secondary);
+            font-size: 0.9rem;
+        }
+
+        .api-endpoint {
+            display: inline-block;
+            margin-top: 0.5rem;
+            padding: 0.5rem 1rem;
+            background-color: rgba(0, 0, 0, 0.2);
+            border-radius: var(--border-radius);
+            font-family: monospace;
+        }
+
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        @media (max-width: 600px) {
+            .container {
+                padding: 1.5rem;
+            }
+
+            .time-inputs {
+                flex-direction: column;
+                gap: 0.5rem;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Schedule Management</h1>
+            <p class="subtitle">Configure custom time periods for your school schedule</p>
+        </header>
+
+        <form id="scheduleForm" class="schedule-form">
+            {% for period in schedule %}
+            <div class="period-card">
+                <div class="period-header">
+                    <span>Period</span>
+                    <span class="period-number">{{ period.period }}</span>
+                </div>
+                <div class="time-inputs">
+                    <div class="time-group">
+                        <label for="start{{ period.period }}">Start Time</label>
+                        <input type="time" id="start{{ period.period }}" name="start{{ period.period }}" value="{{ period.starttime }}" required>
+                    </div>
+                    <div class="time-group">
+                        <label for="end{{ period.period }}">End Time</label>
+                        <input type="time" id="end{{ period.period }}" name="end{{ period.period }}" value="{{ period.endtime }}" required>
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+
+            <div class="actions">
+                <button type="button" id="resetBtn" class="btn btn-reset">Reset to Default</button>
+                <button type="submit" class="btn btn-primary">Save Schedule</button>
+            </div>
+        </form>
+
+        <div class="api-info">
+            <p>The schedule can be accessed via the API at:</p>
+            <div class="api-endpoint">/api/schedule</div>
+        </div>
+    </div>
+
+    <div id="notification" class="notification"></div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const scheduleForm = document.getElementById('scheduleForm');
+            const resetBtn = document.getElementById('resetBtn');
+            const notification = document.getElementById('notification');
+
+            scheduleForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                
+                // Collect form data
+                const formData = {};
+                for (let i = 0; i < 5; i++) {
+                    formData[`period${i}`] = {
+                        period: i,
+                        starttime: document.getElementById(`start${i}`).value,
+                        endtime: document.getElementById(`end${i}`).value
+                    };
+                }
+
+                try {
+                    const response = await fetch('/admin/schedule', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({
+                            schedule: Object.values(formData)
+                        })
+                    });
+
+                    if (response.ok) {
+                        showNotification('Schedule updated successfully!', 'success');
+                    } else {
+                        const data = await response.json();
+                        showNotification(data.detail || 'Failed to update schedule', 'error');
+                    }
+                } catch (error) {
+                    showNotification('An error occurred, please try again', 'error');
+                    console.error(error);
+                }
+            });
+
+            resetBtn.addEventListener('click', async () => {
+                try {
+                    const response = await fetch('/admin/schedule/reset', {
+                        method: 'POST',
+                    });
+
+                    if (response.ok) {
+                        const data = await response.json();
+                        updateFormValues(data.schedule);
+                        showNotification('Schedule reset to default!', 'success');
+                    } else {
+                        showNotification('Failed to reset schedule', 'error');
+                    }
+                } catch (error) {
+                    showNotification('An error occurred, please try again', 'error');
+                    console.error(error);
+                }
+            });
+
+            function updateFormValues(schedule) {
+                schedule.forEach(period => {
+                    document.getElementById(`start${period.period}`).value = period.starttime;
+                    document.getElementById(`end${period.period}`).value = period.endtime;
+                });
+            }
+
+            function showNotification(message, type) {
+                notification.textContent = message;
+                notification.className = `notification ${type} show`;
+                
+                setTimeout(() => {
+                    notification.className = 'notification';
+                }, 4000);
+            }
+        });
+    </script>
+</body>
+</html>
