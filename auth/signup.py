@@ -15,9 +15,6 @@ from pydantic import BaseModel, EmailStr, validator, constr
 from jose import JWTError, jwt
 from email_validator import validate_email, EmailNotValidError
 
-# Import the email service
-from utils.email_service import email_service
-
 # Load environment variables
 load_dotenv()
 
@@ -28,6 +25,7 @@ templates = Jinja2Templates(directory="templates")
 # JWT settings
 SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_hex(32)
 ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
 # Database connection from .env
 def get_db_connection():
@@ -75,10 +73,14 @@ class Token(BaseModel):
     access_token: str
     token_type: str
 
-def create_access_token(data: dict):
-    """Create a JWT access token without expiration."""
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+    """Create a JWT access token with expiration."""
     to_encode = data.copy()
-    # No expiration date for tokens
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
@@ -151,30 +153,14 @@ async def signup(user_data: UserCreate, request: Request):
         # Generate verification URL
         verification_url = f"{request.base_url}auth/verify-email?token={verification_token}"
         
-        # Send verification email
-        email_result = email_service.send_verification_email(
-            to_email=user_data.email,
-            verification_url=verification_url
-        )
-        
-        # Return appropriate response based on environment
-        is_development = os.getenv("DEBUG", "True").lower() == "true"
-        
-        if is_development:
-            # For development, include the verification URL in the response
-            return {
-                "message": "User registration successful. Please verify your email.",
-                "user_id": new_user["id"],
-                "email": new_user["email"],
-                "verification_url": verification_url
-            }
-        else:
-            # For production, don't include the verification URL
-            return {
-                "message": "User registration successful. Please check your email for verification instructions.",
-                "user_id": new_user["id"],
-                "email": new_user["email"]
-            }
+        # In production, send this URL via email
+        # For development, we'll return it in the response
+        return {
+            "message": "User registration successful. Please verify your email.",
+            "user_id": new_user["id"],
+            "email": new_user["email"],
+            "verification_url": verification_url
+        }
     
     except HTTPException:
         raise
@@ -289,24 +275,12 @@ async def resend_verification(email: EmailStr, request: Request):
         # Generate verification URL
         verification_url = f"{request.base_url}auth/verify-email?token={new_token}"
         
-        # Send verification email
-        email_result = email_service.send_verification_email(
-            to_email=email,
-            verification_url=verification_url
-        )
-        
-        # Return appropriate response based on environment
-        is_development = os.getenv("DEBUG", "True").lower() == "true"
-        
-        if is_development:
-            return {
-                "message": "New verification link generated and sent to your email",
-                "verification_url": verification_url
-            }
-        else:
-            return {
-                "message": "New verification link generated and sent to your email"
-            }
+        # In production, send this URL via email
+        # For development, we'll return it in the response
+        return {
+            "message": "New verification link generated",
+            "verification_url": verification_url
+        }
         
     except Exception as e:
         conn.rollback()
