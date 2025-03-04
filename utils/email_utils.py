@@ -2,8 +2,12 @@ import os
 from sendgrid import SendGridAPIClient
 from sendgrid.helpers.mail import Mail
 from dotenv import load_dotenv
+from fastapi.templating import Jinja2Templates
 
 load_dotenv()
+
+# Initialize templates
+templates = Jinja2Templates(directory="templates")
 
 def send_email(to_email: str, subject: str, html_content: str):
     """Send an email using SendGrid."""
@@ -38,3 +42,21 @@ def send_verification_email(to_email: str, verification_url: str):
     <p>If you didn't create a PlannerITI account, you can safely ignore this email.</p>
     """
     return send_email(to_email, subject, html_content)
+
+def send_password_reset_email(to_email: str, reset_url: str):
+    """Send a password reset email using the HTML template."""
+    try:
+        # Render the HTML template
+        html_content = templates.get_template("reset_password_email.html").render(
+            reset_url=reset_url
+        )
+        
+        subject = "Reset Your PlannerITI Password"
+        return send_email(to_email, subject, html_content)
+        
+    except Exception as e:
+        return {
+            "status_code": 500,
+            "success": False,
+            "error": str(e)
+        }

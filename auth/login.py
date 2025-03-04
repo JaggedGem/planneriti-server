@@ -15,6 +15,7 @@ from jose import JWTError, jwt
 from pydantic import BaseModel, EmailStr, constr, validator
 
 from auth.signup import get_db_connection, SECRET_KEY, ALGORITHM
+from utils.email_utils import send_password_reset_email
 
 # Load environment variables
 load_dotenv()
@@ -192,9 +193,9 @@ class ForgotPasswordRequest(BaseModel):
 class ResetPasswordRequest(BaseModel):
     token: str
     password_hash: str  # Pre-hashed password
+    confirm_password_hash: str  # Pre-hashed password confirmation
     salt: str  # New salt for the password
-    confirm_password_hash: str
-    
+
     @validator('confirm_password_hash')
     def passwords_match(cls, v, values, **kwargs):
         if 'password_hash' in values and v != values['password_hash']:
@@ -241,20 +242,64 @@ async def forgot_password(request_data: ForgotPasswordRequest, request: Request)
         """, (reset_token, token_expires, user["id"]))
         
         conn.commit()
+
+        # Generate reset URL
+        reset_url = f"{request.base_url}auth/reset-password?token={reset_token}"
         
-        # In production, send this token via email
-        # For development, return it in response
+        # Send the password reset email
+        email_result = send_password_reset_email(user["email"], reset_url)
+        
+        if not email_result["success"]:
+            # Log the error but don't expose it to the user
+            print(f"Failed to send reset email: {email_result.get('error')}")
+            
+        # Always return the same message to prevent user enumeration
         return {
-            "message": "Password reset instructions have been sent to your email.",
-            "reset_token": reset_token  # For development only, in production send via email
+            "message": "If a verified account exists for this email, you will receive a password reset link."
         }
         
     except Exception as e:
         conn.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="An error occurred while processing your request"
+        # Log the error but don't expose it
+        print(f"Error in forgot_password: {str(e)}")
+        return {
+            "message": "If a verified account exists for this email, you will receive a password reset link."
+        }
+    finally:
+        cursor.close()
+        conn.close()
+
+@router.get("/reset-password")
+async def reset_password_page(request: Request, token: str = Query(...)):
+    """Serve the reset password page."""
+    # Verify token exists and is not expired
+    conn = get_db_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    
+    try:
+        cursor.execute("""
+            SELECT reset_token_expires
+            FROM users 
+            WHERE reset_token = %s
+        """, (token,))
+        
+        user = cursor.fetchone()
+        
+        if not user or user["reset_token_expires"] < datetime.utcnow():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired reset token"
+            )
+        
+        # Render the reset password page with the token
+        return templates.TemplateResponse(
+            "reset_password.html",
+            {
+                "request": request,
+                "token": token
+            }
         )
+        
     finally:
         cursor.close()
         conn.close()
@@ -266,7 +311,7 @@ async def reset_password(reset_data: ResetPasswordRequest):
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
     try:
-        # Find user with this reset token - handle the expiry check separately
+        # Find user with this reset token
         cursor.execute("""
             SELECT id, email, reset_token_expires
             FROM users 
@@ -278,14 +323,21 @@ async def reset_password(reset_data: ResetPasswordRequest):
         if not user:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid or expired reset token"
+                detail="Invalid reset token"
             )
             
-        # Check if token has expired separately
+        # Check if token has expired
         if not user["reset_token_expires"] or user["reset_token_expires"] < datetime.utcnow():
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid or expired reset token"
+                detail="Reset token has expired"
+            )
+        
+        # Verify that password hashes match (double-check)
+        if reset_data.password_hash != reset_data.confirm_password_hash:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Password hashes do not match"
             )
         
         # Update password hash and salt, clear reset token
