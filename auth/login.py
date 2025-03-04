@@ -191,7 +191,6 @@ class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 
 class ResetPasswordRequest(BaseModel):
-    token: str
     password_hash: str  # Pre-hashed password
     confirm_password_hash: str  # Pre-hashed password confirmation
     salt: str  # New salt for the password
@@ -305,7 +304,7 @@ async def reset_password_page(request: Request, token: str = Query(...)):
         conn.close()
 
 @router.post("/reset-password")
-async def reset_password(reset_data: ResetPasswordRequest):
+async def reset_password(reset_data: ResetPasswordRequest, token: str = Query(...)):
     """Reset password using the reset token."""
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -316,7 +315,7 @@ async def reset_password(reset_data: ResetPasswordRequest):
             SELECT id, email, reset_token_expires
             FROM users 
             WHERE reset_token = %s
-        """, (reset_data.token,))
+        """, (token,))
         
         user = cursor.fetchone()
         
