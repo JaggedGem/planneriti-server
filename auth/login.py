@@ -15,6 +15,7 @@ from jose import JWTError, jwt
 from pydantic import BaseModel, EmailStr, constr, validator
 
 from auth.signup import get_db_connection, SECRET_KEY, ALGORITHM
+from utils.email_service import email_service
 
 # Load environment variables
 load_dotenv()
@@ -34,15 +35,10 @@ class Token(BaseModel):
 class TokenData(BaseModel):
     email: Optional[str] = None
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
-    """Create a JWT access token with expiration."""
+def create_access_token(data: dict):
+    """Create a JWT access token without expiration."""
     to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        # Set a very long expiration period (10 years)
-        expire = datetime.utcnow() + timedelta(days=3650)
-    to_encode.update({"exp": expire})
+    # No expiration date for tokens
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
@@ -55,7 +51,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
     )
     
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"verify_exp": False})
         email: str = payload.get("sub")
         if email is None:
             raise credentials_exception
@@ -155,10 +151,9 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
         )
         conn.commit()
         
-        # Create access token with very long expiration (10 years)
+        # Create access token with no expiration
         access_token = create_access_token(
-            data={"sub": user["email"]},
-            # No expires_delta means it will use the default 10-year period
+            data={"sub": user["email"]}
         )
         
         return {"access_token": access_token, "token_type": "bearer"}
@@ -242,12 +237,29 @@ async def forgot_password(request_data: ForgotPasswordRequest, request: Request)
         
         conn.commit()
         
-        # In production, send this token via email
-        # For development, return it in response
-        return {
-            "message": "Password reset instructions have been sent to your email.",
-            "reset_token": reset_token  # For development only, in production send via email
-        }
+        # Generate reset URL - in a real app this would point to a frontend page
+        # but for this example we'll just use a direct API endpoint
+        reset_url = f"{request.base_url.scheme}://{request.base_url.netloc}/reset-password?token={reset_token}"
+        
+        # Send password reset email
+        email_result = email_service.send_password_reset_email(
+            to_email=request_data.email,
+            reset_url=reset_url
+        )
+        
+        # Return appropriate response based on environment
+        is_development = os.getenv("DEBUG", "True").lower() == "true"
+        
+        if is_development:
+            return {
+                "message": "Password reset instructions have been sent to your email.",
+                "reset_token": reset_token,  # For development only
+                "reset_url": reset_url       # For development only
+            }
+        else:
+            return {
+                "message": "Password reset instructions have been sent to your email."
+            }
         
     except Exception as e:
         conn.rollback()
@@ -326,7 +338,8 @@ class ConfirmDeleteRequest(BaseModel):
 @router.post("/delete-account/initiate")
 async def initiate_account_deletion(
     request_data: InitiateDeleteRequest, 
-    current_user = Depends(get_current_user)
+    current_user = Depends(get_current_user),
+    request: Request = None
 ):
     """Initiate account deletion by generating a deletion confirmation token."""
     conn = get_db_connection()
@@ -336,7 +349,7 @@ async def initiate_account_deletion(
         # Verify the password matches
         cursor.execute(
             """
-            SELECT id, password_hash 
+            SELECT id, email, password_hash 
             FROM users 
             WHERE id = %s AND password_hash = %s
             """,
@@ -368,12 +381,30 @@ async def initiate_account_deletion(
         
         conn.commit()
         
-        # In a real application, you might send an email with the token
-        return {
-            "message": "Account deletion initiated. Please confirm using the provided token.",
-            "delete_token": delete_token,
-            "expires_at": token_expires
-        }
+        # If request object provided, send confirmation email
+        if request:
+            # Create deletion confirmation URL
+            deletion_confirm_url = f"{request.base_url}auth/delete-account/confirm?token={delete_token}"
+            
+            # Send account deletion confirmation email
+            email_result = email_service.send_account_deletion_confirmation(
+                to_email=user["email"],
+                deletion_confirm_url=deletion_confirm_url
+            )
+        
+        # Return appropriate response based on environment
+        is_development = os.getenv("DEBUG", "True").lower() == "true"
+        
+        if is_development:
+            return {
+                "message": "Account deletion initiated. Please confirm using the provided token.",
+                "delete_token": delete_token,
+                "expires_at": token_expires
+            }
+        else:
+            return {
+                "message": "Account deletion initiated. Please check your email to confirm deletion."
+            }
         
     except HTTPException:
         raise
