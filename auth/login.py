@@ -372,14 +372,15 @@ class InitiateDeleteRequest(BaseModel):
     password_hash: str
 
 class ConfirmDeleteRequest(BaseModel):
-    token: str
+    token: str = Query(...)
 
 @router.post("/delete-account/initiate")
 async def initiate_account_deletion(
     request_data: InitiateDeleteRequest, 
+    request: Request,
     current_user = Depends(get_current_user)
 ):
-    """Initiate account deletion by generating a deletion confirmation token."""
+    """Initiate account deletion by sending a confirmation email."""
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
@@ -387,7 +388,7 @@ async def initiate_account_deletion(
         # Verify the password matches
         cursor.execute(
             """
-            SELECT id, password_hash 
+            SELECT id, email, password_hash 
             FROM users 
             WHERE id = %s AND password_hash = %s
             """,
@@ -418,12 +419,24 @@ async def initiate_account_deletion(
         )
         
         conn.commit()
+
+        # Generate delete confirmation URL
+        delete_url = f"{request.base_url}auth/delete-account/confirm?token={delete_token}"
         
-        # In a real application, you might send an email with the token
+        # Send the delete confirmation email
+        from utils.email_utils import send_delete_confirmation_email
+        email_result = send_delete_confirmation_email(user["email"], delete_url)
+        
+        if not email_result["success"]:
+            # Log the error but don't expose it
+            print(f"Failed to send delete confirmation email: {email_result.get('error')}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to send confirmation email"
+            )
+        
         return {
-            "message": "Account deletion initiated. Please confirm using the provided token.",
-            "delete_token": delete_token,
-            "expires_at": token_expires
+            "message": "Account deletion initiated. Please check your email for confirmation instructions."
         }
         
     except HTTPException:
@@ -438,27 +451,22 @@ async def initiate_account_deletion(
         cursor.close()
         conn.close()
 
-@router.post("/delete-account/confirm", response_class=HTMLResponse)
+@router.get("/delete-account/confirm", response_class=HTMLResponse)
 async def confirm_account_deletion(
     request: Request,
-    request_data: ConfirmDeleteRequest,
-    current_user = Depends(get_current_user)
+    token: str = Query(...)
 ):
     """Permanently delete user account after token confirmation."""
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
     try:
-        # Check token validity - avoid using datetime comparison in WHERE clause
-        cursor.execute(
-            """
-            SELECT id, reset_token, reset_token_expires
+        # Find user with this token
+        cursor.execute("""
+            SELECT id, email, reset_token, reset_token_expires
             FROM users 
-            WHERE id = %s 
-            AND reset_token = %s
-            """,
-            (current_user["id"], request_data.token)
-        )
+            WHERE reset_token = %s
+        """, (token,))
         
         user = cursor.fetchone()
         
@@ -475,18 +483,15 @@ async def confirm_account_deletion(
                 detail="Expired token"
             )
         
-        # Delete the user - two options:
-        # 1. Permanent deletion (GDPR compliant)
-        cursor.execute("DELETE FROM users WHERE id = %s", (current_user["id"],))
-        
+        # Delete the user (GDPR compliant)
+        cursor.execute("DELETE FROM users WHERE id = %s", (user["id"],))
         conn.commit()
         
-        # Return deletion confirmation page
+        # Return deletion confirmation page that will auto-close
         return templates.TemplateResponse(
             "account_deleted.html",
             {
-                "request": request,
-                "home_url": str(request.base_url)
+                "request": request
             }
         )
         

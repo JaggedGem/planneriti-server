@@ -60,3 +60,21 @@ def send_password_reset_email(to_email: str, reset_url: str):
             "success": False,
             "error": str(e)
         }
+
+def send_delete_confirmation_email(to_email: str, delete_url: str):
+    """Send a account deletion confirmation email using the HTML template."""
+    try:
+        # Render the HTML template
+        html_content = templates.get_template("account_deletion_email.html").render(
+            delete_url=delete_url
+        )
+        
+        subject = "Confirm Your PlannerITI Account Deletion"
+        return send_email(to_email, subject, html_content)
+        
+    except Exception as e:
+        return {
+            "status_code": 500,
+            "success": False,
+            "error": str(e)
+        }

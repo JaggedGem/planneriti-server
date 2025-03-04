@@ -28,7 +28,8 @@ async def validate_token(request: Request, call_next):
         "/api/keepalive",
         "/auth/verify-email",
         "/auth/get-salt",
-        "/auth/reset-password"
+        "/auth/reset-password",
+        "/auth/delete-account/confirm"
     ]
     
     # Check if the current path is in the unprotected list

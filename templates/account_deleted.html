@@ -1,74 +1,63 @@
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Account Deleted - PlannerITI</title>
     <style>
         body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background-color: #1a1a1a;
+            color: #ffffff;
             line-height: 1.6;
             margin: 0;
-            padding: 0;
-            background: #f5f7fa;
-            display: flex;
-            justify-content: center;
-            align-items: center;
             min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
         }
         .container {
-            background: white;
-            padding: 2.5rem;
-            border-radius: 10px;
-            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-            max-width: 500px;
-            width: 90%;
-            text-align: center;
+            width: 100%;
+            max-width: 400px;
             margin: 20px;
+            background-color: #2d2d2d;
+            border-radius: 8px;
+            padding: 32px;
+            text-align: center;
         }
-        .icon {
-            font-size: 48px;
-            margin-bottom: 1rem;
+        .logo {
+            margin-bottom: 24px;
         }
         h1 {
-            color: #2c3e50;
-            margin-bottom: 1rem;
-            font-size: 2rem;
+            color: #ffffff;
+            font-size: 24px;
+            margin-bottom: 16px;
         }
         p {
-            color: #5d6d7e;
-            margin-bottom: 1.5rem;
+            color: #e0e0e0;
+            margin-bottom: 24px;
         }
-        .button {
-            display: inline-block;
-            background: #3498db;
-            color: white;
-            padding: 12px 24px;
-            border-radius: 5px;
-            text-decoration: none;
-            font-weight: 500;
-            transition: background 0.3s ease;
-        }
-        .button:hover {
-            background: #2980b9;
-        }
-        @media (max-width: 480px) {
-            .container {
-                padding: 1.5rem;
-                margin: 15px;
-            }
-            h1 {
-                font-size: 1.5rem;
-            }
+        .success-icon {
+            font-size: 48px;
+            margin-bottom: 24px;
         }
     </style>
+    <script>
+        // Close the tab after 3 seconds
+        setTimeout(() => {
+            window.close();
+        }, 3000);
+    </script>
 </head>
 <body>
     <div class="container">
-        <div class="icon">👋</div>
+        <div class="logo">
+            <h1>PlannerITI</h1>
+        </div>
+        <div class="success-icon">✔️</div>
         <h1>Account Successfully Deleted</h1>
-        <p>Your PlannerITI account and all associated data have been permanently deleted. We're sorry to see you go!</p>
-        <a href="{{ home_url }}" class="button">Return to Home</a>
+        <p>Your account and all associated data have been permanently deleted.</p>
+        <p>This tab will close automatically in a few seconds.</p>
     </div>
 </body>
 </html>
