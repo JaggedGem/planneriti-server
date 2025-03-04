@@ -1,9 +1,9 @@
-from fastapi import FastAPI, Depends, Request, Header, HTTPException, Query
+from fastapi import FastAPI, Depends, Request, Header, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.security import HTTPBasicCredentials
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 import os
@@ -14,6 +14,8 @@ from dotenv import load_dotenv
 from auth.signup import router as signup_router
 from auth.login import router as login_router
 from auth.admin_auth import admin_auth
+from utils.auth_utils import security
+
 # Import schedule utilities
 from utils.schedule_utils import get_schedule, save_schedule, DEFAULT_SCHEDULE
 
@@ -36,6 +38,9 @@ async def validate_token(request: Request, call_next):
         "/auth/reset-password",
         "/auth/delete-account/confirm",
         "/api/schedule",  # Make schedule endpoint publicly accessible
+        "/admin",  # Admin login page
+        "/admin/login",  # Admin login page alternate route
+        "/admin/verify-credentials",  # Admin credentials verification endpoint
         "/admin/schedule-panel",  # Admin panel uses basic auth instead
         "/admin/schedule",  # POST endpoint uses basic auth + referer check
         "/admin/schedule/reset"  # Reset endpoint uses basic auth + referer check

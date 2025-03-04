@@ -1,12 +1,11 @@
 from fastapi import Depends, HTTPException, status, Request
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.security import HTTPBasicCredentials
 from dotenv import load_dotenv
 import os
 import secrets
+from utils.auth_utils import security
 
 load_dotenv()
-
-security = HTTPBasic()
 
 def admin_auth(credentials: HTTPBasicCredentials = Depends(security)):
     """Basic authentication for admin panel access"""
