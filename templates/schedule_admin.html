@@ -372,6 +372,11 @@
     <div id="notification" class="notification"></div>
 
     <script>
+        // Check authentication status immediately
+        if (!sessionStorage.getItem('adminCredentials')) {
+            window.location.href = '/admin/login';
+        }
+
         document.addEventListener('DOMContentLoaded', () => {
             const tabs = document.querySelectorAll('.tab');
             const daySchedules = document.querySelectorAll('.day-schedule');
@@ -379,9 +384,15 @@
             const notification = document.getElementById('notification');
             const days = ["monday", "tuesday", "wednesday", "thursday", "friday"];
             
-            // Store auth credentials from the successful initial request
-            const authHeader = document.querySelector('meta[name="auth"]')?.content;
+            // Use stored credentials for authentication
+            const authHeader = `Basic ${sessionStorage.getItem('adminCredentials')}`;
             
+            // Handle 401 responses globally
+            const handleUnauthorized = () => {
+                sessionStorage.removeItem('adminCredentials');
+                window.location.href = '/admin/login';
+            };
+
             // Tab handling
             tabs.forEach(tab => {
                 tab.addEventListener('click', () => {
@@ -432,6 +443,8 @@
 
                         if (response.ok) {
                             showNotification('Complete schedule updated successfully!', 'success');
+                        } else if (response.status === 401) {
+                            handleUnauthorized();
                         } else {
                             const data = await response.json();
                             showNotification(data.detail || 'Failed to update schedule', 'error');
@@ -461,6 +474,8 @@
                                 updateDayFormValues(day, data.schedule[day]);
                             });
                             showNotification('Complete schedule reset to default!', 'success');
+                        } else if (response.status === 401) {
+                            handleUnauthorized();
                         } else {
                             showNotification('Failed to reset schedule', 'error');
                         }

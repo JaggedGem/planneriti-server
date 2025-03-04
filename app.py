@@ -2,11 +2,12 @@ from fastapi import FastAPI, Depends, Request, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 import os
+import secrets
 from dotenv import load_dotenv
 
 # Import authentication routers
@@ -114,18 +115,55 @@ async def verify_admin_referer(request: Request):
         )
     return True
 
+# Admin login page
+@app.get("/admin", response_class=HTMLResponse)
+@app.get("/admin/login", response_class=HTMLResponse)
+async def admin_login():
+    """Admin login page"""
+    return templates.TemplateResponse(
+        "admin_login.html", 
+        {"request": {}}
+    )
+
+# Verify admin credentials
+@app.post("/admin/verify-credentials")
+async def verify_admin_credentials(credentials: HTTPBasicCredentials = Depends(security)):
+    """Verify admin credentials and return a success response if valid"""
+    admin_username = os.getenv("ADMIN_USERNAME", "admin")
+    admin_password = os.getenv("ADMIN_PASSWORD", "password")
+    
+    is_correct_username = secrets.compare_digest(credentials.username, admin_username)
+    is_correct_password = secrets.compare_digest(credentials.password, admin_password)
+    
+    if not (is_correct_username and is_correct_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    
+    return {"status": "success"}
+
 # Admin panel for schedule management
 @app.get("/admin/schedule-panel", response_class=HTMLResponse)
-def schedule_admin_panel(username: str = Depends(admin_auth), request: Request = None):
+async def schedule_admin_panel(request: Request, credentials: HTTPBasicCredentials = Depends(security)):
     """Admin panel for managing schedule"""
-    # Get the Authorization header from the request
-    auth_header = request.headers.get("Authorization", "")
+    # Verify admin credentials
+    admin_username = os.getenv("ADMIN_USERNAME", "admin")
+    admin_password = os.getenv("ADMIN_PASSWORD", "password")
+    
+    is_correct_username = secrets.compare_digest(credentials.username, admin_username)
+    is_correct_password = secrets.compare_digest(credentials.password, admin_password)
+    
+    if not (is_correct_username and is_correct_password):
+        # Redirect to login page if credentials are invalid
+        return RedirectResponse(url="/admin/login", status_code=303)
+    
     return templates.TemplateResponse(
         "schedule_admin.html", 
         {
             "request": request, 
-            "schedule": get_schedule(),
-            "auth_header": auth_header
+            "schedule": get_schedule()
         }
     )
 
