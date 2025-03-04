@@ -13,7 +13,7 @@ load_dotenv()
 # Import authentication routers
 from auth.signup import router as signup_router
 from auth.login import router as login_router
-from utils.auth_utils import get_api_key, validate_expo_client, is_public_path
+from utils.auth_utils import get_api_key, is_public_path
 
 # Configure FastAPI with production settings
 app = FastAPI(
@@ -31,9 +31,8 @@ templates = Jinja2Templates(directory="templates")
 @app.middleware("http")
 async def add_security_headers(request, call_next):
     try:
-        # Use the centralized validation function for Expo clients
-        if not validate_expo_client(request):
-            raise HTTPException(status_code=403, detail="Access restricted to Expo clients only")
+        # Removed Expo client validation - now relying only on API key auth
+        # which is handled by dependencies in the routes
             
         response = await call_next(request)
         
