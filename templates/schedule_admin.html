@@ -36,7 +36,7 @@
 
         .container {
             width: 100%;
-            max-width: 800px;
+            max-width: 900px;
             background-color: var(--bg-secondary);
             border-radius: var(--border-radius);
             padding: 2rem;
@@ -55,8 +55,55 @@
             color: var(--text-primary);
         }
 
+        h2 {
+            font-size: 1.5rem;
+            margin: 1.5rem 0 1rem;
+            color: var(--text-primary);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
         .subtitle {
             color: var(--text-secondary);
+        }
+
+        .day-badge {
+            background-color: var(--accent-color);
+            color: white;
+            font-size: 0.8rem;
+            padding: 0.25rem 0.75rem;
+            border-radius: 20px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        .schedule-tabs {
+            display: flex;
+            gap: 0.5rem;
+            margin-bottom: 2rem;
+            flex-wrap: wrap;
+        }
+
+        .tab {
+            padding: 0.75rem 1.25rem;
+            background-color: rgba(255, 255, 255, 0.05);
+            border-radius: var(--border-radius);
+            cursor: pointer;
+            transition: all 0.2s;
+            text-transform: capitalize;
+            flex: 1;
+            text-align: center;
+            min-width: 100px;
+        }
+
+        .tab:hover {
+            background-color: rgba(255, 255, 255, 0.1);
+        }
+
+        .tab.active {
+            background-color: var(--accent-color);
+            color: white;
         }
 
         .schedule-form {
@@ -65,11 +112,21 @@
             gap: 1.5rem;
         }
 
+        .day-schedule {
+            display: none;
+        }
+
+        .day-schedule.active {
+            display: block;
+            animation: fadeIn 0.3s ease-out;
+        }
+
         .period-card {
             background-color: rgba(255, 255, 255, 0.05);
             border-radius: var(--border-radius);
             padding: 1.5rem;
             transition: all 0.2s ease;
+            margin-bottom: 1rem;
         }
 
         .period-card:hover {
@@ -130,8 +187,9 @@
         .actions {
             margin-top: 2rem;
             display: flex;
-            justify-content: center;
+            justify-content: space-between;
             gap: 1rem;
+            flex-wrap: wrap;
         }
 
         .btn {
@@ -200,9 +258,15 @@
             font-size: 0.9rem;
         }
 
+        .api-endpoints {
+            margin-top: 1rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
+
         .api-endpoint {
             display: inline-block;
-            margin-top: 0.5rem;
             padding: 0.5rem 1rem;
             background-color: rgba(0, 0, 0, 0.2);
             border-radius: var(--border-radius);
@@ -229,6 +293,15 @@
                 flex-direction: column;
                 gap: 0.5rem;
             }
+            
+            .actions {
+                flex-direction: column;
+            }
+            
+            .tab {
+                font-size: 0.9rem;
+                padding: 0.6rem 0.5rem;
+            }
         }
     </style>
 </head>
@@ -236,38 +309,62 @@
     <div class="container">
         <header>
             <h1>Schedule Management</h1>
-            <p class="subtitle">Configure custom time periods for your school schedule</p>
+            <p class="subtitle">Configure custom time periods for each day of your school schedule</p>
         </header>
 
-        <form id="scheduleForm" class="schedule-form">
-            {% for period in schedule %}
-            <div class="period-card">
-                <div class="period-header">
-                    <span>Period</span>
-                    <span class="period-number">{{ period.period }}</span>
-                </div>
-                <div class="time-inputs">
-                    <div class="time-group">
-                        <label for="start{{ period.period }}">Start Time</label>
-                        <input type="time" id="start{{ period.period }}" name="start{{ period.period }}" value="{{ period.starttime }}" required>
-                    </div>
-                    <div class="time-group">
-                        <label for="end{{ period.period }}">End Time</label>
-                        <input type="time" id="end{{ period.period }}" name="end{{ period.period }}" value="{{ period.endtime }}" required>
-                    </div>
-                </div>
-            </div>
-            {% endfor %}
+        <div class="schedule-tabs">
+            <div class="tab active" data-day="monday">Monday</div>
+            <div class="tab" data-day="tuesday">Tuesday</div>
+            <div class="tab" data-day="wednesday">Wednesday</div>
+            <div class="tab" data-day="thursday">Thursday</div>
+            <div class="tab" data-day="friday">Friday</div>
+        </div>
 
-            <div class="actions">
-                <button type="button" id="resetBtn" class="btn btn-reset">Reset to Default</button>
-                <button type="submit" class="btn btn-primary">Save Schedule</button>
-            </div>
-        </form>
+        {% for day in ["monday", "tuesday", "wednesday", "thursday", "friday"] %}
+        <div id="{{ day }}-schedule" class="day-schedule {% if day == 'monday' %}active{% endif %}">
+            <h2>
+                <span>{{ day.capitalize() }} Schedule</span>
+                <span class="day-badge">{{ day[:3].upper() }}</span>
+            </h2>
+            <form id="{{ day }}Form" class="schedule-form">
+                {% for period in schedule[day] %}
+                <div class="period-card">
+                    <div class="period-header">
+                        <span>Period</span>
+                        <span class="period-number">{{ period.period }}</span>
+                    </div>
+                    <div class="time-inputs">
+                        <div class="time-group">
+                            <label for="{{ day }}_start{{ period.period }}">Start Time</label>
+                            <input type="time" id="{{ day }}_start{{ period.period }}" 
+                                name="{{ day }}_start{{ period.period }}" 
+                                value="{{ period.starttime }}" required>
+                        </div>
+                        <div class="time-group">
+                            <label for="{{ day }}_end{{ period.period }}">End Time</label>
+                            <input type="time" id="{{ day }}_end{{ period.period }}" 
+                                name="{{ day }}_end{{ period.period }}" 
+                                value="{{ period.endtime }}" required>
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+
+                <div class="actions">
+                    <button type="button" class="btn btn-reset" data-action="reset" data-day="{{ day }}">
+                        Reset {{ day.capitalize() }} Schedule
+                    </button>
+                    <button type="submit" class="btn btn-primary">Save {{ day.capitalize() }} Schedule</button>
+                </div>
+            </form>
+        </div>
+        {% endfor %}
 
         <div class="api-info">
-            <p>The schedule can be accessed via the API at:</p>
-            <div class="api-endpoint">/api/schedule</div>
+            <p>The complete schedule can be accessed via this API endpoint:</p>
+            <div class="api-endpoints">
+                <span class="api-endpoint">/api/schedule</span>
+            </div>
         </div>
     </div>
 
@@ -275,69 +372,101 @@
 
     <script>
         document.addEventListener('DOMContentLoaded', () => {
-            const scheduleForm = document.getElementById('scheduleForm');
-            const resetBtn = document.getElementById('resetBtn');
+            const tabs = document.querySelectorAll('.tab');
+            const daySchedules = document.querySelectorAll('.day-schedule');
+            const resetButtons = document.querySelectorAll('[data-action="reset"]');
             const notification = document.getElementById('notification');
-
-            scheduleForm.addEventListener('submit', async (e) => {
-                e.preventDefault();
-                
-                // Collect form data
-                const formData = {};
-                for (let i = 0; i < 5; i++) {
-                    formData[`period${i}`] = {
-                        period: i,
-                        starttime: document.getElementById(`start${i}`).value,
-                        endtime: document.getElementById(`end${i}`).value
-                    };
-                }
-
-                try {
-                    const response = await fetch('/admin/schedule', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                        },
-                        body: JSON.stringify({
-                            schedule: Object.values(formData)
-                        })
+            const days = ["monday", "tuesday", "wednesday", "thursday", "friday"];
+            
+            // Tab handling
+            tabs.forEach(tab => {
+                tab.addEventListener('click', () => {
+                    // Update active tab
+                    tabs.forEach(t => t.classList.remove('active'));
+                    tab.classList.add('active');
+                    
+                    // Show selected day schedule
+                    const day = tab.dataset.day;
+                    daySchedules.forEach(schedule => {
+                        schedule.classList.remove('active');
+                    });
+                    document.getElementById(`${day}-schedule`).classList.add('active');
+                });
+            });
+            
+            // Form submissions - now collect all days' data
+            days.forEach(day => {
+                const form = document.getElementById(`${day}Form`);
+                form.addEventListener('submit', async (e) => {
+                    e.preventDefault();
+                    
+                    // Collect data from all days
+                    const completeSchedule = {};
+                    days.forEach(d => {
+                        const periods = [];
+                        for (let i = 0; i < 5; i++) {
+                            periods.push({
+                                period: i,
+                                starttime: document.getElementById(`${d}_start${i}`).value,
+                                endtime: document.getElementById(`${d}_end${i}`).value
+                            });
+                        }
+                        completeSchedule[d] = periods;
                     });
 
-                    if (response.ok) {
-                        showNotification('Schedule updated successfully!', 'success');
-                    } else {
-                        const data = await response.json();
-                        showNotification(data.detail || 'Failed to update schedule', 'error');
+                    try {
+                        const response = await fetch('/admin/schedule', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                            },
+                            body: JSON.stringify({
+                                schedule: completeSchedule
+                            })
+                        });
+
+                        if (response.ok) {
+                            showNotification('Complete schedule updated successfully!', 'success');
+                        } else {
+                            const data = await response.json();
+                            showNotification(data.detail || 'Failed to update schedule', 'error');
+                        }
+                    } catch (error) {
+                        showNotification('An error occurred, please try again', 'error');
+                        console.error(error);
                     }
-                } catch (error) {
-                    showNotification('An error occurred, please try again', 'error');
-                    console.error(error);
-                }
+                });
             });
 
-            resetBtn.addEventListener('click', async () => {
-                try {
-                    const response = await fetch('/admin/schedule/reset', {
-                        method: 'POST',
-                    });
+            // Reset button now resets the complete schedule
+            resetButtons.forEach(button => {
+                button.addEventListener('click', async () => {
+                    try {
+                        const response = await fetch('/admin/schedule/reset', {
+                            method: 'POST',
+                        });
 
-                    if (response.ok) {
-                        const data = await response.json();
-                        updateFormValues(data.schedule);
-                        showNotification('Schedule reset to default!', 'success');
-                    } else {
-                        showNotification('Failed to reset schedule', 'error');
+                        if (response.ok) {
+                            const data = await response.json();
+                            // Update all days with the new schedule
+                            days.forEach(day => {
+                                updateDayFormValues(day, data.schedule[day]);
+                            });
+                            showNotification('Complete schedule reset to default!', 'success');
+                        } else {
+                            showNotification('Failed to reset schedule', 'error');
+                        }
+                    } catch (error) {
+                        showNotification('An error occurred, please try again', 'error');
+                        console.error(error);
                     }
-                } catch (error) {
-                    showNotification('An error occurred, please try again', 'error');
-                    console.error(error);
-                }
+                });
             });
 
-            function updateFormValues(schedule) {
-                schedule.forEach(period => {
-                    document.getElementById(`start${period.period}`).value = period.starttime;
-                    document.getElementById(`end${period.period}`).value = period.endtime;
+            function updateDayFormValues(day, periods) {
+                periods.forEach(period => {
+                    document.getElementById(`${day}_start${period.period}`).value = period.starttime;
+                    document.getElementById(`${day}_end${period.period}`).value = period.endtime;
                 });
             }
 

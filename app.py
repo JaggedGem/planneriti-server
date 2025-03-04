@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, Request, Header, HTTPException
+from fastapi import FastAPI, Depends, Request, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -33,7 +33,8 @@ async def validate_token(request: Request, call_next):
         "/auth/get-salt",
         "/auth/reset-password",
         "/auth/delete-account/confirm",
-        "/api/schedule"  # Make schedule endpoint publicly accessible
+        "/api/schedule",  # Make schedule endpoint publicly accessible
+        "/admin/schedule-panel"  # Admin panel for schedule management
     ]
     
     # Check if the current path is in the unprotected list
@@ -83,7 +84,7 @@ class DataPayload(BaseModel):
     data: Dict[str, Any]
 
 class SchedulePayload(BaseModel):
-    schedule: List[Dict[str, Any]]
+    schedule: Dict[str, List[Dict[str, Any]]]
 
 @app.get("/")
 def home():
@@ -96,7 +97,7 @@ def keepalive():
 # Public schedule endpoint - accessible to everyone
 @app.get("/api/schedule")
 def get_public_schedule():
-    """Get the current schedule in the required format"""
+    """Get the complete schedule for all days"""
     schedule = get_schedule()
     return schedule
 
@@ -109,10 +110,10 @@ def schedule_admin_panel(username: str = Depends(admin_auth)):
         {"request": {}, "schedule": get_schedule()}
     )
 
-# Update schedule endpoint (admin only)
+# Update complete schedule (admin only)
 @app.post("/admin/schedule")
 def update_schedule(payload: SchedulePayload, username: str = Depends(admin_auth)):
-    """Update the schedule with custom times"""
+    """Update the complete schedule"""
     success = save_schedule(payload.schedule)
     if success:
         return {"message": "Schedule updated successfully", "schedule": get_schedule()}
@@ -122,10 +123,10 @@ def update_schedule(payload: SchedulePayload, username: str = Depends(admin_auth
             detail="Invalid schedule format"
         )
 
-# Reset schedule to default (admin only)
+# Reset complete schedule to default (admin only)
 @app.post("/admin/schedule/reset")
 def reset_schedule(username: str = Depends(admin_auth)):
-    """Reset the schedule to default"""
+    """Reset the complete schedule to default"""
     success = save_schedule(DEFAULT_SCHEDULE)
     if success:
         return {"message": "Schedule reset to default", "schedule": get_schedule()}
