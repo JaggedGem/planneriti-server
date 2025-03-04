@@ -63,11 +63,16 @@ async def get_api_key(
 
 def validate_expo_client(request: Request) -> bool:
     """
-    Validate if the client is a legitimate Expo client.
-    This function checks for Expo specific headers.
+    Validate if the client is a legitimate Expo client or has a valid API key.
+    This function checks for Expo specific headers or a valid API key.
     """
     # Skip validation for public paths
     if is_public_path(request.url.path) or request.method == "OPTIONS":
+        return True
+        
+    # Check for valid API key - allow requests with valid API key regardless of client type
+    provided_api_key = request.headers.get("X-API-Key")
+    if provided_api_key and provided_api_key == API_KEY:
         return True
         
     # Check for Expo specific headers
