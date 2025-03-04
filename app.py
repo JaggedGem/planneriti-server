@@ -36,7 +36,7 @@ async def validate_token(request: Request, call_next):
         
     api_key = request.headers.get("api-key")
     if not api_key or api_key != os.getenv("API_KEY"):
-        return HTTPException(
+        raise HTTPException(
             status_code=401,
             detail="Invalid or missing API key"
         )
@@ -46,15 +46,19 @@ async def validate_token(request: Request, call_next):
 # Security headers middleware
 @app.middleware("http")
 async def add_security_headers(request, call_next):
-    response = await call_next(request)
-    # Security headers to protect against common web vulnerabilities
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    # Update CSP to allow inline styles since our templates use them
-    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'"
-    return response
+    try:
+        response = await call_next(request)
+        if hasattr(response, 'headers'):
+            # Security headers to protect against common web vulnerabilities
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["X-XSS-Protection"] = "1; mode=block"
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+            # Update CSP to allow inline styles since our templates use them
+            response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'"
+        return response
+    except Exception as e:
+        raise e
 
 # CORS middleware
 app.add_middleware(
