@@ -3,17 +3,20 @@ import re
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional, Dict
+from functools import wraps
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, Header
 from fastapi.security import OAuth2PasswordBearer
 from fastapi.templating import Jinja2Templates
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, validator, constr
 from jose import JWTError, jwt
 from email_validator import validate_email, EmailNotValidError
+
+from utils.email_utils import send_verification_email
 
 # Load environment variables
 load_dotenv()
@@ -153,13 +156,17 @@ async def signup(user_data: UserCreate, request: Request):
         # Generate verification URL
         verification_url = f"{request.base_url}auth/verify-email?token={verification_token}"
         
-        # In production, send this URL via email
-        # For development, we'll return it in the response
+        # Send verification email
+        email_result = send_verification_email(user_data.email, verification_url)
+        
+        if not email_result["success"]:
+            # Log the error but don't expose it to the user
+            print(f"Failed to send verification email: {email_result.get('error')}")
+        
         return {
-            "message": "User registration successful. Please verify your email.",
+            "message": "User registration successful. Please check your email for verification instructions.",
             "user_id": new_user["id"],
-            "email": new_user["email"],
-            "verification_url": verification_url
+            "email": new_user["email"]
         }
     
     except HTTPException:
@@ -174,6 +181,19 @@ async def signup(user_data: UserCreate, request: Request):
         cursor.close()
         conn.close()
 
+# Token validation decorator
+def validate_token(func):
+    @wraps(func)
+    async def wrapper(*args, api_key: str = Header(None), **kwargs):
+        if api_key != os.getenv("API_KEY"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid API key"
+            )
+        return await func(*args, **kwargs)
+    return wrapper
+
+# Apply token validation to all routes except verification
 @router.get("/verify-email", response_class=HTMLResponse)
 async def verify_email(request: Request, token: str = Query(...)):
     """Verify user's email address using the verification token."""
@@ -238,6 +258,7 @@ async def verify_email(request: Request, token: str = Query(...)):
         conn.close()
 
 @router.post("/resend-verification")
+@validate_token
 async def resend_verification(email: EmailStr, request: Request):
     """Resend verification email for unverified users."""
     conn = get_db_connection()
@@ -275,11 +296,14 @@ async def resend_verification(email: EmailStr, request: Request):
         # Generate verification URL
         verification_url = f"{request.base_url}auth/verify-email?token={new_token}"
         
-        # In production, send this URL via email
-        # For development, we'll return it in the response
+        # Send verification email
+        email_result = send_verification_email(email, verification_url)
+        
+        if not email_result["success"]:
+            print(f"Failed to send verification email: {email_result.get('error')}")
+            
         return {
-            "message": "New verification link generated",
-            "verification_url": verification_url
+            "message": "If the email exists and is unverified, a new verification link has been sent."
         }
         
     except Exception as e:

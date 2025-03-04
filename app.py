@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, Request
+from fastapi import FastAPI, Depends, Request, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -6,15 +6,42 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
 import os
+from dotenv import load_dotenv
 
 # Import authentication routers
 from auth.signup import router as signup_router
 from auth.login import router as login_router
 
+# Load environment variables
+load_dotenv()
+
 app = FastAPI(title="PlannerITI API Server")
 
 # Configure templates
 templates = Jinja2Templates(directory="templates")
+
+# Token validation middleware
+@app.middleware("http")
+async def validate_token(request: Request, call_next):
+    # List of paths that don't require token validation
+    unprotected_paths = [
+        "/api/keepalive",
+        "/auth/verify-email",
+        "/auth/get-salt"
+    ]
+    
+    # Check if the current path is in the unprotected list
+    if any(request.url.path.rstrip('/') == path.rstrip('/') for path in unprotected_paths):
+        return await call_next(request)
+        
+    api_key = request.headers.get("api-key")
+    if not api_key or api_key != os.getenv("API_KEY"):
+        return HTTPException(
+            status_code=401,
+            detail="Invalid or missing API key"
+        )
+    
+    return await call_next(request)
 
 # Security headers middleware
 @app.middleware("http")
@@ -48,7 +75,6 @@ class DataPayload(BaseModel):
 @app.get("/")
 def home():
     return {"message": "PlannerITI API"}
-
 
 @app.head("/api/keepalive")
 def keepalive():
