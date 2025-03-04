@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 import os
@@ -34,7 +35,9 @@ async def validate_token(request: Request, call_next):
         "/auth/reset-password",
         "/auth/delete-account/confirm",
         "/api/schedule",  # Make schedule endpoint publicly accessible
-        "/admin/schedule-panel"  # Admin panel for schedule management
+        "/admin/schedule-panel",  # Admin panel uses basic auth instead
+        "/admin/schedule",  # POST endpoint uses basic auth + referer check
+        "/admin/schedule/reset"  # Reset endpoint uses basic auth + referer check
     ]
     
     # Check if the current path is in the unprotected list
@@ -101,18 +104,38 @@ def get_public_schedule():
     schedule = get_schedule()
     return schedule
 
+async def verify_admin_referer(request: Request):
+    """Verify that the request comes from the admin panel"""
+    referer = request.headers.get("referer", "")
+    if not referer or "/admin/schedule-panel" not in referer:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied. This endpoint can only be accessed from the admin panel."
+        )
+    return True
+
 # Admin panel for schedule management
 @app.get("/admin/schedule-panel", response_class=HTMLResponse)
-def schedule_admin_panel(username: str = Depends(admin_auth)):
+def schedule_admin_panel(username: str = Depends(admin_auth), request: Request = None):
     """Admin panel for managing schedule"""
+    # Get the Authorization header from the request
+    auth_header = request.headers.get("Authorization", "")
     return templates.TemplateResponse(
         "schedule_admin.html", 
-        {"request": {}, "schedule": get_schedule()}
+        {
+            "request": request, 
+            "schedule": get_schedule(),
+            "auth_header": auth_header
+        }
     )
 
 # Update complete schedule (admin only)
 @app.post("/admin/schedule")
-def update_schedule(payload: SchedulePayload, username: str = Depends(admin_auth)):
+async def update_schedule(
+    payload: SchedulePayload,
+    username: str = Depends(admin_auth),
+    _: bool = Depends(verify_admin_referer)
+):
     """Update the complete schedule"""
     success = save_schedule(payload.schedule)
     if success:
@@ -125,7 +148,10 @@ def update_schedule(payload: SchedulePayload, username: str = Depends(admin_auth
 
 # Reset complete schedule to default (admin only)
 @app.post("/admin/schedule/reset")
-def reset_schedule(username: str = Depends(admin_auth)):
+async def reset_schedule(
+    username: str = Depends(admin_auth),
+    _: bool = Depends(verify_admin_referer)
+):
     """Reset the complete schedule to default"""
     success = save_schedule(DEFAULT_SCHEDULE)
     if success:

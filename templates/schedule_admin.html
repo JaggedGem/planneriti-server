@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="auth" content="{{ auth_header }}">
     <title>Schedule Management - PlannerITI</title>
     <style>
         :root {
@@ -378,6 +379,9 @@
             const notification = document.getElementById('notification');
             const days = ["monday", "tuesday", "wednesday", "thursday", "friday"];
             
+            // Store auth credentials from the successful initial request
+            const authHeader = document.querySelector('meta[name="auth"]')?.content;
+            
             // Tab handling
             tabs.forEach(tab => {
                 tab.addEventListener('click', () => {
@@ -419,6 +423,7 @@
                             method: 'POST',
                             headers: {
                                 'Content-Type': 'application/json',
+                                'Authorization': authHeader // Include auth header
                             },
                             body: JSON.stringify({
                                 schedule: completeSchedule
@@ -444,6 +449,9 @@
                     try {
                         const response = await fetch('/admin/schedule/reset', {
                             method: 'POST',
+                            headers: {
+                                'Authorization': authHeader // Include auth header
+                            }
                         });
 
                         if (response.ok) {
