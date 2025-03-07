@@ -8,7 +8,6 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from fastapi.templating import Jinja2Templates
 from fastapi.responses import HTMLResponse
 from jose import JWTError, jwt
@@ -23,9 +22,6 @@ load_dotenv()
 # Initialize router and templates
 router = APIRouter(prefix="/auth", tags=["auth"])
 templates = Jinja2Templates(directory="templates")
-
-# OAuth2 scheme
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 
 # Token model
 class Token(BaseModel):
@@ -47,7 +43,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
-async def get_current_user(token: str = Depends(oauth2_scheme)):
+async def get_current_user(authorization: str = Depends()):
     """Get the current user from the JWT token."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -56,6 +52,10 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
     )
     
     try:
+        if not authorization or not authorization.startswith("Bearer "):
+            raise credentials_exception
+            
+        token = authorization.split(" ")[1]
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         email: str = payload.get("sub")
         if email is None:
@@ -108,8 +108,13 @@ async def get_salt(email: str):
         cursor.close()
         conn.close()
 
+# Login models
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str  # This should be the pre-hashed password
+
 @router.post("/login", response_model=Token)
-async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
+async def login_for_access_token(login_data: LoginRequest):
     """Authenticate user and provide JWT token."""
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -122,7 +127,7 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
             FROM users 
             WHERE email = %s AND password_hash = %s
             """,
-            (form_data.username, form_data.password)  # form_data.password contains the pre-hashed password
+            (login_data.email, login_data.password)
         )
         user = cursor.fetchone()
         
