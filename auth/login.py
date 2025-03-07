@@ -43,7 +43,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
-async def get_current_user(authorization: str = Depends()):
+async def get_current_user(request: Request):
     """Get the current user from the JWT token."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -52,6 +52,7 @@ async def get_current_user(authorization: str = Depends()):
     )
     
     try:
+        authorization = request.headers.get("Authorization")
         if not authorization or not authorization.startswith("Bearer "):
             raise credentials_exception
             
@@ -182,8 +183,9 @@ async def login_for_access_token(login_data: LoginRequest):
         conn.close()
 
 @router.get("/me")
-async def read_users_me(current_user = Depends(get_current_user)):
+async def read_users_me(request: Request = Depends()):
     """Get information about the currently logged in user."""
+    current_user = await get_current_user(request)
     # Never expose password hash or security details
     return {
         "id": current_user["id"],
@@ -382,10 +384,10 @@ class ConfirmDeleteRequest(BaseModel):
 @router.post("/delete-account/initiate")
 async def initiate_account_deletion(
     request_data: InitiateDeleteRequest, 
-    request: Request,
-    current_user = Depends(get_current_user)
+    request: Request
 ):
     """Initiate account deletion by sending a confirmation email."""
+    current_user = await get_current_user(request)
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
