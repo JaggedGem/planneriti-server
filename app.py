@@ -34,7 +34,6 @@ async def validate_token(request: Request, call_next):
     unprotected_paths = [
         "/api/keepalive",
         "/auth/verify-email",
-        "/auth/get-salt",
         "/auth/reset-password",
         "/auth/delete-account/confirm",
         "/api/schedule",  # Make schedule endpoint publicly accessible
@@ -46,8 +45,14 @@ async def validate_token(request: Request, call_next):
         "/admin/schedule/reset"  # Reset endpoint uses basic auth + referer check
     ]
     
+    # Special handling for get-salt endpoint which has a path parameter
+    current_path = request.url.path.rstrip('/')
+    base_path = '/'.join(current_path.split('/')[:-1]) if current_path.split('/')[-1] else current_path
+    if base_path == '/auth/get-salt':
+        return await call_next(request)
+    
     # Check if the current path is in the unprotected list
-    if any(request.url.path.rstrip('/') == path.rstrip('/') for path in unprotected_paths):
+    if any(current_path.rstrip('/') == path.rstrip('/') for path in unprotected_paths):
         return await call_next(request)
         
     api_key = request.headers.get("api-key")
