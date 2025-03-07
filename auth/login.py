@@ -183,7 +183,7 @@ async def login_for_access_token(login_data: LoginRequest):
         conn.close()
 
 @router.get("/me")
-async def read_users_me(request: Request = Depends()):
+async def read_users_me(request: Request):
     """Get information about the currently logged in user."""
     current_user = await get_current_user(request)
     # Never expose password hash or security details
