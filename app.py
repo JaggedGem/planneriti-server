@@ -48,7 +48,8 @@ async def validate_token(request: Request, call_next):
         "/admin/schedule-panel",  # Admin panel uses basic auth instead
         "/admin/schedule",  # POST endpoint uses basic auth + referer check
         "/admin/schedule/reset",  # Reset endpoint uses basic auth + referer check
-        "/admin/recovery-days-panel"  # Admin panel for recovery days
+        "/admin/recovery-days-panel",  # Admin panel for recovery days
+        "/admin/recovery-days"  # Recovery days endpoints (POST/DELETE)
     ]
     
     # Special handling for get-salt endpoint which has a path parameter
@@ -128,7 +129,12 @@ def get_public_schedule():
 async def verify_admin_referer(request: Request):
     """Verify that the request comes from the admin panel"""
     referer = request.headers.get("referer", "")
-    if not referer or "/admin/schedule-panel" not in referer:
+    
+    # Allow requests from both schedule panel and recovery days panel
+    if not referer or (
+        "/admin/schedule-panel" not in referer and 
+        "/admin/recovery-days-panel" not in referer
+    ):
         raise HTTPException(
             status_code=403,
             detail="Access denied. This endpoint can only be accessed from the admin panel."
