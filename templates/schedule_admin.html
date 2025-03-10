@@ -304,6 +304,24 @@
                 padding: 0.6rem 0.5rem;
             }
         }
+
+        .nav-links {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 2rem;
+            padding-top: 1rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        
+        .btn-recovery {
+            background-color: #4CAF50;
+            color: white;
+        }
+        
+        .btn-recovery:hover {
+            background-color: #81C784;
+            transform: translateY(-2px);
+        }
     </style>
 </head>
 <body>
@@ -366,6 +384,10 @@
             <div class="api-endpoints">
                 <span class="api-endpoint">/api/schedule</span>
             </div>
+        </div>
+        
+        <div class="nav-links">
+            <a href="/admin/recovery-days-panel" class="btn btn-recovery">Recovery Days Management</a>
         </div>
     </div>
 

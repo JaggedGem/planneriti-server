@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 import os
 import secrets
+from datetime import datetime
 from dotenv import load_dotenv
 
 # Import authentication routers
@@ -17,7 +18,9 @@ from auth.admin_auth import admin_auth
 from utils.auth_utils import security
 
 # Import schedule utilities
-from utils.schedule_utils import get_schedule, save_schedule, DEFAULT_SCHEDULE
+from utils.schedule_utils import (get_schedule, save_schedule, DEFAULT_SCHEDULE, 
+                                 get_recovery_days, add_recovery_day, delete_recovery_day, 
+                                 is_recovery_day, get_schedule_for_date)
 
 # Load environment variables
 load_dotenv()
@@ -37,18 +40,25 @@ async def validate_token(request: Request, call_next):
         "/auth/reset-password",
         "/auth/delete-account/confirm",
         "/api/schedule",  # Make schedule endpoint publicly accessible
+        "/api/recovery-days",  # Make recovery days endpoint publicly accessible
+        "/api/schedule-for-date/{date}",  # Dynamic schedule endpoint
         "/admin",  # Admin login page
         "/admin/login",  # Admin login page alternate route
         "/admin/verify-credentials",  # Admin credentials verification endpoint
         "/admin/schedule-panel",  # Admin panel uses basic auth instead
         "/admin/schedule",  # POST endpoint uses basic auth + referer check
-        "/admin/schedule/reset"  # Reset endpoint uses basic auth + referer check
+        "/admin/schedule/reset",  # Reset endpoint uses basic auth + referer check
+        "/admin/recovery-days-panel"  # Admin panel for recovery days
     ]
     
     # Special handling for get-salt endpoint which has a path parameter
     current_path = request.url.path.rstrip('/')
     base_path = '/'.join(current_path.split('/')[:-1]) if current_path.split('/')[-1] else current_path
     if base_path == '/auth/get-salt':
+        return await call_next(request)
+    
+    # Special handling for dynamic routes
+    if current_path.startswith('/api/schedule-for-date/'):
         return await call_next(request)
     
     # Check if the current path is in the unprotected list
@@ -208,6 +218,134 @@ async def reset_schedule(
         raise HTTPException(
             status_code=500,
             detail="Failed to reset schedule"
+        )
+
+# Pydantic models for recovery days
+class RecoveryDayCreate(BaseModel):
+    date: str
+    replacedDay: str
+    reason: str
+    groupId: Optional[str] = ""
+    groupName: Optional[str] = ""
+    isActive: Optional[bool] = True
+    
+class RecoveryDayDelete(BaseModel):
+    date: str
+    groupId: Optional[str] = ""
+
+# Public API endpoints for recovery days
+@app.get("/api/recovery-days")
+def get_public_recovery_days(
+    group_id: Optional[str] = Query(None),
+    group_name: Optional[str] = Query(None)
+):
+    """Get all recovery days, optionally filtered by group"""
+    recovery_days = get_recovery_days()
+    
+    if group_id:
+        recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
+    elif group_name:
+        recovery_days = [day for day in recovery_days if day["groupName"] == group_name]
+    
+    # Filter out inactive recovery days
+    recovery_days = [day for day in recovery_days if day["isActive"]]
+    
+    return recovery_days
+
+@app.get("/api/schedule-for-date/{date}")
+async def get_schedule_for_specific_date(
+    date: str,
+    group_id: Optional[str] = Query(None),
+    group_name: Optional[str] = Query(None)
+):
+    """Get schedule for a specific date, considering recovery days"""
+    try:
+        # Validate date format
+        datetime.strptime(date, "%Y-%m-%d")
+        
+        # Get schedule for date
+        schedule_data = get_schedule_for_date(
+            date_str=date, 
+            group_id=group_id or "", 
+            group_name=group_name or ""
+        )
+        
+        return schedule_data
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid date format. Use YYYY-MM-DD."
+        )
+
+# Admin panel for recovery days
+@app.get("/admin/recovery-days-panel", response_class=HTMLResponse)
+async def recovery_days_admin_panel(
+    request: Request, 
+    credentials: HTTPBasicCredentials = Depends(security)
+):
+    """Admin panel for managing recovery days"""
+    # Verify admin credentials
+    admin_username = os.getenv("ADMIN_USERNAME", "admin")
+    admin_password = os.getenv("ADMIN_PASSWORD", "password")
+    
+    is_correct_username = secrets.compare_digest(credentials.username, admin_username)
+    is_correct_password = secrets.compare_digest(credentials.password, admin_password)
+    
+    if not (is_correct_username and is_correct_password):
+        # Redirect to login page if credentials are invalid
+        return RedirectResponse(url="/admin/login", status_code=303)
+    
+    # Get all recovery days
+    recovery_days = get_recovery_days()
+    
+    return templates.TemplateResponse(
+        "recovery_days_admin.html", 
+        {
+            "request": request, 
+            "recovery_days": recovery_days
+        }
+    )
+
+# Admin endpoints for recovery days management
+@app.post("/admin/recovery-days")
+async def create_recovery_day(
+    payload: RecoveryDayCreate,
+    username: str = Depends(admin_auth),
+    _: bool = Depends(verify_admin_referer)
+):
+    """Add a new recovery day"""
+    success = add_recovery_day(
+        date=payload.date,
+        replaced_day=payload.replacedDay,
+        reason=payload.reason,
+        group_id=payload.groupId,
+        group_name=payload.groupName,
+        is_active=payload.isActive
+    )
+    
+    if success:
+        return {"message": "Recovery day added successfully", "recovery_days": get_recovery_days()}
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Failed to add recovery day. Verify input data format."
+        )
+
+@app.delete("/admin/recovery-days")
+async def remove_recovery_day(
+    payload: RecoveryDayDelete,
+    username: str = Depends(admin_auth),
+    _: bool = Depends(verify_admin_referer)
+):
+    """Delete a recovery day"""
+    success = delete_recovery_day(date=payload.date, group_id=payload.groupId)
+    
+    if success:
+        return {"message": "Recovery day deleted successfully", "recovery_days": get_recovery_days()}
+    else:
+        raise HTTPException(
+            status_code=404,
+            detail="Recovery day not found"
         )
 
 if __name__ == "__main__":
