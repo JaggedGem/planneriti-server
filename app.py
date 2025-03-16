@@ -47,14 +47,19 @@ async def validate_token(request: Request, call_next):
         "/admin/verify-credentials",  # Admin credentials verification endpoint
         "/admin/schedule-panel",  # Admin panel uses basic auth instead
         "/admin/schedule",  # POST endpoint uses basic auth + referer check
-        "/admin/schedule/reset",  # Reset endpoint uses basic auth + referer check
+        "/admin/recovery-days",  # Recovery days endpoints (POST/DELETE)
         "/admin/recovery-days-panel",  # Admin panel for recovery days
-        "/admin/recovery-days"  # Recovery days endpoints (POST/DELETE)
     ]
     
     # Special handling for get-salt endpoint which has a path parameter
     current_path = request.url.path.rstrip('/')
     base_path = '/'.join(current_path.split('/')[:-1]) if current_path.split('/')[-1] else current_path
+    
+    # Skip token validation for admin endpoints using Basic Auth
+    if current_path.startswith('/admin/'):
+        return await call_next(request)
+        
+    # Skip token validation for get-salt endpoint
     if base_path == '/auth/get-salt':
         return await call_next(request)
     
