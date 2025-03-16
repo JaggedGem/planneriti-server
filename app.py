@@ -238,7 +238,7 @@ class CustomPeriod(BaseModel):
     weekType: str
     subgroup: Optional[str] = ""
 
-class RecoveryDayBase(BaseModel):
+class RecoveryDayCreate(BaseModel):
     date: str
     reason: str
     customPeriods: List[CustomPeriod] = []
@@ -247,16 +247,6 @@ class RecoveryDayBase(BaseModel):
     groupName: Optional[str] = ""
     isActive: Optional[bool] = True
 
-class RecoveryDayCreate(RecoveryDayBase):
-    pass
-
-class RecoveryDayUpdate(BaseModel):
-    reason: Optional[str] = None
-    customPeriods: Optional[List[CustomPeriod]] = None
-    replaceDay: Optional[str] = None
-    groupName: Optional[str] = None
-    isActive: Optional[bool] = None
-
 class RecoveryDayDelete(BaseModel):
     date: str
     groupId: Optional[str] = ""
@@ -264,44 +254,22 @@ class RecoveryDayDelete(BaseModel):
 # Public API endpoints for recovery days
 @app.get("/api/recovery-days")
 def get_public_recovery_days(
-    week_start: Optional[str] = Query(None, description="Start date of the week (YYYY-MM-DD)"),
-    page: int = Query(1, ge=1, description="Page number"),
-    page_size: int = Query(20, ge=1, le=100, description="Items per page"),
     group_id: Optional[str] = Query(None),
     group_name: Optional[str] = Query(None),
     response: Response = None
 ):
-    """Get all recovery days with pagination and week filtering"""
-    recovery_days_data = get_recovery_days(
-        week_start=week_start,
-        page=page,
-        page_size=page_size
-    )
+    """Get all recovery days, optionally filtered by group"""
+    recovery_days = get_recovery_days()
     
-    items = recovery_days_data["items"]
-    
-    # Apply group filtering if specified
     if group_id:
-        items = [day for day in items if day["groupId"] == group_id]
+        recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
     elif group_name:
-        items = [day for day in items if day["groupName"] == group_name]
+        recovery_days = [day for day in recovery_days if day["groupName"] == group_name]
     
-    # Filter out inactive days for public API
-    items = [day for day in items if day["isActive"]]
+    # Filter out inactive recovery days
+    recovery_days = [day for day in recovery_days if day["isActive"]]
     
-    result = {
-        "items": items,
-        "total": recovery_days_data["total"],
-        "page": page,
-        "pageSize": page_size,
-        "totalPages": recovery_days_data["totalPages"]
-    }
-    
-    # Add cache control headers
-    if response:
-        response.headers["Cache-Control"] = "public, max-age=300"  # Cache for 5 minutes
-    
-    return result
+    return recovery_days
 
 @app.get("/api/schedule-for-date/{date}")
 async def get_schedule_for_specific_date(
@@ -332,12 +300,9 @@ async def get_schedule_for_specific_date(
 @app.get("/admin/recovery-days-panel", response_class=HTMLResponse)
 async def recovery_days_admin_panel(
     request: Request, 
-    credentials: HTTPBasicCredentials = Depends(security),
-    week_start: Optional[str] = Query(None),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100)
+    credentials: HTTPBasicCredentials = Depends(security)
 ):
-    """Admin panel for managing recovery days with pagination"""
+    """Admin panel for managing recovery days"""
     # Verify admin credentials
     admin_username = os.getenv("ADMIN_USERNAME", "admin")
     admin_password = os.getenv("ADMIN_PASSWORD", "password")
@@ -346,27 +311,17 @@ async def recovery_days_admin_panel(
     is_correct_password = secrets.compare_digest(credentials.password, admin_password)
     
     if not (is_correct_username and is_correct_password):
+        # Redirect to login page if credentials are invalid
         return RedirectResponse(url="/admin/login", status_code=303)
     
-    # Get paginated recovery days
-    recovery_days_data = get_recovery_days(
-        week_start=week_start,
-        page=page,
-        page_size=page_size
-    )
+    # Get all recovery days
+    recovery_days = get_recovery_days()
     
     return templates.TemplateResponse(
         "recovery_days_admin.html", 
         {
             "request": request, 
-            "recovery_days": recovery_days_data["items"],
-            "pagination": {
-                "total": recovery_days_data["total"],
-                "page": page,
-                "pageSize": page_size,
-                "totalPages": recovery_days_data["totalPages"]
-            },
-            "weekStart": week_start or ""
+            "recovery_days": recovery_days
         }
     )
 
@@ -407,40 +362,6 @@ async def remove_recovery_day(
     
     if success:
         return {"message": "Recovery day deleted successfully", "recovery_days": get_recovery_days()}
-    else:
-        raise HTTPException(
-            status_code=404,
-            detail="Recovery day not found"
-        )
-
-# Add endpoint for updating recovery days
-@app.patch("/admin/recovery-days/{date}")
-async def update_recovery_day(
-    date: str,
-    payload: RecoveryDayUpdate,
-    username: str = Depends(admin_auth),
-    _: bool = Depends(verify_admin_referer),
-    group_id: str = Query("")
-):
-    """Update an existing recovery day"""
-    # Only include fields that were provided in the request
-    updates = {k: v for k, v in payload.dict(exclude_unset=True).items()}
-    
-    if not updates:
-        raise HTTPException(
-            status_code=400,
-            detail="No valid fields to update"
-        )
-    
-    success = update_recovery_day(date=date, group_id=group_id, updates=updates)
-    
-    if success:
-        # Get the updated recovery days list
-        recovery_days_data = get_recovery_days(page=1, page_size=20)
-        return {
-            "message": "Recovery day updated successfully", 
-            "recovery_days": recovery_days_data
-        }
     else:
         raise HTTPException(
             status_code=404,
