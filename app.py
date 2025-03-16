@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, Request, Header, HTTPException, Query, status
+from fastapi import FastAPI, Depends, Request, Header, HTTPException, Query, status, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -236,7 +236,7 @@ class CustomPeriod(BaseModel):
     sourceDay: str
     period: int
     weekType: str
-    subgroup: str
+    subgroup: Optional[str] = ""
 
 class RecoveryDayBase(BaseModel):
     date: str
@@ -250,8 +250,12 @@ class RecoveryDayBase(BaseModel):
 class RecoveryDayCreate(RecoveryDayBase):
     pass
 
-class RecoveryDayUpdate(RecoveryDayBase):
-    pass
+class RecoveryDayUpdate(BaseModel):
+    reason: Optional[str] = None
+    customPeriods: Optional[List[CustomPeriod]] = None
+    replaceDay: Optional[str] = None
+    groupName: Optional[str] = None
+    isActive: Optional[bool] = None
 
 class RecoveryDayDelete(BaseModel):
     date: str
@@ -264,7 +268,8 @@ def get_public_recovery_days(
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(20, ge=1, le=100, description="Items per page"),
     group_id: Optional[str] = Query(None),
-    group_name: Optional[str] = Query(None)
+    group_name: Optional[str] = Query(None),
+    response: Response = None
 ):
     """Get all recovery days with pagination and week filtering"""
     recovery_days_data = get_recovery_days(
@@ -284,13 +289,19 @@ def get_public_recovery_days(
     # Filter out inactive days for public API
     items = [day for day in items if day["isActive"]]
     
-    return {
+    result = {
         "items": items,
         "total": recovery_days_data["total"],
         "page": page,
         "pageSize": page_size,
         "totalPages": recovery_days_data["totalPages"]
     }
+    
+    # Add cache control headers
+    if response:
+        response.headers["Cache-Control"] = "public, max-age=300"  # Cache for 5 minutes
+    
+    return result
 
 @app.get("/api/schedule-for-date/{date}")
 async def get_schedule_for_specific_date(
@@ -412,13 +423,14 @@ async def update_recovery_day(
     group_id: str = Query("")
 ):
     """Update an existing recovery day"""
-    updates = {
-        "reason": payload.reason,
-        "replace_day": payload.replaceDay,
-        "group_name": payload.groupName,
-        "is_active": payload.isActive,
-        "custom_periods": [period.dict() for period in payload.customPeriods] if payload.customPeriods else []
-    }
+    # Only include fields that were provided in the request
+    updates = {k: v for k, v in payload.dict(exclude_unset=True).items()}
+    
+    if not updates:
+        raise HTTPException(
+            status_code=400,
+            detail="No valid fields to update"
+        )
     
     success = update_recovery_day(date=date, group_id=group_id, updates=updates)
     

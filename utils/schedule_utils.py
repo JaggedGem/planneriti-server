@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from auth.signup import get_db_connection
+import redis
+from json import dumps, loads
 
 SCHEDULE_FILE = "schedule_data.json"  # TODO: Move schedule to DB as well in future
 
@@ -53,6 +55,18 @@ _recovery_days_cache = {
     "last_updated": None,
     "cache_duration": timedelta(minutes=5)  # Cache for 5 minutes
 }
+
+# Initialize Redis client
+redis_client = redis.Redis(
+    host=os.getenv('REDIS_HOST', 'localhost'),
+    port=int(os.getenv('REDIS_PORT', 6379)),
+    username=os.getenv('REDIS_USERNAME'),
+    password=os.getenv('REDIS_PASSWORD'),
+    db=0,
+    decode_responses=True
+)
+
+CACHE_EXPIRY = 300  # 5 minutes in seconds
 
 def ensure_recovery_days_table():
     """Create recovery_days and recovery_periods tables if they don't exist."""
@@ -179,6 +193,16 @@ class RecoveryDay:
 
 def get_recovery_days(week_start: str = None, page: int = 1, page_size: int = 20) -> Dict[str, Any]:
     """Get recovery days with pagination and week filtering."""
+    # Try to get from cache first
+    cache_key = f"recovery_days:{week_start or 'all'}:page{page}:size{page_size}"
+    cached_data = redis_client.get(cache_key)
+    
+    if cached_data:
+        try:
+            return loads(cached_data)
+        except json.JSONDecodeError:
+            pass
+    
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
@@ -240,12 +264,12 @@ def get_recovery_days(week_start: str = None, page: int = 1, page_size: int = 20
                 "reason": row['reason'],
                 "customPeriods": row['custom_periods'] if isinstance(row['custom_periods'], list) else [],
                 "replaceDay": row['replace_day'],
-                "groupId": row['group_id'],
-                "groupName": row['group_name'],
+                "groupId": row['group_id'] or "",  # Convert None to empty string
+                "groupName": row['group_name'] or "",  # Convert None to empty string
                 "isActive": row['is_active']
             })
             
-        return {
+        result = {
             "items": recovery_days,
             "total": total_count,
             "page": page,
@@ -253,10 +277,22 @@ def get_recovery_days(week_start: str = None, page: int = 1, page_size: int = 20
             "totalPages": (total_count + page_size - 1) // page_size
         }
         
+        # Cache the result
+        redis_client.setex(cache_key, CACHE_EXPIRY, dumps(result))
+        
+        return result
+        
     finally:
         cursor.close()
         conn.close()
-        
+
+def invalidate_recovery_days_cache():
+    """Invalidate all recovery days cache entries."""
+    pattern = "recovery_days:*"
+    keys = redis_client.keys(pattern)
+    if keys:
+        redis_client.delete(*keys)
+
 def update_recovery_day(date: str, group_id: str = "", updates: Dict[str, Any] = None) -> bool:
     """Update an existing recovery day."""
     if not updates:
@@ -272,8 +308,9 @@ def update_recovery_day(date: str, group_id: str = "", updates: Dict[str, Any] =
         # Get the recovery day ID first
         cursor.execute("""
             SELECT id FROM recovery_days 
-            WHERE date = %s AND group_id = %s
-        """, (date_obj, group_id))
+            WHERE date = %s 
+            AND (group_id = %s OR (group_id IS NULL AND %s = ''))
+        """, (date_obj, group_id, group_id))
         
         result = cursor.fetchone()
         if not result:
@@ -318,9 +355,7 @@ def update_recovery_day(date: str, group_id: str = "", updates: Dict[str, Any] =
         conn.commit()
         
         # Invalidate cache
-        global _recovery_days_cache
-        _recovery_days_cache["data"] = None
-        _recovery_days_cache["last_updated"] = None
+        invalidate_recovery_days_cache()
         
         return True
         
@@ -376,9 +411,7 @@ def add_recovery_day(date: str, reason: str, custom_periods: list = None, replac
         conn.commit()
         
         # Invalidate cache
-        global _recovery_days_cache
-        _recovery_days_cache["data"] = None
-        _recovery_days_cache["last_updated"] = None
+        invalidate_recovery_days_cache()
         
         return True
         
@@ -411,9 +444,7 @@ def delete_recovery_day(date: str, group_id: str = "") -> bool:
         
         # Invalidate cache if something was deleted
         if deleted:
-            global _recovery_days_cache
-            _recovery_days_cache["data"] = None
-            _recovery_days_cache["last_updated"] = None
+            invalidate_recovery_days_cache()
             
         return deleted
         
