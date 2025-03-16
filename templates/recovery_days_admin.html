@@ -276,7 +276,7 @@
         .empty-icon {
             font-size: 3rem;
             margin-bottom: 1rem;
-            color: var(--recovery-color);
+            color: var (--recovery-color);
         }
 
         .notification {
@@ -453,14 +453,24 @@
                             </div>
                         </div>
                         <div class="periods-list">
-                            <div class="detail-label">Custom Periods:</div>
+                            <div class="detail-label">Recovery Mode:</div>
+                            {% if day.replaceDay %}
+                            <div class="period-item">
+                                Replace with {{ day.replaceDay.capitalize() }}'s schedule
+                            </div>
+                            {% else %}
                             {% for period in day.customPeriods %}
                             <div class="period-item">
                                 {{ period.sourceDay.capitalize() }} - Period {{ period.period + 1 }}, 
-                                {{ period.weekType.capitalize() }} Week, 
-                                Subgroup {{ period.subgroup }}
+                                {{ period.weekType.capitalize() }} Week
+                                {% if period.subgroup %}
+                                , Subgroup {{ period.subgroup }}
+                                {% else %}
+                                , All Groups
+                                {% endif %}
                             </div>
                             {% endfor %}
+                            {% endif %}
                         </div>
                         <div class="recovery-actions">
                             <button class="btn btn-danger btn-sm delete-recovery" data-date="{{ day.date }}" data-group-id="{{ day.groupId }}">Delete</button>
@@ -502,10 +512,33 @@
                         <textarea id="reason" rows="3" placeholder="Why is this recovery day needed?" required></textarea>
                     </div>
 
-                    <div class="custom-periods">
-                        <h3>Custom Periods</h3>
-                        <div id="periods-container"></div>
-                        <button type="button" class="btn btn-primary" id="add-period">Add Period</button>
+                    <div class="form-field">
+                        <label for="recovery-mode">Recovery Mode:</label>
+                        <select id="recovery-mode" required>
+                            <option value="custom">Custom Periods</option>
+                            <option value="replace">Replace Whole Day (Required for Weekends)</option>
+                        </select>
+                    </div>
+
+                    <div id="replace-day-container" style="display: none;">
+                        <div class="form-field">
+                            <label for="replace-day">Replace With Day:</label>
+                            <select id="replace-day" required>
+                                <option value="monday">Monday</option>
+                                <option value="tuesday">Tuesday</option>
+                                <option value="wednesday">Wednesday</option>
+                                <option value="thursday">Thursday</option>
+                                <option value="friday">Friday</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div id="custom-periods-container">
+                        <div class="custom-periods">
+                            <h3>Custom Periods</h3>
+                            <div id="periods-container"></div>
+                            <button type="button" class="btn btn-primary" id="add-period">Add Period</button>
+                        </div>
                     </div>
                     
                     <div class="form-field">
@@ -587,7 +620,11 @@
                         </div>
                         <div class="form-field">
                             <label>Subgroup:</label>
-                            <input type="text" class="subgroup" required placeholder="e.g., A, B, or ALL">
+                            <select class="subgroup" required>
+                                <option value="">All Groups</option>
+                                <option value="1">Group 1</option>
+                                <option value="2">Group 2</option>
+                            </select>
                         </div>
                     </div>
                     <button type="button" class="btn btn-danger btn-sm remove-period">Remove Period</button>
@@ -629,23 +666,28 @@
                 addRecoveryForm.addEventListener('submit', async (e) => {
                     e.preventDefault();
                     
-                    // Collect all periods
-                    const periodFields = periodsContainer.querySelectorAll('.period-fields');
-                    const customPeriods = Array.from(periodFields).map(field => ({
-                        sourceDay: field.querySelector('.source-day').value,
-                        period: parseInt(field.querySelector('.period').value),
-                        weekType: field.querySelector('.week-type').value,
-                        subgroup: field.querySelector('.subgroup').value
-                    }));
-
-                    const payload = {
+                    const isReplaceMode = recoveryModeSelect.value === 'replace';
+                    let payload = {
                         date: document.getElementById('recovery-date').value,
                         reason: document.getElementById('reason').value,
-                        customPeriods: customPeriods,
                         groupId: document.getElementById('group-id').value || "",
                         groupName: document.getElementById('group-name').value || "",
                         isActive: document.getElementById('is-active').checked
                     };
+
+                    if (isReplaceMode) {
+                        payload.replaceDay = document.getElementById('replace-day').value;
+                        payload.customPeriods = [];
+                    } else {
+                        const periodFields = periodsContainer.querySelectorAll('.period-fields');
+                        payload.customPeriods = Array.from(periodFields).map(field => ({
+                            sourceDay: field.querySelector('.source-day').value,
+                            period: parseInt(field.querySelector('.period').value),
+                            weekType: field.querySelector('.week-type').value,
+                            subgroup: field.querySelector('.subgroup').value
+                        }));
+                        payload.replaceDay = null;
+                    }
 
                     try {
                         const response = await fetch('/admin/recovery-days', {
@@ -760,6 +802,24 @@
                     notification.className = 'notification';
                 }, 4000);
             }
+
+            // Recovery mode toggle handling
+            const recoveryModeSelect = document.getElementById('recovery-mode');
+            const replaceDayContainer = document.getElementById('replace-day-container');
+            const customPeriodsContainer = document.getElementById('custom-periods-container');
+
+            recoveryModeSelect.addEventListener('change', () => {
+                const isReplace = recoveryModeSelect.value === 'replace';
+                replaceDayContainer.style.display = isReplace ? 'block' : 'none';
+                customPeriodsContainer.style.display = isReplace ? 'none' : 'block';
+                
+                // Clear the other container's inputs
+                if (isReplace) {
+                    periodsContainer.innerHTML = '';
+                } else {
+                    document.getElementById('replace-day').value = 'monday';
+                }
+            });
         });
     </script>
 </body>

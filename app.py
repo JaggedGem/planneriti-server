@@ -242,10 +242,11 @@ class RecoveryDayCreate(BaseModel):
     date: str
     reason: str
     customPeriods: List[CustomPeriod] = []
+    replaceDay: Optional[str] = None
     groupId: Optional[str] = ""
     groupName: Optional[str] = ""
     isActive: Optional[bool] = True
-    
+
 class RecoveryDayDelete(BaseModel):
     date: str
     groupId: Optional[str] = ""
@@ -334,7 +335,8 @@ async def create_recovery_day(
     success = add_recovery_day(
         date=payload.date,
         reason=payload.reason,
-        custom_periods=[period.dict() for period in payload.customPeriods],
+        custom_periods=[period.dict() for period in payload.customPeriods] if payload.customPeriods else None,
+        replace_day=payload.replaceDay,
         group_id=payload.groupId,
         group_name=payload.groupName,
         is_active=payload.isActive
