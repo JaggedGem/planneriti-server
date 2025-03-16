@@ -1,10 +1,12 @@
 import json
 import os
 from typing import List, Dict, Any
-from datetime import datetime
+from datetime import datetime, timedelta
+import psycopg2
+from psycopg2.extras import RealDictCursor
+from auth.signup import get_db_connection
 
-SCHEDULE_FILE = "schedule_data.json"
-RECOVERY_DAYS_FILE = "recovery_days.json"  # New file for storing recovery days
+SCHEDULE_FILE = "schedule_data.json"  # TODO: Move schedule to DB as well in future
 
 # Default schedule with 5 periods for each day of the week
 DEFAULT_SCHEDULE = {
@@ -44,6 +46,57 @@ DEFAULT_SCHEDULE = {
         {"period": 4, "starttime": "14:20", "endtime": "15:40"}
     ]
 }
+
+# Cache for recovery days
+_recovery_days_cache = {
+    "data": None,
+    "last_updated": None,
+    "cache_duration": timedelta(minutes=5)  # Cache for 5 minutes
+}
+
+def ensure_recovery_days_table():
+    """Create recovery_days and recovery_periods tables if they don't exist."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        # Create recovery_days table
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS recovery_days (
+            id SERIAL PRIMARY KEY,
+            date DATE NOT NULL,
+            reason TEXT NOT NULL,
+            replace_day VARCHAR(10),
+            group_id VARCHAR(50) DEFAULT '',
+            group_name VARCHAR(100) DEFAULT '',
+            is_active BOOLEAN DEFAULT TRUE,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(date, group_id)
+        );
+        """)
+        
+        # Create recovery_periods table for custom periods
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS recovery_periods (
+            id SERIAL PRIMARY KEY,
+            recovery_day_id INTEGER REFERENCES recovery_days(id) ON DELETE CASCADE,
+            source_day VARCHAR(10) NOT NULL,
+            period INTEGER NOT NULL,
+            week_type VARCHAR(4) NOT NULL,
+            subgroup VARCHAR(1) DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+        
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        raise e
+    finally:
+        cursor.close()
+        conn.close()
+
+# Initialize tables on module import
+ensure_recovery_days_table()
 
 def get_schedule() -> Dict[str, List[Dict[str, Any]]]:
     """Get the current schedule. If no custom schedule exists, return the default."""
@@ -124,95 +177,317 @@ class RecoveryDay:
             is_active=data.get("isActive", True)
         )
 
-def get_recovery_days() -> List[Dict[str, Any]]:
-    """Get all recovery days."""
-    if os.path.exists(RECOVERY_DAYS_FILE):
-        try:
-            with open(RECOVERY_DAYS_FILE, "r") as f:
-                recovery_days_data = json.load(f)
-                # Convert to RecoveryDay objects for validation, then back to dict for return
-                recovery_days = [RecoveryDay.from_dict(day).to_dict() for day in recovery_days_data]
-                return recovery_days
-        except (json.JSONDecodeError, IOError):
-            # If file is corrupt or can't be read, return empty list
-            return []
-    return []
-
-def save_recovery_days(recovery_days: List[Dict[str, Any]]) -> bool:
-    """Save recovery days to file."""
+def get_recovery_days(week_start: str = None, page: int = 1, page_size: int = 20) -> Dict[str, Any]:
+    """Get recovery days with pagination and week filtering."""
+    conn = get_db_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    
     try:
-        # Validate each recovery day
-        validated_days = []
-        for day_data in recovery_days:
-            try:
-                # Create RecoveryDay object for validation
-                recovery_day = RecoveryDay.from_dict(day_data)
-                # Check date format
-                date = datetime.strptime(recovery_day.date, "%Y-%m-%d")
-                is_weekend = date.weekday() >= 5  # 5 = Saturday, 6 = Sunday
-                
-                # If it's a weekend, it must use replace_day
-                if is_weekend and not recovery_day.replace_day:
-                    continue
-                
-                # Validate replace_day if present
-                if recovery_day.replace_day:
-                    if recovery_day.replace_day not in ["monday", "tuesday", "wednesday", "thursday", "friday"]:
-                        continue
-                    # Weekend can only use replace_day
-                    if is_weekend and recovery_day.custom_periods:
-                        continue
-                
-                # Validate custom periods
-                if recovery_day.custom_periods:
-                    valid_periods = []
-                    for period in recovery_day.custom_periods:
-                        if not all(key in period for key in ["sourceDay", "period", "weekType", "subgroup"]):
-                            continue
-                        if period["sourceDay"] not in ["monday", "tuesday", "wednesday", "thursday", "friday"]:
-                            continue
-                        if period["weekType"] not in ["odd", "even"]:
-                            continue
-                        # Validate subgroup format (1, 2, or empty for all)
-                        if period["subgroup"] not in ["1", "2", ""]:
-                            continue
-                        valid_periods.append(period)
-                    recovery_day.custom_periods = valid_periods
-                        
-                # Add to validated list
-                validated_days.append(recovery_day.to_dict())
-            except (ValueError, TypeError):
-                # Skip invalid entries
-                continue
+        # Base query
+        query = """
+            SELECT rd.*, 
+                   COALESCE(json_agg(
+                       json_build_object(
+                           'sourceDay', rp.source_day,
+                           'period', rp.period,
+                           'weekType', rp.week_type,
+                           'subgroup', rp.subgroup
+                       )
+                   ) FILTER (WHERE rp.id IS NOT NULL), '[]'::json) as custom_periods,
+                   COUNT(*) OVER() as total_count
+            FROM recovery_days rd
+            LEFT JOIN recovery_periods rp ON rd.id = rp.recovery_day_id
+        """
         
-        # Write validated recovery days to file
-        with open(RECOVERY_DAYS_FILE, "w") as f:
-            json.dump(validated_days, f, indent=2)
-        return True
-    except Exception:
+        params = []
+        where_clauses = []
+        
+        # Add week filtering if provided
+        if week_start:
+            try:
+                start_date = datetime.strptime(week_start, "%Y-%m-%d")
+                end_date = start_date + timedelta(days=6)
+                where_clauses.append("rd.date BETWEEN %s AND %s")
+                params.extend([start_date, end_date])
+            except ValueError:
+                pass
+        
+        # Add WHERE clause if needed
+        if where_clauses:
+            query += " WHERE " + " AND ".join(where_clauses)
+            
+        # Add GROUP BY and ORDER BY
+        query += """
+            GROUP BY rd.id
+            ORDER BY rd.date DESC
+            LIMIT %s OFFSET %s
+        """
+        
+        # Add pagination params
+        params.extend([page_size, (page - 1) * page_size])
+        
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+        
+        # Get total count for pagination
+        total_count = rows[0]['total_count'] if rows else 0
+        
+        # Convert to RecoveryDay format
+        recovery_days = []
+        for row in rows:
+            recovery_days.append({
+                "date": row['date'].strftime('%Y-%m-%d'),
+                "reason": row['reason'],
+                "customPeriods": row['custom_periods'] if isinstance(row['custom_periods'], list) else [],
+                "replaceDay": row['replace_day'],
+                "groupId": row['group_id'],
+                "groupName": row['group_name'],
+                "isActive": row['is_active']
+            })
+            
+        return {
+            "items": recovery_days,
+            "total": total_count,
+            "page": page,
+            "pageSize": page_size,
+            "totalPages": (total_count + page_size - 1) // page_size
+        }
+        
+    finally:
+        cursor.close()
+        conn.close()
+        
+def update_recovery_day(date: str, group_id: str = "", updates: Dict[str, Any] = None) -> bool:
+    """Update an existing recovery day."""
+    if not updates:
         return False
+        
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    
+    try:
+        # First, try to parse the date to validate it
+        date_obj = datetime.strptime(date, "%Y-%m-%d")
+        
+        # Get the recovery day ID first
+        cursor.execute("""
+            SELECT id FROM recovery_days 
+            WHERE date = %s AND group_id = %s
+        """, (date_obj, group_id))
+        
+        result = cursor.fetchone()
+        if not result:
+            return False
+            
+        recovery_day_id = result[0]
+        
+        # Update allowed fields
+        allowed_fields = ['reason', 'replace_day', 'group_name', 'is_active']
+        update_fields = {k: v for k, v in updates.items() if k in allowed_fields}
+        
+        if update_fields:
+            set_clause = ", ".join(f"{k} = %s" for k in update_fields.keys())
+            values = list(update_fields.values())
+            values.append(recovery_day_id)
+            
+            cursor.execute(f"""
+                UPDATE recovery_days 
+                SET {set_clause}
+                WHERE id = %s
+            """, values)
+        
+        # Handle custom periods update if provided
+        if 'custom_periods' in updates:
+            # Delete existing periods
+            cursor.execute("DELETE FROM recovery_periods WHERE recovery_day_id = %s", (recovery_day_id,))
+            
+            # Insert new periods
+            for period in updates['custom_periods']:
+                cursor.execute("""
+                    INSERT INTO recovery_periods 
+                    (recovery_day_id, source_day, period, week_type, subgroup)
+                    VALUES (%s, %s, %s, %s, %s);
+                """, (
+                    recovery_day_id,
+                    period['sourceDay'],
+                    period['period'],
+                    period['weekType'],
+                    period.get('subgroup', '')
+                ))
+        
+        conn.commit()
+        
+        # Invalidate cache
+        global _recovery_days_cache
+        _recovery_days_cache["data"] = None
+        _recovery_days_cache["last_updated"] = None
+        
+        return True
+        
+    except Exception as e:
+        conn.rollback()
+        return False
+    finally:
+        cursor.close()
+        conn.close()
+
+def add_recovery_day(date: str, reason: str, custom_periods: list = None, replace_day: str = None, 
+                    group_id: str = "", group_name: str = "", is_active: bool = True) -> bool:
+    """Add a new recovery day to the database."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    
+    try:
+        # First, try to parse the date to validate it
+        date_obj = datetime.strptime(date, "%Y-%m-%d")
+        
+        # Insert or update the recovery day
+        cursor.execute("""
+            INSERT INTO recovery_days (date, reason, replace_day, group_id, group_name, is_active)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (date, group_id) DO UPDATE
+            SET reason = EXCLUDED.reason,
+                replace_day = EXCLUDED.replace_day,
+                group_name = EXCLUDED.group_name,
+                is_active = EXCLUDED.is_active
+            RETURNING id;
+        """, (date_obj, reason, replace_day, group_id, group_name, is_active))
+        
+        recovery_day_id = cursor.fetchone()[0]
+        
+        # Delete any existing custom periods for this recovery day
+        cursor.execute("DELETE FROM recovery_periods WHERE recovery_day_id = %s", (recovery_day_id,))
+        
+        # Insert new custom periods if any
+        if custom_periods:
+            for period in custom_periods:
+                cursor.execute("""
+                    INSERT INTO recovery_periods 
+                    (recovery_day_id, source_day, period, week_type, subgroup)
+                    VALUES (%s, %s, %s, %s, %s);
+                """, (
+                    recovery_day_id,
+                    period['sourceDay'],
+                    period['period'],
+                    period['weekType'],
+                    period.get('subgroup', '')
+                ))
+        
+        conn.commit()
+        
+        # Invalidate cache
+        global _recovery_days_cache
+        _recovery_days_cache["data"] = None
+        _recovery_days_cache["last_updated"] = None
+        
+        return True
+        
+    except Exception as e:
+        conn.rollback()
+        return False
+    finally:
+        cursor.close()
+        conn.close()
+
+def delete_recovery_day(date: str, group_id: str = "") -> bool:
+    """Delete a recovery day from the database."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    
+    try:
+        # First, try to parse the date to validate it
+        date_obj = datetime.strptime(date, "%Y-%m-%d")
+        
+        cursor.execute("""
+            DELETE FROM recovery_days 
+            WHERE date = %s AND group_id = %s
+            RETURNING id;
+        """, (date_obj, group_id))
+        
+        # Check if a row was deleted
+        deleted = cursor.fetchone() is not None
+        
+        conn.commit()
+        
+        # Invalidate cache if something was deleted
+        if deleted:
+            global _recovery_days_cache
+            _recovery_days_cache["data"] = None
+            _recovery_days_cache["last_updated"] = None
+            
+        return deleted
+        
+    except Exception:
+        conn.rollback()
+        return False
+    finally:
+        cursor.close()
+        conn.close()
 
 def is_recovery_day(date_str: str, group_id: str = "", group_name: str = "") -> Dict[str, Any]:
-    """Check if a given date is a recovery day.
+    """Check if a given date is a recovery day."""
+    conn = get_db_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
     
-    Args:
-        date_str: Date string in ISO format (YYYY-MM-DD)
-        group_id: Optional group ID to filter by
-        group_name: Optional group name to filter by
+    try:
+        # First, try to parse the date to validate it
+        date_obj = datetime.strptime(date_str, "%Y-%m-%d")
         
-    Returns:
-        Recovery day information if it's a recovery day, None otherwise
-    """
-    recovery_days = get_recovery_days()
-    for day in recovery_days:
-        if day["date"] == date_str and day["isActive"]:
-            # If group info is provided, filter by it
-            if group_id and day["groupId"] and day["groupId"] != group_id:
+        cursor.execute("""
+            SELECT rd.*, 
+                   COALESCE(json_agg(
+                       json_build_object(
+                           'sourceDay', rp.source_day,
+                           'period', rp.period,
+                           'weekType', rp.week_type,
+                           'subgroup', rp.subgroup
+                       )
+                   ) FILTER (WHERE rp.id IS NOT NULL), '[]'::json) as custom_periods
+            FROM recovery_days rd
+            LEFT JOIN recovery_periods rp ON rd.id = rp.recovery_day_id
+            WHERE rd.date = %s AND rd.is_active = true
+            GROUP BY rd.id;
+        """, (date_obj,))
+        
+        rows = cursor.fetchall()
+        
+        # Find the most specific match based on group info
+        best_match = None
+        for row in rows:
+            # Skip if group_id provided and doesn't match
+            if group_id and row['group_id'] and row['group_id'] != group_id:
                 continue
-            if group_name and day["groupName"] and day["groupName"] != group_name:
+            # Skip if group_name provided and doesn't match
+            if group_name and row['group_name'] and row['group_name'] != group_name:
                 continue
-            return day
-    return None
+                
+            # If we find an exact group match, use it
+            if group_id and row['group_id'] == group_id:
+                best_match = row
+                break
+            # If we find a group name match and don't have a better match, use it
+            elif group_name and row['group_name'] == group_name and not best_match:
+                best_match = row
+            # If we don't have any match yet and find a default (no group) entry, use it
+            elif not best_match and not row['group_id'] and not row['group_name']:
+                best_match = row
+        
+        if best_match:
+            return {
+                "date": best_match['date'].strftime('%Y-%m-%d'),
+                "reason": best_match['reason'],
+                "customPeriods": best_match['custom_periods'],
+                "replaceDay": best_match['replace_day'],
+                "groupId": best_match['group_id'],
+                "groupName": best_match['group_name'],
+                "isActive": best_match['is_active']
+            }
+            
+        return None
+        
+    finally:
+        cursor.close()
+        conn.close()
 
 def get_schedule_for_date(date_str: str, group_id: str = "", group_name: str = "") -> Dict[str, Any]:
     """Get the schedule for a specific date, considering recovery days."""
@@ -274,77 +549,3 @@ def get_schedule_for_date(date_str: str, group_id: str = "", group_name: str = "
         "isRecovery": False,
         "isWeekend": True
     }
-
-def add_recovery_day(date: str, reason: str, custom_periods: list = None, replace_day: str = None, 
-                    group_id: str = "", group_name: str = "", is_active: bool = True) -> bool:
-    """Add a new recovery day with either custom periods or whole day replacement.
-    
-    Args:
-        date: ISO format date string (YYYY-MM-DD)
-        reason: Why these custom periods are needed
-        custom_periods: List of custom periods with format:
-            [{"sourceDay": str, "period": int, "weekType": str, "subgroup": str}]
-        replace_day: Optional day to replace with (for weekends)
-        group_id: Optional group ID if specific to a group
-        group_name: Optional group name for display
-        is_active: Whether this recovery day should be shown
-    
-    Returns:
-        Boolean indicating success or failure
-    """
-    recovery_days = get_recovery_days()
-    
-    # Check if this date already exists
-    for i, day in enumerate(recovery_days):
-        if day["date"] == date and day["groupId"] == group_id:
-            # Update existing entry
-            recovery_days[i] = RecoveryDay(
-                date=date,
-                reason=reason,
-                custom_periods=custom_periods,
-                replace_day=replace_day,
-                group_id=group_id,
-                group_name=group_name,
-                is_active=is_active
-            ).to_dict()
-            return save_recovery_days(recovery_days)
-    
-    # Add new entry
-    recovery_days.append(
-        RecoveryDay(
-            date=date,
-            reason=reason,
-            custom_periods=custom_periods,
-            replace_day=replace_day,
-            group_id=group_id,
-            group_name=group_name,
-            is_active=is_active
-        ).to_dict()
-    )
-    
-    return save_recovery_days(recovery_days)
-
-def delete_recovery_day(date: str, group_id: str = "") -> bool:
-    """Delete a recovery day from the system.
-    
-    Args:
-        date: ISO format date string (YYYY-MM-DD)
-        group_id: Optional group ID to specify which group's recovery day to delete
-    
-    Returns:
-        Boolean indicating success or failure
-    """
-    recovery_days = get_recovery_days()
-    original_count = len(recovery_days)
-    
-    # Filter out the matching recovery day
-    recovery_days = [
-        day for day in recovery_days 
-        if not (day["date"] == date and day["groupId"] == group_id)
-    ]
-    
-    # If nothing was removed, return False
-    if len(recovery_days) == original_count:
-        return False
-        
-    return save_recovery_days(recovery_days)
