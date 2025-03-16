@@ -227,10 +227,16 @@ async def reset_schedule(
         )
 
 # Pydantic models for recovery days
+class CustomPeriod(BaseModel):
+    sourceDay: str
+    period: int
+    weekType: str
+    subgroup: str
+
 class RecoveryDayCreate(BaseModel):
     date: str
-    replacedDay: str
     reason: str
+    customPeriods: List[CustomPeriod] = []
     groupId: Optional[str] = ""
     groupName: Optional[str] = ""
     isActive: Optional[bool] = True
@@ -322,8 +328,8 @@ async def create_recovery_day(
     """Add a new recovery day"""
     success = add_recovery_day(
         date=payload.date,
-        replaced_day=payload.replacedDay,
         reason=payload.reason,
+        custom_periods=[period.dict() for period in payload.customPeriods],
         group_id=payload.groupId,
         group_name=payload.groupName,
         is_active=payload.isActive

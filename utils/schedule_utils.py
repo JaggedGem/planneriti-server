@@ -91,20 +91,20 @@ def save_schedule(schedule: Dict[str, List[Dict[str, Any]]]) -> bool:
 
 # Recovery Days functionality
 class RecoveryDay:
-    """Class representing a recovery day to make up for a missed class day."""
-    def __init__(self, date: str, replaced_day: str, reason: str, group_id: str = "", group_name: str = "", is_active: bool = True):
+    """Class representing a recovery day with custom periods."""
+    def __init__(self, date: str, reason: str, custom_periods: list = None, group_id: str = "", group_name: str = "", is_active: bool = True):
         self.date = date  # ISO date string (YYYY-MM-DD)
-        self.replaced_day = replaced_day.lower()  # The day being replaced (e.g., "monday")
-        self.reason = reason  # Why this recovery class is needed
+        self.reason = reason  # Why these custom periods are needed
+        self.custom_periods = custom_periods or []  # List of custom periods
         self.group_id = group_id  # For which group this recovery is (optional)
         self.group_name = group_name  # Group name for display (optional)
-        self.is_active = is_active  # Whether this recovery day should be shown (based on date)
+        self.is_active = is_active  # Whether this recovery day should be shown
 
     def to_dict(self):
         return {
             "date": self.date,
-            "replacedDay": self.replaced_day,
             "reason": self.reason,
+            "customPeriods": self.custom_periods,
             "groupId": self.group_id,
             "groupName": self.group_name,
             "isActive": self.is_active
@@ -114,8 +114,8 @@ class RecoveryDay:
     def from_dict(cls, data):
         return cls(
             date=data.get("date"),
-            replaced_day=data.get("replacedDay", ""),
             reason=data.get("reason", ""),
+            custom_periods=data.get("customPeriods", []),
             group_id=data.get("groupId", ""),
             group_name=data.get("groupName", ""),
             is_active=data.get("isActive", True)
@@ -144,11 +144,18 @@ def save_recovery_days(recovery_days: List[Dict[str, Any]]) -> bool:
             try:
                 # Create RecoveryDay object for validation
                 recovery_day = RecoveryDay.from_dict(day_data)
-                # Check if replacedDay is valid
-                if recovery_day.replaced_day not in ["monday", "tuesday", "wednesday", "thursday", "friday"]:
-                    continue
-                # Check if date is in correct format
+                # Check date format
                 datetime.strptime(recovery_day.date, "%Y-%m-%d")
+                
+                # Validate custom periods
+                for period in recovery_day.custom_periods:
+                    if not all(key in period for key in ["sourceDay", "period", "weekType", "subgroup"]):
+                        continue
+                    if period["sourceDay"] not in ["monday", "tuesday", "wednesday", "thursday", "friday"]:
+                        continue
+                    if period["weekType"] not in ["odd", "even"]:
+                        continue
+                        
                 # Add to validated list
                 validated_days.append(recovery_day.to_dict())
             except (ValueError, TypeError):
@@ -208,13 +215,25 @@ def get_schedule_for_date(date_str: str, group_id: str = "", group_name: str = "
     regular_schedule = get_schedule()
     
     if recovery_info:
-        # Get the schedule for the replaced day
-        replaced_day = recovery_info["replacedDay"]
-        if replaced_day in regular_schedule:
-            day_schedule = regular_schedule[replaced_day]
-            # Add recovery information to the response
+        # For custom periods, build a schedule from the specified periods
+        if recovery_info.get("customPeriods"):
+            custom_schedule = []
+            regular_days_schedule = get_schedule()
+            
+            # Add each custom period from its source day
+            for custom_period in recovery_info["customPeriods"]:
+                source_day = custom_period["sourceDay"]
+                period_num = custom_period["period"]
+                
+                if source_day in regular_days_schedule and 0 <= period_num < len(regular_days_schedule[source_day]):
+                    period_data = regular_days_schedule[source_day][period_num].copy()
+                    # Add week type and subgroup information
+                    period_data["weekType"] = custom_period["weekType"]
+                    period_data["subgroup"] = custom_period["subgroup"]
+                    custom_schedule.append(period_data)
+            
             return {
-                "schedule": day_schedule,
+                "schedule": custom_schedule,
                 "isRecovery": True,
                 "recoveryInfo": recovery_info
             }
@@ -233,13 +252,14 @@ def get_schedule_for_date(date_str: str, group_id: str = "", group_name: str = "
         "isWeekend": True
     }
 
-def add_recovery_day(date: str, replaced_day: str, reason: str, group_id: str = "", group_name: str = "", is_active: bool = True) -> bool:
-    """Add a new recovery day to the system.
+def add_recovery_day(date: str, reason: str, custom_periods: list = None, group_id: str = "", group_name: str = "", is_active: bool = True) -> bool:
+    """Add a new recovery day with custom periods.
     
     Args:
         date: ISO format date string (YYYY-MM-DD)
-        replaced_day: The weekday being replaced (e.g., "monday")
-        reason: Why this recovery class is needed
+        reason: Why these custom periods are needed
+        custom_periods: List of custom periods with format:
+            [{"sourceDay": str, "period": int, "weekType": str, "subgroup": str}]
         group_id: Optional group ID if specific to a group
         group_name: Optional group name for display
         is_active: Whether this recovery day should be shown
@@ -254,9 +274,9 @@ def add_recovery_day(date: str, replaced_day: str, reason: str, group_id: str = 
         if day["date"] == date and day["groupId"] == group_id:
             # Update existing entry
             recovery_days[i] = RecoveryDay(
-                date=date, 
-                replaced_day=replaced_day,
+                date=date,
                 reason=reason,
+                custom_periods=custom_periods or [],
                 group_id=group_id,
                 group_name=group_name,
                 is_active=is_active
@@ -267,8 +287,8 @@ def add_recovery_day(date: str, replaced_day: str, reason: str, group_id: str = 
     recovery_days.append(
         RecoveryDay(
             date=date,
-            replaced_day=replaced_day,
             reason=reason,
+            custom_periods=custom_periods or [],
             group_id=group_id,
             group_name=group_name,
             is_active=is_active

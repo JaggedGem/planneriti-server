@@ -299,7 +299,7 @@
         }
 
         .notification.error {
-            background-color: var(--error-color);
+            background-color: var (--error-color);
             color: #000;
         }
 
@@ -363,13 +363,59 @@
                 padding: 0.6rem 0.5rem;
             }
         }
+
+        .custom-periods {
+            margin: 2rem 0;
+            padding: 1rem;
+            background-color: rgba(255, 255, 255, 0.05);
+            border-radius: var(--border-radius);
+        }
+
+        .custom-periods h3 {
+            margin-bottom: 1rem;
+            color: var(--text-primary);
+        }
+
+        .period-fields {
+            margin-bottom: 1.5rem;
+            padding: 1rem;
+            background-color: rgba(255, 255, 255, 0.05);
+            border-radius: var(--border-radius);
+            position: relative;
+        }
+
+        .period-fields .form-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            gap: 1rem;
+        }
+
+        .remove-period {
+            position: absolute;
+            top: 0.5rem;
+            right: 0.5rem;
+        }
+
+        .periods-list {
+            margin-top: 1rem;
+            padding-top: 1rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .period-item {
+            margin: 0.5rem 0;
+            padding: 0.5rem;
+            background-color: rgba(255, 255, 255, 0.05);
+            border-radius: var(--border-radius);
+            font-size: 0.9rem;
+        }
     </style>
 </head>
 <body>
     <div class="container">
         <header>
             <h1><span class="recovery-icon">↺</span> Recovery Days Management</h1>
-            <p class="subtitle">Configure recovery days for missed classes due to holidays</p>
+            <p class="subtitle">Configure recovery days for missed classes</p>
         </header>
 
         <div class="tab-container">
@@ -386,7 +432,7 @@
                     <div class="recovery-card" data-date="{{ day.date }}" data-group-id="{{ day.groupId }}">
                         <div class="recovery-header">
                             <span class="recovery-date">{{ day.date }}</span>
-                            <span class="recovery-badge">{{ day.replacedDay.capitalize() }}</span>
+                            <span class="recovery-badge">{{ day.customPeriods|length }} Periods</span>
                         </div>
                         <div class="recovery-details">
                             <div class="recovery-detail">
@@ -405,6 +451,16 @@
                                 <div class="detail-label">Status:</div>
                                 <div class="detail-value">{{ "Active" if day.isActive else "Inactive" }}</div>
                             </div>
+                        </div>
+                        <div class="periods-list">
+                            <div class="detail-label">Custom Periods:</div>
+                            {% for period in day.customPeriods %}
+                            <div class="period-item">
+                                {{ period.sourceDay.capitalize() }} - Period {{ period.period + 1 }}, 
+                                {{ period.weekType.capitalize() }} Week, 
+                                Subgroup {{ period.subgroup }}
+                            </div>
+                            {% endfor %}
                         </div>
                         <div class="recovery-actions">
                             <button class="btn btn-danger btn-sm delete-recovery" data-date="{{ day.date }}" data-group-id="{{ day.groupId }}">Delete</button>
@@ -432,16 +488,6 @@
                             <input type="date" id="recovery-date" required>
                         </div>
                         <div class="form-field">
-                            <label for="replaced-day">Replacing Day:</label>
-                            <select id="replaced-day" required>
-                                <option value="monday">Monday</option>
-                                <option value="tuesday">Tuesday</option>
-                                <option value="wednesday">Wednesday</option>
-                                <option value="thursday">Thursday</option>
-                                <option value="friday">Friday</option>
-                            </select>
-                        </div>
-                        <div class="form-field">
                             <label for="group-id">Group ID (optional):</label>
                             <input type="text" id="group-id" placeholder="Leave empty for all groups">
                         </div>
@@ -454,6 +500,12 @@
                     <div class="form-field">
                         <label for="reason">Reason:</label>
                         <textarea id="reason" rows="3" placeholder="Why is this recovery day needed?" required></textarea>
+                    </div>
+
+                    <div class="custom-periods">
+                        <h3>Custom Periods</h3>
+                        <div id="periods-container"></div>
+                        <button type="button" class="btn btn-primary" id="add-period">Add Period</button>
                     </div>
                     
                     <div class="form-field">
@@ -495,9 +547,62 @@
             const addRecoveryForm = document.getElementById('addRecoveryForm');
             const deleteButtons = document.querySelectorAll('.delete-recovery');
             const notification = document.getElementById('notification');
+            const periodsContainer = document.getElementById('periods-container');
+            const addPeriodButton = document.getElementById('add-period');
             
             // Use stored credentials for authentication
             const authHeader = `Basic ${sessionStorage.getItem('adminCredentials')}`;
+
+            function createPeriodFields() {
+                const periodDiv = document.createElement('div');
+                periodDiv.className = 'period-fields';
+                periodDiv.innerHTML = `
+                    <div class="form-grid">
+                        <div class="form-field">
+                            <label>Source Day:</label>
+                            <select class="source-day" required>
+                                <option value="monday">Monday</option>
+                                <option value="tuesday">Tuesday</option>
+                                <option value="wednesday">Wednesday</option>
+                                <option value="thursday">Thursday</option>
+                                <option value="friday">Friday</option>
+                            </select>
+                        </div>
+                        <div class="form-field">
+                            <label>Period:</label>
+                            <select class="period" required>
+                                <option value="0">Period 1</option>
+                                <option value="1">Period 2</option>
+                                <option value="2">Period 3</option>
+                                <option value="3">Period 4</option>
+                                <option value="4">Period 5</option>
+                            </select>
+                        </div>
+                        <div class="form-field">
+                            <label>Week Type:</label>
+                            <select class="week-type" required>
+                                <option value="odd">Odd Week</option>
+                                <option value="even">Even Week</option>
+                            </select>
+                        </div>
+                        <div class="form-field">
+                            <label>Subgroup:</label>
+                            <input type="text" class="subgroup" required placeholder="e.g., A, B, or ALL">
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-danger btn-sm remove-period">Remove Period</button>
+                `;
+
+                periodsContainer.appendChild(periodDiv);
+
+                // Add remove handler
+                periodDiv.querySelector('.remove-period').addEventListener('click', () => {
+                    periodDiv.remove();
+                });
+            }
+
+            // Add period button handler
+            addPeriodButton.addEventListener('click', createPeriodFields);
             
             // Handle 401 responses globally
             const handleUnauthorized = () => {
@@ -508,11 +613,9 @@
             // Tab handling
             tabs.forEach(tab => {
                 tab.addEventListener('click', () => {
-                    // Update active tab
                     tabs.forEach(t => t.classList.remove('active'));
                     tab.classList.add('active');
                     
-                    // Show selected tab content
                     const tabId = tab.dataset.tab;
                     tabContents.forEach(content => {
                         content.classList.remove('active');
@@ -526,10 +629,19 @@
                 addRecoveryForm.addEventListener('submit', async (e) => {
                     e.preventDefault();
                     
+                    // Collect all periods
+                    const periodFields = periodsContainer.querySelectorAll('.period-fields');
+                    const customPeriods = Array.from(periodFields).map(field => ({
+                        sourceDay: field.querySelector('.source-day').value,
+                        period: parseInt(field.querySelector('.period').value),
+                        weekType: field.querySelector('.week-type').value,
+                        subgroup: field.querySelector('.subgroup').value
+                    }));
+
                     const payload = {
                         date: document.getElementById('recovery-date').value,
-                        replacedDay: document.getElementById('replaced-day').value,
                         reason: document.getElementById('reason').value,
+                        customPeriods: customPeriods,
                         groupId: document.getElementById('group-id').value || "",
                         groupName: document.getElementById('group-name').value || "",
                         isActive: document.getElementById('is-active').checked
@@ -551,6 +663,7 @@
                             
                             // Reset the form
                             addRecoveryForm.reset();
+                            periodsContainer.innerHTML = '';
                             
                             // Refresh the page after a short delay
                             setTimeout(() => {
