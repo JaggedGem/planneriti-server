@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="auth" content="{{ auth_header }}">
+    <title>Schedule Management - PlannerITI</title>
+    <style>
+        :root {
+            --bg-primary: #121212;
+            --bg-secondary: #1e1e1e;
+            --accent-color: #6200ee;
+            --accent-light: #9d46ff;
+            --text-primary: #ffffff;
+            --text-secondary: #b0b0b0;
+            --success-color: #03DAC5;
+            --error-color: #CF6679;
+            --border-radius: 8px;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        body {
+            background-color: var(--bg-primary);
+            color: var(--text-primary);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 2rem;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 900px;
+            background-color: var(--bg-secondary);
+            border-radius: var(--border-radius);
+            padding: 2rem;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+            animation: fadeIn 0.5s ease-in-out;
+        }
+
+        header {
+            margin-bottom: 2rem;
+            text-align: center;
+        }
+
+        h1 {
+            font-size: 2rem;
+            margin-bottom: 0.5rem;
+            color: var(--text-primary);
+        }
+
+        h2 {
+            font-size: 1.5rem;
+            margin: 1.5rem 0 1rem;
+            color: var(--text-primary);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .subtitle {
+            color: var(--text-secondary);
+        }
+
+        .day-badge {
+            background-color: var(--accent-color);
+            color: white;
+            font-size: 0.8rem;
+            padding: 0.25rem 0.75rem;
+            border-radius: 20px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        .schedule-tabs {
+            display: flex;
+            gap: 0.5rem;
+            margin-bottom: 2rem;
+            flex-wrap: wrap;
+        }
+
+        .tab {
+            padding: 0.75rem 1.25rem;
+            background-color: rgba(255, 255, 255, 0.05);
+            border-radius: var(--border-radius);
+            cursor: pointer;
+            transition: all 0.2s;
+            text-transform: capitalize;
+            flex: 1;
+            text-align: center;
+            min-width: 100px;
+        }
+
+        .tab:hover {
+            background-color: rgba(255, 255, 255, 0.1);
+        }
+
+        .tab.active {
+            background-color: var(--accent-color);
+            color: white;
+        }
+
+        .schedule-form {
+            display: flex;
+            flex-direction: column;
+            gap: 1.5rem;
+        }
+
+        .day-schedule {
+            display: none;
+        }
+
+        .day-schedule.active {
+            display: block;
+            animation: fadeIn 0.3s ease-out;
+        }
+
+        .period-card {
+            background-color: rgba(255, 255, 255, 0.05);
+            border-radius: var(--border-radius);
+            padding: 1.5rem;
+            transition: all 0.2s ease;
+            margin-bottom: 1rem;
+        }
+
+        .period-card:hover {
+            background-color: rgba(255, 255, 255, 0.08);
+            transform: translateY(-2px);
+        }
+
+        .period-header {
+            font-weight: bold;
+            margin-bottom: 1rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .period-number {
+            padding: 0.25rem 0.75rem;
+            background-color: var(--accent-color);
+            border-radius: 50px;
+            font-size: 0.9rem;
+        }
+
+        .time-inputs {
+            display: flex;
+            gap: 1rem;
+            flex-wrap: wrap;
+        }
+
+        .time-group {
+            flex: 1;
+            min-width: 200px;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 0.5rem;
+            color: var(--text-secondary);
+            font-size: 0.9rem;
+        }
+
+        input[type="time"] {
+            width: 100%;
+            padding: 0.75rem;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: var(--border-radius);
+            background-color: rgba(0, 0, 0, 0.2);
+            color: var(--text-primary);
+            font-size: 1rem;
+            outline: none;
+            transition: all 0.2s;
+        }
+
+        input[type="time"]:focus {
+            border-color: var(--accent-color);
+            box-shadow: 0 0 0 2px rgba(98, 0, 238, 0.2);
+        }
+
+        .actions {
+            margin-top: 2rem;
+            display: flex;
+            justify-content: space-between;
+            gap: 1rem;
+            flex-wrap: wrap;
+        }
+
+        .btn {
+            padding: 0.75rem 1.5rem;
+            border: none;
+            border-radius: var(--border-radius);
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .btn-primary {
+            background-color: var(--accent-color);
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background-color: var(--accent-light);
+            transform: translateY(-2px);
+        }
+
+        .btn-reset {
+            background-color: transparent;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: var(--text-secondary);
+        }
+
+        .btn-reset:hover {
+            background-color: rgba(255, 255, 255, 0.05);
+        }
+
+        .notification {
+            position: fixed;
+            top: 2rem;
+            right: 2rem;
+            padding: 1rem 1.5rem;
+            border-radius: var(--border-radius);
+            font-weight: 500;
+            opacity: 0;
+            transform: translateY(-10px);
+            transition: all 0.3s ease;
+            z-index: 100;
+            max-width: 300px;
+        }
+
+        .notification.success {
+            background-color: var(--success-color);
+            color: #000;
+        }
+
+        .notification.error {
+            background-color: var(--error-color);
+            color: #000;
+        }
+
+        .notification.show {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        .api-info {
+            margin-top: 3rem;
+            text-align: center;
+            color: var(--text-secondary);
+            font-size: 0.9rem;
+        }
+
+        .api-endpoints {
+            margin-top: 1rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
+
+        .api-endpoint {
+            display: inline-block;
+            padding: 0.5rem 1rem;
+            background-color: rgba(0, 0, 0, 0.2);
+            border-radius: var(--border-radius);
+            font-family: monospace;
+        }
+
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        @media (max-width: 600px) {
+            .container {
+                padding: 1.5rem;
+            }
+
+            .time-inputs {
+                flex-direction: column;
+                gap: 0.5rem;
+            }
+            
+            .actions {
+                flex-direction: column;
+            }
+            
+            .tab {
+                font-size: 0.9rem;
+                padding: 0.6rem 0.5rem;
+            }
+        }
+
+        .nav-links {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 2rem;
+            padding-top: 1rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        
+        .btn-recovery {
+            background-color: #4CAF50;
+            color: white;
+        }
+        
+        .btn-recovery:hover {
+            background-color: #81C784;
+            transform: translateY(-2px);
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Schedule Management</h1>
+            <p class="subtitle">Configure custom time periods for each day of your school schedule</p>
+        </header>
+
+        <div class="schedule-tabs">
+            <div class="tab active" data-day="monday">Monday</div>
+            <div class="tab" data-day="tuesday">Tuesday</div>
+            <div class="tab" data-day="wednesday">Wednesday</div>
+            <div class="tab" data-day="thursday">Thursday</div>
+            <div class="tab" data-day="friday">Friday</div>
+        </div>
+
+        {% for day in ["monday", "tuesday", "wednesday", "thursday", "friday"] %}
+        <div id="{{ day }}-schedule" class="day-schedule {% if day == 'monday' %}active{% endif %}">
+            <h2>
+                <span>{{ day.capitalize() }} Schedule</span>
+                <span class="day-badge">{{ day[:3].upper() }}</span>
+            </h2>
+            <form id="{{ day }}Form" class="schedule-form">
+                {% for period in schedule[day] %}
+                <div class="period-card">
+                    <div class="period-header">
+                        <span>Period</span>
+                        <span class="period-number">{{ period.period }}</span>
+                    </div>
+                    <div class="time-inputs">
+                        <div class="time-group">
+                            <label for="{{ day }}_start{{ period.period }}">Start Time</label>
+                            <input type="time" id="{{ day }}_start{{ period.period }}" 
+                                name="{{ day }}_start{{ period.period }}" 
+                                value="{{ period.starttime }}" required>
+                        </div>
+                        <div class="time-group">
+                            <label for="{{ day }}_end{{ period.period }}">End Time</label>
+                            <input type="time" id="{{ day }}_end{{ period.period }}" 
+                                name="{{ day }}_end{{ period.period }}" 
+                                value="{{ period.endtime }}" required>
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+
+                <div class="actions">
+                    <button type="button" class="btn btn-reset" data-action="reset" data-day="{{ day }}">
+                        Reset {{ day.capitalize() }} Schedule
+                    </button>
+                    <button type="submit" class="btn btn-primary">Save {{ day.capitalize() }} Schedule</button>
+                </div>
+            </form>
+        </div>
+        {% endfor %}
+
+        <div class="api-info">
+            <p>The complete schedule can be accessed via this API endpoint:</p>
+            <div class="api-endpoints">
+                <span class="api-endpoint">/api/schedule</span>
+            </div>
+        </div>
+        
+        <div class="nav-links">
+            <a href="/admin/recovery-days-panel" class="btn btn-recovery">Recovery Days Management</a>
+        </div>
+    </div>
+
+    <div id="notification" class="notification"></div>
+
+    <script>
+        // Check authentication status immediately
+        if (!sessionStorage.getItem('adminCredentials')) {
+            window.location.href = '/admin/login';
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const tabs = document.querySelectorAll('.tab');
+            const daySchedules = document.querySelectorAll('.day-schedule');
+            const resetButtons = document.querySelectorAll('[data-action="reset"]');
+            const notification = document.getElementById('notification');
+            const days = ["monday", "tuesday", "wednesday", "thursday", "friday"];
+            
+            // Use stored credentials for authentication
+            const authHeader = `Basic ${sessionStorage.getItem('adminCredentials')}`;
+            
+            // Handle 401 responses globally
+            const handleUnauthorized = () => {
+                sessionStorage.removeItem('adminCredentials');
+                window.location.href = '/admin/login';
+            };
+
+            // Tab handling
+            tabs.forEach(tab => {
+                tab.addEventListener('click', () => {
+                    // Update active tab
+                    tabs.forEach(t => t.classList.remove('active'));
+                    tab.classList.add('active');
+                    
+                    // Show selected day schedule
+                    const day = tab.dataset.day;
+                    daySchedules.forEach(schedule => {
+                        schedule.classList.remove('active');
+                    });
+                    document.getElementById(`${day}-schedule`).classList.add('active');
+                });
+            });
+            
+            // Form submissions - now collect all days' data
+            days.forEach(day => {
+                const form = document.getElementById(`${day}Form`);
+                form.addEventListener('submit', async (e) => {
+                    e.preventDefault();
+                    
+                    // Collect data from all days
+                    const completeSchedule = {};
+                    days.forEach(d => {
+                        const periods = [];
+                        for (let i = 0; i < 5; i++) {
+                            periods.push({
+                                period: i,
+                                starttime: document.getElementById(`${d}_start${i}`).value,
+                                endtime: document.getElementById(`${d}_end${i}`).value
+                            });
+                        }
+                        completeSchedule[d] = periods;
+                    });
+
+                    try {
+                        const response = await fetch('/admin/schedule', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'Authorization': authHeader // Include auth header
+                            },
+                            body: JSON.stringify({
+                                schedule: completeSchedule
+                            })
+                        });
+
+                        if (response.ok) {
+                            showNotification('Complete schedule updated successfully!', 'success');
+                        } else if (response.status === 401) {
+                            handleUnauthorized();
+                        } else {
+                            const data = await response.json();
+                            showNotification(data.detail || 'Failed to update schedule', 'error');
+                        }
+                    } catch (error) {
+                        showNotification('An error occurred, please try again', 'error');
+                        console.error(error);
+                    }
+                });
+            });
+
+            // Reset button now resets the complete schedule
+            resetButtons.forEach(button => {
+                button.addEventListener('click', async () => {
+                    try {
+                        const response = await fetch('/admin/schedule/reset', {
+                            method: 'POST',
+                            headers: {
+                                'Authorization': authHeader // Include auth header
+                            }
+                        });
+
+                        if (response.ok) {
+                            const data = await response.json();
+                            // Update all days with the new schedule
+                            days.forEach(day => {
+                                updateDayFormValues(day, data.schedule[day]);
+                            });
+                            showNotification('Complete schedule reset to default!', 'success');
+                        } else if (response.status === 401) {
+                            handleUnauthorized();
+                        } else {
+                            showNotification('Failed to reset schedule', 'error');
+                        }
+                    } catch (error) {
+                        showNotification('An error occurred, please try again', 'error');
+                        console.error(error);
+                    }
+                });
+            });
+
+            function updateDayFormValues(day, periods) {
+                periods.forEach(period => {
+                    document.getElementById(`${day}_start${period.period}`).value = period.starttime;
+                    document.getElementById(`${day}_end${period.period}`).value = period.endtime;
+                });
+            }
+
+            function showNotification(message, type) {
+                notification.textContent = message;
+                notification.className = `notification ${type} show`;
+                
+                setTimeout(() => {
+                    notification.className = 'notification';
+                }, 4000);
+            }
+        });
+    </script>
+</body>
+</html>

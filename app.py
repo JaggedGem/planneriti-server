@@ -1,33 +1,96 @@
-from fastapi import FastAPI, Depends, Request
+from fastapi import FastAPI, Depends, Request, Header, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.security import HTTPBasicCredentials
 from pydantic import BaseModel
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 import os
+import secrets
+from datetime import datetime
+from dotenv import load_dotenv
 
 # Import authentication routers
 from auth.signup import router as signup_router
 from auth.login import router as login_router
+from auth.admin_auth import admin_auth
+from utils.auth_utils import security
+
+# Import schedule utilities
+from utils.schedule_utils import (get_schedule, save_schedule, DEFAULT_SCHEDULE, 
+                                 get_recovery_days, add_recovery_day, delete_recovery_day, 
+                                 is_recovery_day, get_schedule_for_date)
+
+# Load environment variables
+load_dotenv()
 
 app = FastAPI(title="PlannerITI API Server")
 
 # Configure templates
 templates = Jinja2Templates(directory="templates")
 
+# Token validation middleware
+@app.middleware("http")
+async def validate_token(request: Request, call_next):
+    # List of paths that don't require token validation
+    unprotected_paths = [
+        "/api/keepalive",
+        "/auth/verify-email",
+        "/auth/reset-password",
+        "/auth/delete-account/confirm",
+        "/api/schedule",  # Make schedule endpoint publicly accessible
+        "/api/recovery-days",  # Make recovery days endpoint publicly accessible
+        "/api/schedule-for-date/{date}",  # Dynamic schedule endpoint
+        "/admin",  # Admin login page
+        "/admin/login",  # Admin login page alternate route
+        "/admin/verify-credentials",  # Admin credentials verification endpoint
+        "/admin/schedule-panel",  # Admin panel uses basic auth instead
+        "/admin/schedule",  # POST endpoint uses basic auth + referer check
+        "/admin/schedule/reset",  # Reset endpoint uses basic auth + referer check
+        "/admin/recovery-days-panel",  # Admin panel for recovery days
+        "/admin/recovery-days"  # Recovery days endpoints (POST/DELETE)
+    ]
+    
+    # Special handling for get-salt endpoint which has a path parameter
+    current_path = request.url.path.rstrip('/')
+    base_path = '/'.join(current_path.split('/')[:-1]) if current_path.split('/')[-1] else current_path
+    if base_path == '/auth/get-salt':
+        return await call_next(request)
+    
+    # Special handling for dynamic routes
+    if current_path.startswith('/api/schedule-for-date/'):
+        return await call_next(request)
+    
+    # Check if the current path is in the unprotected list
+    if any(current_path.rstrip('/') == path.rstrip('/') for path in unprotected_paths):
+        return await call_next(request)
+        
+    api_key = request.headers.get("api-key")
+    if not api_key or api_key != os.getenv("API_KEY"):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing API key"
+        )
+    
+    return await call_next(request)
+
 # Security headers middleware
 @app.middleware("http")
 async def add_security_headers(request, call_next):
-    response = await call_next(request)
-    # Security headers to protect against common web vulnerabilities
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    # Update CSP to allow inline styles since our templates use them
-    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'"
-    return response
+    try:
+        response = await call_next(request)
+        if hasattr(response, 'headers'):
+            # Security headers to protect against common web vulnerabilities
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["X-XSS-Protection"] = "1; mode=block"
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+            # Update CSP to allow inline styles and scripts
+            response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'"
+        return response
+    except Exception as e:
+        raise e
 
 # CORS middleware
 app.add_middleware(
@@ -45,14 +108,251 @@ app.include_router(login_router)
 class DataPayload(BaseModel):
     data: Dict[str, Any]
 
+class SchedulePayload(BaseModel):
+    schedule: Dict[str, List[Dict[str, Any]]]
+
 @app.get("/")
 def home():
     return {"message": "PlannerITI API"}
 
-
 @app.head("/api/keepalive")
 def keepalive():
     return {"status": "alive"}
+
+# Public schedule endpoint - accessible to everyone
+@app.get("/api/schedule")
+def get_public_schedule():
+    """Get the complete schedule for all days"""
+    schedule = get_schedule()
+    return schedule
+
+async def verify_admin_referer(request: Request):
+    """Verify that the request comes from the admin panel"""
+    referer = request.headers.get("referer", "")
+    
+    # Allow requests from both schedule panel and recovery days panel
+    if not referer or (
+        "/admin/schedule-panel" not in referer and 
+        "/admin/recovery-days-panel" not in referer
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied. This endpoint can only be accessed from the admin panel."
+        )
+    return True
+
+# Admin login page
+@app.get("/admin", response_class=HTMLResponse)
+@app.get("/admin/login", response_class=HTMLResponse)
+async def admin_login():
+    """Admin login page"""
+    return templates.TemplateResponse(
+        "admin_login.html", 
+        {"request": {}}
+    )
+
+# Verify admin credentials
+@app.post("/admin/verify-credentials")
+async def verify_admin_credentials(credentials: HTTPBasicCredentials = Depends(security)):
+    """Verify admin credentials and return a success response if valid"""
+    admin_username = os.getenv("ADMIN_USERNAME", "admin")
+    admin_password = os.getenv("ADMIN_PASSWORD", "password")
+    
+    is_correct_username = secrets.compare_digest(credentials.username, admin_username)
+    is_correct_password = secrets.compare_digest(credentials.password, admin_password)
+    
+    if not (is_correct_username and is_correct_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    
+    return {"status": "success"}
+
+# Admin panel for schedule management
+@app.get("/admin/schedule-panel", response_class=HTMLResponse)
+async def schedule_admin_panel(request: Request, credentials: HTTPBasicCredentials = Depends(security)):
+    """Admin panel for managing schedule"""
+    # Verify admin credentials
+    admin_username = os.getenv("ADMIN_USERNAME", "admin")
+    admin_password = os.getenv("ADMIN_PASSWORD", "password")
+    
+    is_correct_username = secrets.compare_digest(credentials.username, admin_username)
+    is_correct_password = secrets.compare_digest(credentials.password, admin_password)
+    
+    if not (is_correct_username and is_correct_password):
+        # Redirect to login page if credentials are invalid
+        return RedirectResponse(url="/admin/login", status_code=303)
+    
+    return templates.TemplateResponse(
+        "schedule_admin.html", 
+        {
+            "request": request, 
+            "schedule": get_schedule()
+        }
+    )
+
+# Update complete schedule (admin only)
+@app.post("/admin/schedule")
+async def update_schedule(
+    payload: SchedulePayload,
+    username: str = Depends(admin_auth),
+    _: bool = Depends(verify_admin_referer)
+):
+    """Update the complete schedule"""
+    success = save_schedule(payload.schedule)
+    if success:
+        return {"message": "Schedule updated successfully", "schedule": get_schedule()}
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid schedule format"
+        )
+
+# Reset complete schedule to default (admin only)
+@app.post("/admin/schedule/reset")
+async def reset_schedule(
+    username: str = Depends(admin_auth),
+    _: bool = Depends(verify_admin_referer)
+):
+    """Reset the complete schedule to default"""
+    success = save_schedule(DEFAULT_SCHEDULE)
+    if success:
+        return {"message": "Schedule reset to default", "schedule": get_schedule()}
+    else:
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to reset schedule"
+        )
+
+# Pydantic models for recovery days
+class RecoveryDayCreate(BaseModel):
+    date: str
+    replacedDay: str
+    reason: str
+    groupId: Optional[str] = ""
+    groupName: Optional[str] = ""
+    isActive: Optional[bool] = True
+    
+class RecoveryDayDelete(BaseModel):
+    date: str
+    groupId: Optional[str] = ""
+
+# Public API endpoints for recovery days
+@app.get("/api/recovery-days")
+def get_public_recovery_days(
+    group_id: Optional[str] = Query(None),
+    group_name: Optional[str] = Query(None)
+):
+    """Get all recovery days, optionally filtered by group"""
+    recovery_days = get_recovery_days()
+    
+    if group_id:
+        recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
+    elif group_name:
+        recovery_days = [day for day in recovery_days if day["groupName"] == group_name]
+    
+    # Filter out inactive recovery days
+    recovery_days = [day for day in recovery_days if day["isActive"]]
+    
+    return recovery_days
+
+@app.get("/api/schedule-for-date/{date}")
+async def get_schedule_for_specific_date(
+    date: str,
+    group_id: Optional[str] = Query(None),
+    group_name: Optional[str] = Query(None)
+):
+    """Get schedule for a specific date, considering recovery days"""
+    try:
+        # Validate date format
+        datetime.strptime(date, "%Y-%m-%d")
+        
+        # Get schedule for date
+        schedule_data = get_schedule_for_date(
+            date_str=date, 
+            group_id=group_id or "", 
+            group_name=group_name or ""
+        )
+        
+        return schedule_data
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid date format. Use YYYY-MM-DD."
+        )
+
+# Admin panel for recovery days
+@app.get("/admin/recovery-days-panel", response_class=HTMLResponse)
+async def recovery_days_admin_panel(
+    request: Request, 
+    credentials: HTTPBasicCredentials = Depends(security)
+):
+    """Admin panel for managing recovery days"""
+    # Verify admin credentials
+    admin_username = os.getenv("ADMIN_USERNAME", "admin")
+    admin_password = os.getenv("ADMIN_PASSWORD", "password")
+    
+    is_correct_username = secrets.compare_digest(credentials.username, admin_username)
+    is_correct_password = secrets.compare_digest(credentials.password, admin_password)
+    
+    if not (is_correct_username and is_correct_password):
+        # Redirect to login page if credentials are invalid
+        return RedirectResponse(url="/admin/login", status_code=303)
+    
+    # Get all recovery days
+    recovery_days = get_recovery_days()
+    
+    return templates.TemplateResponse(
+        "recovery_days_admin.html", 
+        {
+            "request": request, 
+            "recovery_days": recovery_days
+        }
+    )
+
+# Admin endpoints for recovery days management
+@app.post("/admin/recovery-days")
+async def create_recovery_day(
+    payload: RecoveryDayCreate,
+    username: str = Depends(admin_auth),
+    _: bool = Depends(verify_admin_referer)
+):
+    """Add a new recovery day"""
+    success = add_recovery_day(
+        date=payload.date,
+        replaced_day=payload.replacedDay,
+        reason=payload.reason,
+        group_id=payload.groupId,
+        group_name=payload.groupName,
+        is_active=payload.isActive
+    )
+    
+    if success:
+        return {"message": "Recovery day added successfully", "recovery_days": get_recovery_days()}
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Failed to add recovery day. Verify input data format."
+        )
+
+@app.delete("/admin/recovery-days")
+async def remove_recovery_day(
+    payload: RecoveryDayDelete,
+    username: str = Depends(admin_auth),
+    _: bool = Depends(verify_admin_referer)
+):
+    """Delete a recovery day"""
+    success = delete_recovery_day(date=payload.date, group_id=payload.groupId)
+    
+    if success:
+        return {"message": "Recovery day deleted successfully", "recovery_days": get_recovery_days()}
+    else:
+        raise HTTPException(
+            status_code=404,
+            detail="Recovery day not found"
+        )
 
 if __name__ == "__main__":
     import uvicorn

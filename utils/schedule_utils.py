@@ -1,0 +1,303 @@
+import json
+import os
+from typing import List, Dict, Any
+from datetime import datetime
+
+SCHEDULE_FILE = "schedule_data.json"
+RECOVERY_DAYS_FILE = "recovery_days.json"  # New file for storing recovery days
+
+# Default schedule with 5 periods for each day of the week
+DEFAULT_SCHEDULE = {
+    "monday": [
+        {"period": 0, "starttime": "08:00", "endtime": "09:20"},
+        {"period": 1, "starttime": "09:30", "endtime": "10:50"},
+        {"period": 2, "starttime": "11:20", "endtime": "12:40"},
+        {"period": 3, "starttime": "12:50", "endtime": "14:10"},
+        {"period": 4, "starttime": "14:20", "endtime": "15:40"}
+    ],
+    "tuesday": [
+        {"period": 0, "starttime": "08:00", "endtime": "09:20"},
+        {"period": 1, "starttime": "09:30", "endtime": "10:50"},
+        {"period": 2, "starttime": "11:20", "endtime": "12:40"},
+        {"period": 3, "starttime": "12:50", "endtime": "14:10"},
+        {"period": 4, "starttime": "14:20", "endtime": "15:40"}
+    ],
+    "wednesday": [
+        {"period": 0, "starttime": "08:00", "endtime": "09:20"},
+        {"period": 1, "starttime": "09:30", "endtime": "10:50"},
+        {"period": 2, "starttime": "11:20", "endtime": "12:40"},
+        {"period": 3, "starttime": "12:50", "endtime": "14:10"},
+        {"period": 4, "starttime": "14:20", "endtime": "15:40"}
+    ],
+    "thursday": [
+        {"period": 0, "starttime": "08:00", "endtime": "09:20"},
+        {"period": 1, "starttime": "09:30", "endtime": "10:50"},
+        {"period": 2, "starttime": "11:20", "endtime": "12:40"},
+        {"period": 3, "starttime": "12:50", "endtime": "14:10"},
+        {"period": 4, "starttime": "14:20", "endtime": "15:40"}
+    ],
+    "friday": [
+        {"period": 0, "starttime": "08:00", "endtime": "09:20"},
+        {"period": 1, "starttime": "09:30", "endtime": "10:50"},
+        {"period": 2, "starttime": "11:20", "endtime": "12:40"},
+        {"period": 3, "starttime": "12:50", "endtime": "14:10"},
+        {"period": 4, "starttime": "14:20", "endtime": "15:40"}
+    ]
+}
+
+def get_schedule() -> Dict[str, List[Dict[str, Any]]]:
+    """Get the current schedule. If no custom schedule exists, return the default."""
+    if os.path.exists(SCHEDULE_FILE):
+        try:
+            with open(SCHEDULE_FILE, "r") as f:
+                saved_schedule = json.load(f)
+                # Validate saved schedule has all required days
+                if all(day in saved_schedule for day in ["monday", "tuesday", "wednesday", "thursday", "friday"]):
+                    return saved_schedule
+        except (json.JSONDecodeError, IOError):
+            # If file is corrupt or can't be read, return default
+            return DEFAULT_SCHEDULE
+    return DEFAULT_SCHEDULE
+
+def save_schedule(schedule: Dict[str, List[Dict[str, Any]]]) -> bool:
+    """Save a custom schedule to file."""
+    try:
+        # Validate schedule format
+        required_days = ["monday", "tuesday", "wednesday", "thursday", "friday"]
+        
+        if not isinstance(schedule, dict) or not all(day in schedule for day in required_days):
+            return False
+        
+        # Validate each day's schedule
+        for day, periods in schedule.items():
+            if not isinstance(periods, list):
+                return False
+                
+            # Days can have 0 to 5 periods (0 means no classes that day)
+            if len(periods) > 5:
+                return False
+            
+            # Ensure period numbers are set correctly
+            for i, period in enumerate(periods):
+                if not all(key in period for key in ["starttime", "endtime"]):
+                    return False
+                period["period"] = i
+        
+        with open(SCHEDULE_FILE, "w") as f:
+            json.dump(schedule, f, indent=2)
+        return True
+    except Exception:
+        return False
+
+# Recovery Days functionality
+class RecoveryDay:
+    """Class representing a recovery day to make up for a missed class day."""
+    def __init__(self, date: str, replaced_day: str, reason: str, group_id: str = "", group_name: str = "", is_active: bool = True):
+        self.date = date  # ISO date string (YYYY-MM-DD)
+        self.replaced_day = replaced_day.lower()  # The day being replaced (e.g., "monday")
+        self.reason = reason  # Why this recovery class is needed
+        self.group_id = group_id  # For which group this recovery is (optional)
+        self.group_name = group_name  # Group name for display (optional)
+        self.is_active = is_active  # Whether this recovery day should be shown (based on date)
+
+    def to_dict(self):
+        return {
+            "date": self.date,
+            "replacedDay": self.replaced_day,
+            "reason": self.reason,
+            "groupId": self.group_id,
+            "groupName": self.group_name,
+            "isActive": self.is_active
+        }
+        
+    @classmethod
+    def from_dict(cls, data):
+        return cls(
+            date=data.get("date"),
+            replaced_day=data.get("replacedDay", ""),
+            reason=data.get("reason", ""),
+            group_id=data.get("groupId", ""),
+            group_name=data.get("groupName", ""),
+            is_active=data.get("isActive", True)
+        )
+
+def get_recovery_days() -> List[Dict[str, Any]]:
+    """Get all recovery days."""
+    if os.path.exists(RECOVERY_DAYS_FILE):
+        try:
+            with open(RECOVERY_DAYS_FILE, "r") as f:
+                recovery_days_data = json.load(f)
+                # Convert to RecoveryDay objects for validation, then back to dict for return
+                recovery_days = [RecoveryDay.from_dict(day).to_dict() for day in recovery_days_data]
+                return recovery_days
+        except (json.JSONDecodeError, IOError):
+            # If file is corrupt or can't be read, return empty list
+            return []
+    return []
+
+def save_recovery_days(recovery_days: List[Dict[str, Any]]) -> bool:
+    """Save recovery days to file."""
+    try:
+        # Validate each recovery day
+        validated_days = []
+        for day_data in recovery_days:
+            try:
+                # Create RecoveryDay object for validation
+                recovery_day = RecoveryDay.from_dict(day_data)
+                # Check if replacedDay is valid
+                if recovery_day.replaced_day not in ["monday", "tuesday", "wednesday", "thursday", "friday"]:
+                    continue
+                # Check if date is in correct format
+                datetime.strptime(recovery_day.date, "%Y-%m-%d")
+                # Add to validated list
+                validated_days.append(recovery_day.to_dict())
+            except (ValueError, TypeError):
+                # Skip invalid entries
+                continue
+        
+        # Write validated recovery days to file
+        with open(RECOVERY_DAYS_FILE, "w") as f:
+            json.dump(validated_days, f, indent=2)
+        return True
+    except Exception:
+        return False
+
+def is_recovery_day(date_str: str, group_id: str = "", group_name: str = "") -> Dict[str, Any]:
+    """Check if a given date is a recovery day.
+    
+    Args:
+        date_str: Date string in ISO format (YYYY-MM-DD)
+        group_id: Optional group ID to filter by
+        group_name: Optional group name to filter by
+        
+    Returns:
+        Recovery day information if it's a recovery day, None otherwise
+    """
+    recovery_days = get_recovery_days()
+    for day in recovery_days:
+        if day["date"] == date_str and day["isActive"]:
+            # If group info is provided, filter by it
+            if group_id and day["groupId"] and day["groupId"] != group_id:
+                continue
+            if group_name and day["groupName"] and day["groupName"] != group_name:
+                continue
+            return day
+    return None
+
+def get_schedule_for_date(date_str: str, group_id: str = "", group_name: str = "") -> Dict[str, Any]:
+    """Get the schedule for a specific date, considering recovery days.
+    
+    Args:
+        date_str: Date string in ISO format (YYYY-MM-DD)
+        group_id: Optional group ID to filter by
+        group_name: Optional group name to filter by
+        
+    Returns:
+        Dictionary containing schedule information and recovery day status
+    """
+    # Try to parse date
+    try:
+        date = datetime.strptime(date_str, "%Y-%m-%d")
+        day_name = date.strftime("%A").lower()
+    except ValueError:
+        return {"error": "Invalid date format. Use YYYY-MM-DD."}
+
+    # Check if it's a recovery day
+    recovery_info = is_recovery_day(date_str, group_id, group_name)
+    
+    regular_schedule = get_schedule()
+    
+    if recovery_info:
+        # Get the schedule for the replaced day
+        replaced_day = recovery_info["replacedDay"]
+        if replaced_day in regular_schedule:
+            day_schedule = regular_schedule[replaced_day]
+            # Add recovery information to the response
+            return {
+                "schedule": day_schedule,
+                "isRecovery": True,
+                "recoveryInfo": recovery_info
+            }
+    
+    # For normal weekdays, return the regular schedule
+    if day_name in regular_schedule:
+        return {
+            "schedule": regular_schedule[day_name],
+            "isRecovery": False
+        }
+    
+    # For weekends without recovery classes
+    return {
+        "schedule": [],
+        "isRecovery": False,
+        "isWeekend": True
+    }
+
+def add_recovery_day(date: str, replaced_day: str, reason: str, group_id: str = "", group_name: str = "", is_active: bool = True) -> bool:
+    """Add a new recovery day to the system.
+    
+    Args:
+        date: ISO format date string (YYYY-MM-DD)
+        replaced_day: The weekday being replaced (e.g., "monday")
+        reason: Why this recovery class is needed
+        group_id: Optional group ID if specific to a group
+        group_name: Optional group name for display
+        is_active: Whether this recovery day should be shown
+    
+    Returns:
+        Boolean indicating success or failure
+    """
+    recovery_days = get_recovery_days()
+    
+    # Check if this date already exists
+    for i, day in enumerate(recovery_days):
+        if day["date"] == date and day["groupId"] == group_id:
+            # Update existing entry
+            recovery_days[i] = RecoveryDay(
+                date=date, 
+                replaced_day=replaced_day,
+                reason=reason,
+                group_id=group_id,
+                group_name=group_name,
+                is_active=is_active
+            ).to_dict()
+            return save_recovery_days(recovery_days)
+    
+    # Add new entry
+    recovery_days.append(
+        RecoveryDay(
+            date=date,
+            replaced_day=replaced_day,
+            reason=reason,
+            group_id=group_id,
+            group_name=group_name,
+            is_active=is_active
+        ).to_dict()
+    )
+    
+    return save_recovery_days(recovery_days)
+
+def delete_recovery_day(date: str, group_id: str = "") -> bool:
+    """Delete a recovery day from the system.
+    
+    Args:
+        date: ISO format date string (YYYY-MM-DD)
+        group_id: Optional group ID to specify which group's recovery day to delete
+    
+    Returns:
+        Boolean indicating success or failure
+    """
+    recovery_days = get_recovery_days()
+    original_count = len(recovery_days)
+    
+    # Filter out the matching recovery day
+    recovery_days = [
+        day for day in recovery_days 
+        if not (day["date"] == date and day["groupId"] == group_id)
+    ]
+    
+    # If nothing was removed, return False
+    if len(recovery_days) == original_count:
+        return False
+        
+    return save_recovery_days(recovery_days)

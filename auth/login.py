@@ -8,13 +8,13 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from fastapi.templating import Jinja2Templates
 from fastapi.responses import HTMLResponse
 from jose import JWTError, jwt
 from pydantic import BaseModel, EmailStr, constr, validator
 
 from auth.signup import get_db_connection, SECRET_KEY, ALGORITHM
+from utils.email_utils import send_password_reset_email
 
 # Load environment variables
 load_dotenv()
@@ -22,9 +22,6 @@ load_dotenv()
 # Initialize router and templates
 router = APIRouter(prefix="/auth", tags=["auth"])
 templates = Jinja2Templates(directory="templates")
-
-# OAuth2 scheme
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 
 # Token model
 class Token(BaseModel):
@@ -46,7 +43,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
-async def get_current_user(token: str = Depends(oauth2_scheme)):
+async def get_current_user(request: Request):
     """Get the current user from the JWT token."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -55,6 +52,11 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
     )
     
     try:
+        authorization = request.headers.get("Authorization")
+        if not authorization or not authorization.startswith("Bearer "):
+            raise credentials_exception
+            
+        token = authorization.split(" ")[1]
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         email: str = payload.get("sub")
         if email is None:
@@ -107,8 +109,13 @@ async def get_salt(email: str):
         cursor.close()
         conn.close()
 
+# Login models
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str  # This should be the pre-hashed password
+
 @router.post("/login", response_model=Token)
-async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
+async def login_for_access_token(login_data: LoginRequest):
     """Authenticate user and provide JWT token."""
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -121,7 +128,7 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
             FROM users 
             WHERE email = %s AND password_hash = %s
             """,
-            (form_data.username, form_data.password)  # form_data.password contains the pre-hashed password
+            (login_data.email, login_data.password)
         )
         user = cursor.fetchone()
         
@@ -176,8 +183,9 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
         conn.close()
 
 @router.get("/me")
-async def read_users_me(current_user = Depends(get_current_user)):
+async def read_users_me(request: Request):
     """Get information about the currently logged in user."""
+    current_user = await get_current_user(request)
     # Never expose password hash or security details
     return {
         "id": current_user["id"],
@@ -190,11 +198,10 @@ class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 
 class ResetPasswordRequest(BaseModel):
-    token: str
     password_hash: str  # Pre-hashed password
+    confirm_password_hash: str  # Pre-hashed password confirmation
     salt: str  # New salt for the password
-    confirm_password_hash: str
-    
+
     @validator('confirm_password_hash')
     def passwords_match(cls, v, values, **kwargs):
         if 'password_hash' in values and v != values['password_hash']:
@@ -241,51 +248,102 @@ async def forgot_password(request_data: ForgotPasswordRequest, request: Request)
         """, (reset_token, token_expires, user["id"]))
         
         conn.commit()
+
+        # Generate reset URL
+        reset_url = f"{request.base_url}auth/reset-password?token={reset_token}"
         
-        # In production, send this token via email
-        # For development, return it in response
+        # Send the password reset email
+        email_result = send_password_reset_email(user["email"], reset_url)
+        
+        if not email_result["success"]:
+            # Log the error but don't expose it to the user
+            print(f"Failed to send reset email: {email_result.get('error')}")
+            
+        # Always return the same message to prevent user enumeration
         return {
-            "message": "Password reset instructions have been sent to your email.",
-            "reset_token": reset_token  # For development only, in production send via email
+            "message": "If a verified account exists for this email, you will receive a password reset link."
         }
         
     except Exception as e:
         conn.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="An error occurred while processing your request"
+        # Log the error but don't expose it
+        print(f"Error in forgot_password: {str(e)}")
+        return {
+            "message": "If a verified account exists for this email, you will receive a password reset link."
+        }
+    finally:
+        cursor.close()
+        conn.close()
+
+@router.get("/reset-password")
+async def reset_password_page(request: Request, token: str = Query(...)):
+    """Serve the reset password page."""
+    # Verify token exists and is not expired
+    conn = get_db_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    
+    try:
+        cursor.execute("""
+            SELECT reset_token_expires
+            FROM users 
+            WHERE reset_token = %s
+        """, (token,))
+        
+        user = cursor.fetchone()
+        
+        if not user or user["reset_token_expires"] < datetime.utcnow():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired reset token"
+            )
+        
+        # Render the reset password page with the token
+        return templates.TemplateResponse(
+            "reset_password.html",
+            {
+                "request": request,
+                "token": token
+            }
         )
+        
     finally:
         cursor.close()
         conn.close()
 
 @router.post("/reset-password")
-async def reset_password(reset_data: ResetPasswordRequest):
+async def reset_password(reset_data: ResetPasswordRequest, token: str = Query(...)):
     """Reset password using the reset token."""
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
     try:
-        # Find user with this reset token - handle the expiry check separately
+        # Find user with this reset token
         cursor.execute("""
             SELECT id, email, reset_token_expires
             FROM users 
             WHERE reset_token = %s
-        """, (reset_data.token,))
+        """, (token,))
         
         user = cursor.fetchone()
         
         if not user:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid or expired reset token"
+                detail="Invalid reset token"
             )
             
-        # Check if token has expired separately
+        # Check if token has expired
         if not user["reset_token_expires"] or user["reset_token_expires"] < datetime.utcnow():
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid or expired reset token"
+                detail="Reset token has expired"
+            )
+        
+        # Verify that password hashes match (double-check)
+        if reset_data.password_hash != reset_data.confirm_password_hash:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Password hashes do not match"
             )
         
         # Update password hash and salt, clear reset token
@@ -321,14 +379,15 @@ class InitiateDeleteRequest(BaseModel):
     password_hash: str
 
 class ConfirmDeleteRequest(BaseModel):
-    token: str
+    token: str = Query(...)
 
 @router.post("/delete-account/initiate")
 async def initiate_account_deletion(
     request_data: InitiateDeleteRequest, 
-    current_user = Depends(get_current_user)
+    request: Request
 ):
-    """Initiate account deletion by generating a deletion confirmation token."""
+    """Initiate account deletion by sending a confirmation email."""
+    current_user = await get_current_user(request)
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
@@ -336,7 +395,7 @@ async def initiate_account_deletion(
         # Verify the password matches
         cursor.execute(
             """
-            SELECT id, password_hash 
+            SELECT id, email, password_hash 
             FROM users 
             WHERE id = %s AND password_hash = %s
             """,
@@ -367,12 +426,24 @@ async def initiate_account_deletion(
         )
         
         conn.commit()
+
+        # Generate delete confirmation URL
+        delete_url = f"{request.base_url}auth/delete-account/confirm?token={delete_token}"
         
-        # In a real application, you might send an email with the token
+        # Send the delete confirmation email
+        from utils.email_utils import send_delete_confirmation_email
+        email_result = send_delete_confirmation_email(user["email"], delete_url)
+        
+        if not email_result["success"]:
+            # Log the error but don't expose it
+            print(f"Failed to send delete confirmation email: {email_result.get('error')}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to send confirmation email"
+            )
+        
         return {
-            "message": "Account deletion initiated. Please confirm using the provided token.",
-            "delete_token": delete_token,
-            "expires_at": token_expires
+            "message": "Account deletion initiated. Please check your email for confirmation instructions."
         }
         
     except HTTPException:
@@ -387,27 +458,22 @@ async def initiate_account_deletion(
         cursor.close()
         conn.close()
 
-@router.post("/delete-account/confirm", response_class=HTMLResponse)
+@router.get("/delete-account/confirm", response_class=HTMLResponse)
 async def confirm_account_deletion(
     request: Request,
-    request_data: ConfirmDeleteRequest,
-    current_user = Depends(get_current_user)
+    token: str = Query(...)
 ):
     """Permanently delete user account after token confirmation."""
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
     try:
-        # Check token validity - avoid using datetime comparison in WHERE clause
-        cursor.execute(
-            """
-            SELECT id, reset_token, reset_token_expires
+        # Find user with this token
+        cursor.execute("""
+            SELECT id, email, reset_token, reset_token_expires
             FROM users 
-            WHERE id = %s 
-            AND reset_token = %s
-            """,
-            (current_user["id"], request_data.token)
-        )
+            WHERE reset_token = %s
+        """, (token,))
         
         user = cursor.fetchone()
         
@@ -424,18 +490,15 @@ async def confirm_account_deletion(
                 detail="Expired token"
             )
         
-        # Delete the user - two options:
-        # 1. Permanent deletion (GDPR compliant)
-        cursor.execute("DELETE FROM users WHERE id = %s", (current_user["id"],))
-        
+        # Delete the user (GDPR compliant)
+        cursor.execute("DELETE FROM users WHERE id = %s", (user["id"],))
         conn.commit()
         
-        # Return deletion confirmation page
+        # Return deletion confirmation page that will auto-close
         return templates.TemplateResponse(
             "account_deleted.html",
             {
-                "request": request,
-                "home_url": str(request.base_url)
+                "request": request
             }
         )
         

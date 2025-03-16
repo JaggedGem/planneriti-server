@@ -1,71 +1,252 @@
-# Basic FastAPI Server
+# PlannerITI API Server
 
-A modern API server built with FastAPI, featuring automatic documentation and type checking.
+A FastAPI-based server for managing school schedules and user authentication.
 
-## Setup Instructions
+## Table of Contents
+- [Setup](#setup)
+- [Environment Variables](#environment-variables)
+- [Running the Server](#running-the-server)
+- [API Documentation](#api-documentation)
+  - [Authentication](#authentication)
+  - [Public Endpoints](#public-endpoints)
+  - [Protected Endpoints](#protected-endpoints)
+  - [Admin Endpoints](#admin-endpoints)
+- [Schedule Format](#schedule-format)
 
-1. Create a virtual environment (optional but recommended)
-   ```
-   python -m venv venv
-   ```
+## Setup
 
-2. Activate the virtual environment
-   - Windows: `venv\Scripts\activate`
-   - macOS/Linux: `source venv/bin/activate`
-
-3. Install dependencies
-   ```
-   pip install -r requirements.txt
-   ```
-
-4. Run the server
-   ```
-   uvicorn app:app --reload --host 0.0.0.0 --port 5000
-   ```
-
-The server will be available at http://localhost:5000
-
-## Features
-- Interactive API documentation at `/docs`
-- Alternative documentation at `/redoc`
-- Automatic request/response validation
-- Native async support
-
-## API Endpoints
-
-- `GET /`: Home endpoint, returns a welcome message
-- `GET /api/hello?name=YourName`: Returns a personalized greeting
-- `POST /api/data`: Accepts JSON data and echoes it back
-
-## Example Usage
-
+1. Clone the repository
+2. Create a virtual environment:
 ```bash
-# Get welcome message
-curl http://localhost:5000/
-
-# Get personalized greeting
-curl http://localhost:5000/api/hello?name=John
-
-# Send data
-curl -X POST -H "Content-Type: application/json" -d '{"data": {"key": "value"}}' http://localhost:5000/api/data
+python -m venv venv
+source venv/bin/activate  # On Windows: venv\Scripts\activate
 ```
 
-Visit http://localhost:5000/docs for interactive API documentation.
+3. Install dependencies:
+```bash
+pip install -r requirements.txt
+```
 
-## Production Deployment
+4. Generate required keys:
+```bash
+python generate_secret_key.py  # Generates SECRET_KEY for JWT
+python generate_api_key.py     # Generates API_KEY for client authentication
+```
 
-For production environments, use Gunicorn with Uvicorn workers:
+## Environment Variables
 
+Create a `.env` file in the root directory with the following variables:
+
+```env
+API_KEY='your_generated_api_key'
+SECRET_KEY='your_generated_secret_key'
+ADMIN_USERNAME='admin'  # Change this
+ADMIN_PASSWORD='password'  # Change this
+FROM_EMAIL='your_sendgrid_verified_email'
+SENDGRID_API_KEY='your_sendgrid_api_key'
+```
+
+## Running the Server
+
+Development:
+```bash
+uvicorn app:app --reload --host 0.0.0.0 --port 5000
+```
+
+Production:
 ```bash
 gunicorn app:app -w 4 -k uvicorn.workers.UvicornWorker -b 0.0.0.0:5000
 ```
 
-Configuration options:
-- `-w 4`: Number of worker processes (2-4 x NUM_CORES recommended)
-- `-k uvicorn.workers.UvicornWorker`: Use Uvicorn's worker class
-- `-b 0.0.0.0:5000`: Bind address and port
+## API Documentation
 
-For better reliability, you can also use Hypercorn:
-```bash
-hypercorn app:app -w 4 -b 0.0.0.0:5000
+### Authentication
+
+Most endpoints require an API key to be included in the request headers:
+
+```http
+api-key: your_api_key_here
+```
+
+### Public Endpoints
+
+#### GET /
+- Description: Health check endpoint
+- Response: `{"message": "PlannerITI API"}`
+
+#### HEAD /api/keepalive
+- Description: Server health check
+- Response: Empty response with 200 status code
+
+#### GET /api/schedule
+- Description: Get the complete schedule for all days
+- No authentication required
+- Response Example:
+```json
+{
+  "monday": [
+    {
+      "period": 0,
+      "starttime": "08:00",
+      "endtime": "09:20"
+    },
+    // ... more periods
+  ],
+  // ... other days
+}
+```
+
+#### POST /auth/get-salt
+- Description: Get salt for password hashing
+- Request Body: `{"email": "user@example.com"}`
+- Response: `{"salt": "random_salt_string"}`
+
+#### POST /auth/verify-email
+- Description: Verify user's email address
+- Query Parameters: `?token=verification_token`
+- Response: HTML page confirming verification
+
+#### POST /auth/reset-password
+- Description: Request password reset
+- Query Parameters: `?token=reset_token`
+- Request Body:
+```json
+{
+  "password_hash": "hashed_password",
+  "confirm_password_hash": "hashed_password",
+  "salt": "new_salt"
+}
+```
+- Response: HTML page confirming password reset
+
+### Protected Endpoints (Requires API Key)
+
+#### POST /auth/signup
+- Description: Register a new user
+- Request Body:
+```json
+{
+  "email": "user@example.com",
+  "password_hash": "hashed_password",
+  "salt": "password_salt"
+}
+```
+- Response: `{"message": "User registered successfully"}`
+
+#### POST /auth/login
+- Description: User login
+- Request Body:
+```json
+{
+  "email": "user@example.com",
+  "password": "hashed_password"
+}
+```
+- Response: `{"token": "jwt_token"}`
+
+#### POST /auth/delete-account/confirm
+- Description: Confirm account deletion
+- Query Parameters: `?token=deletion_token`
+- Response: HTML page confirming account deletion
+
+### Admin Endpoints
+
+Admin endpoints use HTTP Basic Authentication with the credentials set in your environment variables.
+
+#### GET /admin/login
+- Description: Admin login page
+- Response: HTML login page
+
+#### POST /admin/verify-credentials
+- Description: Verify admin credentials
+- Authentication: Basic Auth
+- Response: `{"status": "success"}`
+
+#### GET /admin/schedule-panel
+- Description: Admin schedule management panel
+- Authentication: Basic Auth
+- Response: HTML management interface
+
+#### POST /admin/schedule
+- Description: Update the complete schedule
+- Authentication: Basic Auth
+- Request Body:
+```json
+{
+  "schedule": {
+    "monday": [
+      {
+        "period": 0,
+        "starttime": "08:00",
+        "endtime": "09:20"
+      }
+    ],
+    // ... other days
+  }
+}
+```
+- Response:
+```json
+{
+  "message": "Schedule updated successfully",
+  "schedule": {/* updated schedule */}
+}
+```
+
+#### POST /admin/schedule/reset
+- Description: Reset schedule to default
+- Authentication: Basic Auth
+- Response:
+```json
+{
+  "message": "Schedule reset to default",
+  "schedule": {/* default schedule */}
+}
+```
+
+## Schedule Format
+
+The schedule follows this structure:
+
+```json
+{
+  "monday": [
+    {
+      "period": 0,
+      "starttime": "08:00",
+      "endtime": "09:20"
+    }
+  ],
+  "tuesday": [...],
+  "wednesday": [...],
+  "thursday": [...],
+  "friday": [...]
+}
+```
+
+Each day can have up to 5 periods (0-4). Times must be in 24-hour format ("HH:MM").
+
+### Default Schedule
+
+The default schedule has 5 periods per day:
+- Period 0: 08:00 - 09:20
+- Period 1: 09:30 - 10:50
+- Period 2: 11:20 - 12:40
+- Period 3: 12:50 - 14:10
+- Period 4: 14:20 - 15:40
+
+## Error Handling
+
+All endpoints follow standard HTTP status codes:
+- 200: Success
+- 400: Bad Request (invalid data)
+- 401: Unauthorized (invalid API key or credentials)
+- 403: Forbidden (invalid referer for admin endpoints)
+- 500: Internal Server Error
+
+Error responses include a detail message:
+```json
+{
+  "detail": "Error message here"
+}
 ```
