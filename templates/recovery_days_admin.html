@@ -1160,17 +1160,26 @@
                 button.addEventListener('click', async () => {
                     const card = button.closest('.recovery-card');
                     const date = card.dataset.date;
-                    const groupId = card.dataset.groupId;
+                    const groupId = card.dataset.groupId || "";
+                    
+                    console.log(`Editing recovery day: date=${date}, groupId=${groupId}`);
                     
                     try {
-                        const response = await fetch(`/admin/recovery-days?date=${date}&group_id=${groupId}`, {
+                        // Make sure to properly URL encode the parameters
+                        const url = `/admin/recovery-days?date=${encodeURIComponent(date)}&group_id=${encodeURIComponent(groupId)}`;
+                        console.log(`Fetching from: ${url}`);
+                        
+                        const response = await fetch(url, {
                             headers: {
                                 'Authorization': authHeader
                             }
                         });
 
+                        console.log(`Response status: ${response.status}`);
+                        
                         if (response.ok) {
                             const day = await response.json();
+                            console.log(`Received recovery day:`, day);
                             
                             // Populate the edit form
                             document.getElementById('edit-recovery-date').value = day.date;
@@ -1200,11 +1209,13 @@
                         } else if (response.status === 401) {
                             handleUnauthorized();
                         } else {
-                            showNotification('Failed to load recovery day details', 'error');
+                            const errorText = await response.text();
+                            console.error('Error fetching recovery day:', errorText);
+                            showNotification(`Failed to load recovery day details: ${response.status}`, 'error');
                         }
                     } catch (error) {
+                        console.error('Exception:', error);
                         showNotification('An error occurred, please try again', 'error');
-                        console.error(error);
                     }
                 });
             });

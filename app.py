@@ -543,18 +543,46 @@ async def get_recovery_day(
     date: str = Query(...),
     group_id: str = Query(""),
     username: str = Depends(admin_auth),
-    _: bool = Depends(verify_admin_referer)
+    _: bool = Depends(verify_admin_referer),
+    request: Request = None
 ):
     """Get a single recovery day by date and group_id"""
-    # First try to find the recovery day
-    recovery_day = is_recovery_day(date, group_id)
+    # Log request parameters for debugging
+    print(f"GET recovery day request: date={date}, group_id={group_id}")
     
-    if recovery_day:
-        return recovery_day
-    else:
+    try:
+        # First try to find the recovery day using is_recovery_day
+        recovery_day = is_recovery_day(date, group_id)
+        
+        if recovery_day:
+            print(f"Found recovery day using is_recovery_day: {recovery_day}")
+            return recovery_day
+        
+        # If not found, try searching all recovery days
+        all_recovery_days = get_recovery_days()
+        print(f"Searching {len(all_recovery_days)} recovery days")
+        
+        for day in all_recovery_days:
+            # Print first few days for debugging
+            if all_recovery_days.index(day) < 3:
+                print(f"Sample day: {day}")
+                
+            # Check for an exact match
+            if day["date"] == date and day["groupId"] == (group_id or ""):
+                print(f"Found recovery day in all days: {day}")
+                return day
+        
+        # No recovery day found
+        print(f"No recovery day found for date={date}, group_id={group_id}")
         raise HTTPException(
             status_code=404,
-            detail="Recovery day not found"
+            detail=f"Recovery day not found for date={date}, group_id={group_id}"
+        )
+    except Exception as e:
+        print(f"Error getting recovery day: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error retrieving recovery day: {str(e)}"
         )
 
 @app.put("/admin/recovery-days")
