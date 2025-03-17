@@ -409,6 +409,64 @@
             border-radius: var(--border-radius);
             font-size: 0.9rem;
         }
+
+        /* Add pagination styles */
+        .pagination {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin: 2rem 0;
+            gap: 0.5rem;
+        }
+
+        .pagination button {
+            padding: 0.5rem 1rem;
+            border: 1px solid var(--accent-color);
+            background: transparent;
+            color: var(--text-primary);
+            border-radius: var(--border-radius);
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .pagination button:hover:not(:disabled) {
+            background: var(--accent-color);
+            color: white;
+        }
+
+        .pagination button.active {
+            background: var(--accent-color);
+            color: white;
+        }
+
+        .pagination button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            border-color: var(--text-secondary);
+        }
+
+        .pagination-info {
+            color: var(--text-secondary);
+            text-align: center;
+            margin-top: 1rem;
+            font-size: 0.9rem;
+        }
+
+        .page-size-control {
+            display: flex;
+            align-items: center;
+            gap: 1rem;
+            margin: 1rem 0;
+            justify-content: flex-end;
+        }
+
+        .page-size-control select {
+            padding: 0.5rem;
+            border-radius: var(--border-radius);
+            background: rgba(255, 255, 255, 0.1);
+            color: var(--text-primary);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
     </style>
 </head>
 <body>
@@ -425,6 +483,16 @@
 
         <div id="list-tab" class="tab-content active">
             <h2>Current Recovery Days</h2>
+            
+            <!-- Add page size control -->
+            <div class="page-size-control">
+                <label for="page-size">Items per page:</label>
+                <select id="page-size">
+                    <option value="10" {% if pagination.page_size == 10 %}selected{% endif %}>10</option>
+                    <option value="25" {% if pagination.page_size == 25 %}selected{% endif %}>25</option>
+                    <option value="50" {% if pagination.page_size == 50 %}selected{% endif %}>50</option>
+                </select>
+            </div>
             
             <div class="recovery-list">
                 {% if recovery_days %}
@@ -485,6 +553,44 @@
                     </div>
                 {% endif %}
             </div>
+
+            <!-- Add pagination controls -->
+            {% if pagination.total_pages > 1 %}
+            <div class="pagination">
+                <button onclick="changePage(1)" {% if pagination.current_page == 1 %}disabled{% endif %}>
+                    First
+                </button>
+                <button onclick="changePage({{ pagination.current_page - 1 }})" 
+                        {% if pagination.current_page == 1 %}disabled{% endif %}>
+                    Previous
+                </button>
+
+                {% for page in range(1, pagination.total_pages + 1) %}
+                    {% if page == 1 or page == pagination.total_pages or (page >= pagination.current_page - 2 and page <= pagination.current_page + 2) %}
+                        <button onclick="changePage({{ page }})"
+                                {% if page == pagination.current_page %}class="active"{% endif %}>
+                            {{ page }}
+                        </button>
+                    {% elif page == pagination.current_page - 3 or page == pagination.current_page + 3 %}
+                        ...
+                    {% endif %}
+                {% endfor %}
+
+                <button onclick="changePage({{ pagination.current_page + 1 }})"
+                        {% if pagination.current_page == pagination.total_pages %}disabled{% endif %}>
+                    Next
+                </button>
+                <button onclick="changePage({{ pagination.total_pages }})"
+                        {% if pagination.current_page == pagination.total_pages %}disabled{% endif %}>
+                    Last
+                </button>
+            </div>
+            <div class="pagination-info">
+                Showing {{ (pagination.current_page - 1) * pagination.page_size + 1 }} 
+                to {{ min((pagination.current_page) * pagination.page_size, pagination.total_items) }}
+                of {{ pagination.total_items }} recovery days
+            </div>
+            {% endif %}
         </div>
 
         <div id="add-tab" class="tab-content">
@@ -819,6 +925,21 @@
                 } else {
                     document.getElementById('replace-day').value = 'monday';
                 }
+            });
+
+            // Add pagination functions
+            function changePage(page) {
+                const currentUrl = new URL(window.location.href);
+                currentUrl.searchParams.set('page', page);
+                window.location.href = currentUrl.toString();
+            }
+
+            // Add page size change handler
+            document.getElementById('page-size').addEventListener('change', function(e) {
+                const currentUrl = new URL(window.location.href);
+                currentUrl.searchParams.set('page_size', e.target.value);
+                currentUrl.searchParams.set('page', 1); // Reset to first page when changing page size
+                window.location.href = currentUrl.toString();
             });
         });
     </script>

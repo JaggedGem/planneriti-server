@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 import os
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
 # Import authentication routers
@@ -18,9 +18,12 @@ from auth.admin_auth import admin_auth
 from utils.auth_utils import security
 
 # Import schedule utilities
-from utils.schedule_utils import (get_schedule, save_schedule, DEFAULT_SCHEDULE, 
-                                 get_recovery_days, add_recovery_day, delete_recovery_day, 
-                                 is_recovery_day, get_schedule_for_date)
+from utils.schedule_utils import (
+    get_schedule, save_schedule, DEFAULT_SCHEDULE,
+    get_recovery_days, add_recovery_day, delete_recovery_day,
+    is_recovery_day, get_schedule_for_date, get_recovery_days_by_week,
+    get_recovery_days_count, calculate_week_bounds
+)
 
 # Load environment variables
 load_dotenv()
@@ -251,25 +254,88 @@ class RecoveryDayDelete(BaseModel):
     date: str
     groupId: Optional[str] = ""
 
+class PaginationResponse(BaseModel):
+    items: List[Dict[str, Any]]
+    total: int
+    page: int
+    pageSize: int
+    totalPages: int
+
 # Public API endpoints for recovery days
 @app.get("/api/recovery-days")
 def get_public_recovery_days(
     group_id: Optional[str] = Query(None),
     group_name: Optional[str] = Query(None),
+    date: Optional[str] = Query(None),
+    week: Optional[bool] = Query(False),
+    page: Optional[int] = Query(1, ge=1),
+    page_size: Optional[int] = Query(50, ge=1, le=100),
     response: Response = None
 ):
-    """Get all recovery days, optionally filtered by group"""
-    recovery_days = get_recovery_days()
+    """Get recovery days with filtering and pagination.
     
-    if group_id:
-        recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
-    elif group_name:
-        recovery_days = [day for day in recovery_days if day["groupName"] == group_name]
-    
-    # Filter out inactive recovery days
-    recovery_days = [day for day in recovery_days if day["isActive"]]
-    
-    return recovery_days
+    Args:
+        group_id: Optional filter by group ID
+        group_name: Optional filter by group name
+        date: Optional specific date in YYYY-MM-DD format
+        week: If True and date is provided, returns the week containing that date
+        page: Page number (1-based)
+        page_size: Number of items per page
+    """
+    if week and date:
+        # Return recovery days for the whole week containing the date
+        recovery_days = get_recovery_days_by_week(date)
+        
+        # Further filter by group if requested
+        if group_id:
+            recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
+        elif group_name:
+            recovery_days = [day for day in recovery_days if day["groupName"] == group_name]
+        
+        # Filter inactive days
+        recovery_days = [day for day in recovery_days if day["isActive"]]
+        
+        # Calculate pagination
+        total = len(recovery_days)
+        total_pages = (total + page_size - 1) // page_size
+        start_idx = (page - 1) * page_size
+        end_idx = start_idx + page_size
+        
+        return PaginationResponse(
+            items=recovery_days[start_idx:end_idx],
+            total=total,
+            page=page,
+            pageSize=page_size,
+            totalPages=total_pages
+        )
+    else:
+        # Get all recovery days with pagination
+        recovery_days = get_recovery_days(page=page, page_size=page_size)
+        
+        # Filter by group if requested
+        if group_id:
+            recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
+        elif group_name:
+            recovery_days = [day for day in recovery_days if day["groupName"] == group_name]
+        
+        # Filter by specific date if requested
+        if date and not week:
+            recovery_days = [day for day in recovery_days if day["date"] == date]
+        
+        # Filter inactive days
+        recovery_days = [day for day in recovery_days if day["isActive"]]
+        
+        # Get total count for pagination
+        total_count = get_recovery_days_count()
+        total_pages = (total_count + page_size - 1) // page_size
+        
+        return PaginationResponse(
+            items=recovery_days,
+            total=total_count,
+            page=page,
+            pageSize=page_size,
+            totalPages=total_pages
+        )
 
 @app.get("/api/schedule-for-date/{date}")
 async def get_schedule_for_specific_date(
@@ -300,7 +366,9 @@ async def get_schedule_for_specific_date(
 @app.get("/admin/recovery-days-panel", response_class=HTMLResponse)
 async def recovery_days_admin_panel(
     request: Request, 
-    credentials: HTTPBasicCredentials = Depends(security)
+    credentials: HTTPBasicCredentials = Depends(security),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=50)
 ):
     """Admin panel for managing recovery days"""
     # Verify admin credentials
@@ -314,14 +382,24 @@ async def recovery_days_admin_panel(
         # Redirect to login page if credentials are invalid
         return RedirectResponse(url="/admin/login", status_code=303)
     
-    # Get all recovery days
-    recovery_days = get_recovery_days()
+    # Get recovery days with pagination
+    recovery_days = get_recovery_days(page=page, page_size=page_size)
+    
+    # Get total count for pagination
+    total_count = get_recovery_days_count()
+    total_pages = (total_count + page_size - 1) // page_size
     
     return templates.TemplateResponse(
         "recovery_days_admin.html", 
         {
             "request": request, 
-            "recovery_days": recovery_days
+            "recovery_days": recovery_days,
+            "pagination": {
+                "current_page": page,
+                "page_size": page_size,
+                "total_items": total_count,
+                "total_pages": total_pages
+            }
         }
     )
 
@@ -344,7 +422,7 @@ async def create_recovery_day(
     )
     
     if success:
-        return {"message": "Recovery day added successfully", "recovery_days": get_recovery_days()}
+        return {"message": "Recovery day added successfully"}
     else:
         raise HTTPException(
             status_code=400,
@@ -361,7 +439,7 @@ async def remove_recovery_day(
     success = delete_recovery_day(date=payload.date, group_id=payload.groupId)
     
     if success:
-        return {"message": "Recovery day deleted successfully", "recovery_days": get_recovery_days()}
+        return {"message": "Recovery day deleted successfully"}
     else:
         raise HTTPException(
             status_code=404,
