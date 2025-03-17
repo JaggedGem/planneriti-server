@@ -10,6 +10,7 @@ from psycopg2.extras import RealDictCursor
 SCHEDULE_FILE = "schedule_data.json"
 RECOVERY_DAYS_FILE = "recovery_days.json"  # For compatibility and backup
 RECOVERY_DAYS_CACHE_FILE = "recovery_days_cache.json"  # For quick access cache
+RECOVERY_DAYS_CACHE_DIR = "recovery_days_cache"  # Directory for storing week-based caches
 
 # Cache settings
 CACHE_EXPIRY_SECONDS = 300  # 5 minutes cache validity
@@ -19,6 +20,9 @@ _recovery_days_cache = {
     "timestamp": 0,
     "week_data": {},  # Cache for specific week data
 }
+
+# Create cache directory if it doesn't exist
+os.makedirs(RECOVERY_DAYS_CACHE_DIR, exist_ok=True)
 
 # Default schedule with 5 periods for each day of the week
 DEFAULT_SCHEDULE = {
@@ -225,6 +229,18 @@ def calculate_week_bounds(date_str: str = None) -> Tuple[str, str]:
     
     return start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d")
 
+def format_week_key(start_date: str, end_date: str) -> str:
+    """Format a consistent key for week-based caching."""
+    return f"{start_date}_{end_date}"
+
+def parse_week_key(week_key: str) -> Tuple[str, str]:
+    """Parse a week key back into start and end dates."""
+    parts = week_key.split('_')
+    if len(parts) != 2:
+        # Default to current week if format is invalid
+        return calculate_week_bounds()
+    return parts[0], parts[1]
+
 def _load_recovery_days_from_db(start_date: str = None, end_date: str = None, 
                                page: int = None, page_size: int = None) -> List[Dict[str, Any]]:
     """Load recovery days from database with optional date range and pagination.
@@ -384,10 +400,21 @@ def _save_recovery_day_to_db(recovery_day: Dict[str, Any]) -> bool:
             
             conn.commit()
             
-            # Update cache
+            # Update memory cache
             _recovery_days_cache["timestamp"] = 0  # Force cache refresh
-            # Also invalidate file cache
+            
+            # Invalidate file caches
             _invalidate_file_cache()
+            
+            # Determine which week file cache to invalidate
+            try:
+                date_obj = datetime.strptime(recovery_day["date"], "%Y-%m-%d")
+                start_date, end_date = calculate_week_bounds(recovery_day["date"])
+                week_key = format_week_key(start_date, end_date)
+                _invalidate_week_cache(week_key)
+            except ValueError:
+                # If date parsing fails, invalidate all week caches
+                _invalidate_all_week_caches()
             
             return True
     except Exception as e:
@@ -415,10 +442,20 @@ def _delete_recovery_day_from_db(date: str, group_id: str = "") -> bool:
             deleted = cursor.fetchone()
             conn.commit()
             
-            # Update cache
+            # Update memory cache
             _recovery_days_cache["timestamp"] = 0  # Force cache refresh
-            # Also invalidate file cache
+            
+            # Invalidate file caches
             _invalidate_file_cache()
+            
+            # Determine which week file cache to invalidate
+            try:
+                start_date, end_date = calculate_week_bounds(date)
+                week_key = format_week_key(start_date, end_date)
+                _invalidate_week_cache(week_key)
+            except ValueError:
+                # If date parsing fails, invalidate all week caches
+                _invalidate_all_week_caches()
             
             return deleted is not None
     except Exception as e:
@@ -503,6 +540,83 @@ def _invalidate_file_cache() -> None:
         except OSError:
             pass
 
+def _get_week_cache_filename(week_key: str) -> str:
+    """Get the filename for a specific week cache."""
+    safe_key = week_key.replace('-', '_')  # Make the filename safer
+    return os.path.join(RECOVERY_DAYS_CACHE_DIR, f"week_{safe_key}.json")
+
+def _is_week_cache_valid(week_key: str) -> bool:
+    """Check if the week-based cache file is valid and fresh."""
+    cache_file = _get_week_cache_filename(week_key)
+    
+    if not os.path.exists(cache_file):
+        return False
+    
+    try:
+        # Check file modification time
+        mod_time = os.path.getmtime(cache_file)
+        current_time = time.time()
+        
+        # If file is older than cache expiry, it's invalid
+        if current_time - mod_time > FILE_CACHE_EXPIRY_SECONDS:
+            return False
+        
+        # Verify file isn't empty or corrupt
+        with open(cache_file, 'r') as f:
+            cache_data = json.load(f)
+            if not isinstance(cache_data, dict) or "data" not in cache_data:
+                return False
+        
+        return True
+    except (OSError, json.JSONDecodeError):
+        return False
+
+def _load_from_week_cache(week_key: str) -> Optional[List[Dict[str, Any]]]:
+    """Load recovery days for a specific week from cache if available."""
+    if not _is_week_cache_valid(week_key):
+        return None
+    
+    try:
+        cache_file = _get_week_cache_filename(week_key)
+        with open(cache_file, 'r') as f:
+            cache_data = json.load(f)
+            return cache_data.get("data")
+    except (OSError, json.JSONDecodeError):
+        return None
+
+def _save_to_week_cache(week_key: str, data: List[Dict[str, Any]]) -> bool:
+    """Save recovery days for a specific week to cache."""
+    try:
+        cache_file = _get_week_cache_filename(week_key)
+        cache_data = {
+            "data": data,
+            "timestamp": time.time()
+        }
+        with open(cache_file, 'w') as f:
+            json.dump(cache_data, f)
+        return True
+    except Exception as e:
+        print(f"Error saving week cache: {str(e)}")
+        return False
+
+def _invalidate_week_cache(week_key: str) -> None:
+    """Invalidate a specific week cache."""
+    cache_file = _get_week_cache_filename(week_key)
+    if os.path.exists(cache_file):
+        try:
+            os.remove(cache_file)
+        except OSError:
+            pass
+
+def _invalidate_all_week_caches() -> None:
+    """Invalidate all week cache files."""
+    try:
+        for file in os.listdir(RECOVERY_DAYS_CACHE_DIR):
+            if file.startswith('week_') and file.endswith('.json'):
+                os.remove(os.path.join(RECOVERY_DAYS_CACHE_DIR, file))
+    except OSError:
+        pass
+
 def get_recovery_days(page: int = None, page_size: int = None) -> List[Dict[str, Any]]:
     """Get all recovery days with optional pagination.
     
@@ -538,6 +652,51 @@ def get_recovery_days(page: int = None, page_size: int = None) -> List[Dict[str,
         _recovery_days_cache["timestamp"] = current_time
         # Also update file cache
         _save_to_file_cache(recovery_days)
+    
+    return recovery_days
+
+def get_recovery_days_for_date_range(start_date: str, end_date: str) -> List[Dict[str, Any]]:
+    """Get all recovery days within a specific date range.
+    
+    Uses a file-based caching system optimized for week-based queries.
+    
+    Args:
+        start_date: Start date in ISO format (YYYY-MM-DD)
+        end_date: End date in ISO format (YYYY-MM-DD)
+    
+    Returns:
+        List of recovery days in the specified date range
+    """
+    # Generate a cache key for this date range
+    week_key = format_week_key(start_date, end_date)
+    
+    # Check memory cache first
+    current_time = time.time()
+    if (week_key in _recovery_days_cache["week_data"] and
+        current_time - _recovery_days_cache["week_data"][week_key]["timestamp"] < CACHE_EXPIRY_SECONDS):
+        return _recovery_days_cache["week_data"][week_key]["data"]
+    
+    # Then try file-based week cache
+    cached_data = _load_from_week_cache(week_key)
+    if cached_data is not None:
+        # Update memory cache for this week
+        _recovery_days_cache["week_data"][week_key] = {
+            "data": cached_data,
+            "timestamp": current_time
+        }
+        return cached_data
+    
+    # If cache miss, query the database
+    recovery_days = _load_recovery_days_from_db(start_date=start_date, end_date=end_date)
+    
+    # Update memory cache
+    _recovery_days_cache["week_data"][week_key] = {
+        "data": recovery_days,
+        "timestamp": current_time
+    }
+    
+    # Also update file-based week cache
+    _save_to_week_cache(week_key, recovery_days)
     
     return recovery_days
 
@@ -596,8 +755,10 @@ def save_recovery_days(recovery_days: List[Dict[str, Any]]) -> bool:
         # Reset cache
         _recovery_days_cache["timestamp"] = 0
         _recovery_days_cache["week_data"] = {}
-        # Invalidate file cache
+        
+        # Invalidate file caches
         _invalidate_file_cache()
+        _invalidate_all_week_caches()
                 
         return success
     except Exception as e:
@@ -627,6 +788,25 @@ def is_recovery_day(date_str: str, group_id: str = "", group_name: str = "") -> 
                     continue
                 return day
         return None
+    
+    # Try to get from week cache
+    try:
+        start_date, end_date = calculate_week_bounds(date_str)
+        week_key = format_week_key(start_date, end_date)
+        
+        week_data = _load_from_week_cache(week_key)
+        if week_data:
+            for day in week_data:
+                if day["date"] == date_str and day["isActive"]:
+                    # If group info is provided, filter by it
+                    if group_id and day["groupId"] and day["groupId"] != group_id:
+                        continue
+                    if group_name and day["groupName"] and day["groupName"] != group_name:
+                        continue
+                    return day
+            return None
+    except ValueError:
+        pass  # If date parsing fails, continue to DB query
     
     # Fall back to DB query
     start_date, end_date = calculate_week_bounds(date_str)
@@ -780,9 +960,27 @@ migrate_to_db()
 
 # Pre-warm the file cache on startup
 try:
+    # Load all recovery days and cache them
     all_days = _load_recovery_days_from_db()
     _save_to_file_cache(all_days)
     _recovery_days_cache["data"] = all_days
     _recovery_days_cache["timestamp"] = time.time()
+    
+    # Pre-warm cache for the next 8 weeks
+    today = datetime.now()
+    for i in range(8):  # Next 8 weeks
+        week_start = today + timedelta(days=i*7)
+        start_date, end_date = calculate_week_bounds(week_start.strftime("%Y-%m-%d"))
+        week_key = format_week_key(start_date, end_date)
+        
+        week_data = _load_recovery_days_from_db(start_date, end_date)
+        _save_to_week_cache(week_key, week_data)
+        
+        # Also add to memory cache
+        _recovery_days_cache["week_data"][week_key] = {
+            "data": week_data,
+            "timestamp": time.time()
+        }
+    
 except Exception as e:
     print(f"Failed to pre-warm cache: {str(e)}")

@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, Request, Header, HTTPException, Query, status, Response
+from fastapi import FastAPI, Depends, Request, Header, HTTPException, Query, status, Response, Path
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -22,7 +22,8 @@ from utils.schedule_utils import (
     get_schedule, save_schedule, DEFAULT_SCHEDULE,
     get_recovery_days, add_recovery_day, delete_recovery_day,
     is_recovery_day, get_schedule_for_date, get_recovery_days_by_week,
-    get_recovery_days_count, calculate_week_bounds
+    get_recovery_days_count, calculate_week_bounds, get_recovery_days_for_date_range,
+    format_week_key, parse_week_key
 )
 
 # Load environment variables
@@ -67,7 +68,8 @@ async def validate_token(request: Request, call_next):
         return await call_next(request)
     
     # Special handling for dynamic routes
-    if current_path.startswith('/api/schedule-for-date/'):
+    if current_path.startswith('/api/schedule-for-date/') or \
+       current_path.startswith('/api/recovery-days/'):
         return await call_next(request)
     
     # Check if the current path is in the unprotected list
@@ -274,6 +276,8 @@ def get_public_recovery_days(
 ):
     """Get recovery days with filtering and pagination.
     
+    If no parameters are provided, returns the current week's recovery days.
+    
     Args:
         group_id: Optional filter by group ID
         group_name: Optional filter by group name
@@ -282,11 +286,84 @@ def get_public_recovery_days(
         page: Page number (1-based)
         page_size: Number of items per page
     """
-    if week and date:
-        # Return recovery days for the whole week containing the date
-        recovery_days = get_recovery_days_by_week(date)
+    # If no date filter is provided, default to current week
+    if not date:
+        today = datetime.now().strftime("%Y-%m-%d")
+        start_date, end_date = calculate_week_bounds(today)
+        return get_recovery_days_for_range(f"{start_date}_{end_date}", group_id, group_name, page, page_size)
+    
+    if week:
+        # Get the date range for the week containing this date
+        start_date, end_date = calculate_week_bounds(date)
+        # Use the date range endpoint instead
+        return get_recovery_days_for_range(f"{start_date}_{end_date}", group_id, group_name, page, page_size)
+    
+    # If just a specific date is requested (not a week)
+    if date and not week:
+        # Treat this as a one-day range
+        return get_recovery_days_for_range(f"{date}_{date}", group_id, group_name, page, page_size)
         
-        # Further filter by group if requested
+    # Get all recovery days with pagination (this should not be reached with the new logic)
+    recovery_days = get_recovery_days(page=page, page_size=page_size)
+    
+    # Filter by group if requested
+    if group_id:
+        recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
+    elif group_name:
+        recovery_days = [day for day in recovery_days if day["groupName"] == group_name]
+    
+    # Filter inactive days
+    recovery_days = [day for day in recovery_days if day["isActive"]]
+    
+    # Get total count for pagination
+    total_count = get_recovery_days_count()
+    total_pages = (total_count + page_size - 1) // page_size
+    
+    return PaginationResponse(
+        items=recovery_days,
+        total=total_count,
+        page=page,
+        pageSize=page_size,
+        totalPages=total_pages
+    )
+
+@app.get("/api/recovery-days/{date_range}")
+def get_recovery_days_for_range(
+    date_range: str,
+    group_id: Optional[str] = Query(None),
+    group_name: Optional[str] = Query(None),
+    page: Optional[int] = Query(1, ge=1),
+    page_size: Optional[int] = Query(50, ge=1, le=100)
+):
+    """Get recovery days for a specific date range.
+    
+    Args:
+        date_range: Date range in format 'YYYY-MM-DD_YYYY-MM-DD'
+                   or a single date 'YYYY-MM-DD' which will be treated as one day range
+        group_id: Optional filter by group ID
+        group_name: Optional filter by group name
+        page: Page number for pagination (1-based)
+        page_size: Items per page
+    
+    Returns:
+        List of recovery days in the specified date range
+    """
+    try:
+        # Parse the date range
+        if "_" in date_range:
+            start_date, end_date = date_range.split("_")
+        else:
+            # If only a single date is given, use it as both start and end
+            start_date = end_date = date_range
+        
+        # Validate dates
+        datetime.strptime(start_date, "%Y-%m-%d")
+        datetime.strptime(end_date, "%Y-%m-%d")
+        
+        # Get recovery days for this date range (will use cache if available)
+        recovery_days = get_recovery_days_for_date_range(start_date, end_date)
+        
+        # Filter by group if requested
         if group_id:
             recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
         elif group_name:
@@ -297,44 +374,59 @@ def get_public_recovery_days(
         
         # Calculate pagination
         total = len(recovery_days)
-        total_pages = (total + page_size - 1) // page_size
+        total_pages = (total + page_size - 1) // page_size if total > 0 else 1
         start_idx = (page - 1) * page_size
-        end_idx = start_idx + page_size
+        end_idx = min(start_idx + page_size, total)
         
         return PaginationResponse(
-            items=recovery_days[start_idx:end_idx],
+            items=recovery_days[start_idx:end_idx] if start_idx < total else [],
             total=total,
             page=page,
             pageSize=page_size,
             totalPages=total_pages
         )
-    else:
-        # Get all recovery days with pagination
-        recovery_days = get_recovery_days(page=page, page_size=page_size)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid date format. Use YYYY-MM-DD_YYYY-MM-DD or YYYY-MM-DD."
+        )
+
+@app.get("/api/recovery-days/week/{date}")
+def get_recovery_days_for_week(
+    date: str,
+    group_id: Optional[str] = Query(None),
+    group_name: Optional[str] = Query(None),
+    page: Optional[int] = Query(1, ge=1),
+    page_size: Optional[int] = Query(50, ge=1, le=100)
+):
+    """Get recovery days for the week containing the specified date.
+    
+    Args:
+        date: Date in format 'YYYY-MM-DD' - will return the week containing this date
+        group_id: Optional filter by group ID
+        group_name: Optional filter by group name
+        page: Page number for pagination
+        page_size: Items per page
+    
+    Returns:
+        List of recovery days for the week containing the specified date
+    """
+    try:
+        # Calculate the start and end date of the week containing this date
+        start_date, end_date = calculate_week_bounds(date)
         
-        # Filter by group if requested
-        if group_id:
-            recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
-        elif group_name:
-            recovery_days = [day for day in recovery_days if day["groupName"] == group_name]
-        
-        # Filter by specific date if requested
-        if date and not week:
-            recovery_days = [day for day in recovery_days if day["date"] == date]
-        
-        # Filter inactive days
-        recovery_days = [day for day in recovery_days if day["isActive"]]
-        
-        # Get total count for pagination
-        total_count = get_recovery_days_count()
-        total_pages = (total_count + page_size - 1) // page_size
-        
-        return PaginationResponse(
-            items=recovery_days,
-            total=total_count,
-            page=page,
-            pageSize=page_size,
-            totalPages=total_pages
+        # Redirect to the date range endpoint
+        return get_recovery_days_for_range(
+            f"{start_date}_{end_date}",
+            group_id,
+            group_name,
+            page,
+            page_size
+        )
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid date format. Use YYYY-MM-DD."
         )
 
 @app.get("/api/schedule-for-date/{date}")
