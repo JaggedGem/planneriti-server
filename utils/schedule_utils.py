@@ -9,9 +9,11 @@ from psycopg2.extras import RealDictCursor
 # File paths for local storage
 SCHEDULE_FILE = "schedule_data.json"
 RECOVERY_DAYS_FILE = "recovery_days.json"  # For compatibility and backup
+RECOVERY_DAYS_CACHE_FILE = "recovery_days_cache.json"  # For quick access cache
 
 # Cache settings
 CACHE_EXPIRY_SECONDS = 300  # 5 minutes cache validity
+FILE_CACHE_EXPIRY_SECONDS = 3600  # 1 hour file cache validity
 _recovery_days_cache = {
     "data": None,
     "timestamp": 0,
@@ -384,6 +386,8 @@ def _save_recovery_day_to_db(recovery_day: Dict[str, Any]) -> bool:
             
             # Update cache
             _recovery_days_cache["timestamp"] = 0  # Force cache refresh
+            # Also invalidate file cache
+            _invalidate_file_cache()
             
             return True
     except Exception as e:
@@ -413,6 +417,8 @@ def _delete_recovery_day_from_db(date: str, group_id: str = "") -> bool:
             
             # Update cache
             _recovery_days_cache["timestamp"] = 0  # Force cache refresh
+            # Also invalidate file cache
+            _invalidate_file_cache()
             
             return deleted is not None
     except Exception as e:
@@ -439,6 +445,64 @@ def _count_recovery_days() -> int:
     finally:
         conn.close()
 
+def _is_file_cache_valid() -> bool:
+    """Check if the file-based cache is valid and fresh."""
+    if not os.path.exists(RECOVERY_DAYS_CACHE_FILE):
+        return False
+    
+    try:
+        # Check file modification time
+        mod_time = os.path.getmtime(RECOVERY_DAYS_CACHE_FILE)
+        current_time = time.time()
+        
+        # If file is older than cache expiry, it's invalid
+        if current_time - mod_time > FILE_CACHE_EXPIRY_SECONDS:
+            return False
+        
+        # Verify file isn't empty or corrupt
+        with open(RECOVERY_DAYS_CACHE_FILE, 'r') as f:
+            cache_data = json.load(f)
+            if not isinstance(cache_data, dict) or "data" not in cache_data:
+                return False
+        
+        return True
+    except (OSError, json.JSONDecodeError):
+        return False
+
+def _load_from_file_cache() -> Optional[Dict[str, Any]]:
+    """Load recovery days from file cache if available and valid."""
+    if not _is_file_cache_valid():
+        return None
+    
+    try:
+        with open(RECOVERY_DAYS_CACHE_FILE, 'r') as f:
+            cache_data = json.load(f)
+            return cache_data
+    except (OSError, json.JSONDecodeError):
+        return None
+
+def _save_to_file_cache(data: Dict[str, Any]) -> bool:
+    """Save recovery days to file cache."""
+    try:
+        cache_data = {
+            "data": data,
+            "timestamp": time.time()
+        }
+        with open(RECOVERY_DAYS_CACHE_FILE, 'w') as f:
+            json.dump(cache_data, f)
+        return True
+    except Exception as e:
+        print(f"Error saving to file cache: {str(e)}")
+        return False
+
+def _invalidate_file_cache() -> None:
+    """Invalidate the file-based cache."""
+    if os.path.exists(RECOVERY_DAYS_CACHE_FILE):
+        try:
+            os.remove(RECOVERY_DAYS_CACHE_FILE)
+        except OSError:
+            pass
+
 def get_recovery_days(page: int = None, page_size: int = None) -> List[Dict[str, Any]]:
     """Get all recovery days with optional pagination.
     
@@ -456,6 +520,15 @@ def get_recovery_days(page: int = None, page_size: int = None) -> List[Dict[str,
         page is None and page_size is None):
         return _recovery_days_cache["data"]
     
+    # If requesting all data (no pagination), try the file cache
+    if page is None and page_size is None:
+        file_cache = _load_from_file_cache()
+        if file_cache:
+            # Update memory cache too
+            _recovery_days_cache["data"] = file_cache["data"] 
+            _recovery_days_cache["timestamp"] = current_time
+            return file_cache["data"]
+    
     # Load data from database with pagination if requested
     recovery_days = _load_recovery_days_from_db(page=page, page_size=page_size)
     
@@ -463,6 +536,8 @@ def get_recovery_days(page: int = None, page_size: int = None) -> List[Dict[str,
     if page is None and page_size is None:
         _recovery_days_cache["data"] = recovery_days
         _recovery_days_cache["timestamp"] = current_time
+        # Also update file cache
+        _save_to_file_cache(recovery_days)
     
     return recovery_days
 
@@ -497,6 +572,12 @@ def get_recovery_days_by_week(date_str: str = None) -> List[Dict[str, Any]]:
 
 def get_recovery_days_count() -> int:
     """Get the total count of recovery days."""
+    # First try to get from file cache to avoid DB query
+    file_cache = _load_from_file_cache()
+    if file_cache and "data" in file_cache:
+        return len(file_cache["data"])
+    
+    # Fall back to db count
     return _count_recovery_days()
 
 def save_recovery_days(recovery_days: List[Dict[str, Any]]) -> bool:
@@ -515,6 +596,8 @@ def save_recovery_days(recovery_days: List[Dict[str, Any]]) -> bool:
         # Reset cache
         _recovery_days_cache["timestamp"] = 0
         _recovery_days_cache["week_data"] = {}
+        # Invalidate file cache
+        _invalidate_file_cache()
                 
         return success
     except Exception as e:
@@ -532,6 +615,20 @@ def is_recovery_day(date_str: str, group_id: str = "", group_name: str = "") -> 
     Returns:
         Recovery day information if it's a recovery day, None otherwise
     """
+    # Try to get from file cache first
+    file_cache = _load_from_file_cache()
+    if file_cache and "data" in file_cache:
+        for day in file_cache["data"]:
+            if day["date"] == date_str and day["isActive"]:
+                # If group info is provided, filter by it
+                if group_id and day["groupId"] and day["groupId"] != group_id:
+                    continue
+                if group_name and day["groupName"] and day["groupName"] != group_name:
+                    continue
+                return day
+        return None
+    
+    # Fall back to DB query
     start_date, end_date = calculate_week_bounds(date_str)
     recovery_days = _load_recovery_days_from_db(start_date, end_date)
     
@@ -645,7 +742,7 @@ def add_recovery_day(date: str, reason: str, custom_periods: list = None, replac
     except ValueError:
         return False
     
-    # Save to database
+    # Save to database and invalidate cache automatically
     return _save_recovery_day_to_db(recovery_day)
 
 def delete_recovery_day(date: str, group_id: str = "") -> bool:
@@ -658,6 +755,7 @@ def delete_recovery_day(date: str, group_id: str = "") -> bool:
     Returns:
         Boolean indicating success or failure
     """
+    # Invalidate cache automatically
     return _delete_recovery_day_from_db(date, group_id)
 
 def migrate_to_db():
@@ -679,3 +777,12 @@ def migrate_to_db():
 
 # Try to migrate existing data to DB
 migrate_to_db()
+
+# Pre-warm the file cache on startup
+try:
+    all_days = _load_recovery_days_from_db()
+    _save_to_file_cache(all_days)
+    _recovery_days_cache["data"] = all_days
+    _recovery_days_cache["timestamp"] = time.time()
+except Exception as e:
+    print(f"Failed to pre-warm cache: {str(e)}")
