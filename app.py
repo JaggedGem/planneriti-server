@@ -24,7 +24,7 @@ from utils.schedule_utils import (
     get_recovery_days, add_recovery_day, delete_recovery_day,
     is_recovery_day, get_schedule_for_date, get_recovery_days_by_week,
     get_recovery_days_count, calculate_week_bounds, get_recovery_days_for_date_range,
-    format_week_key, parse_week_key
+    format_week_key, parse_week_key, _load_recovery_days_from_db, _invalidate_file_cache, _invalidate_all_week_caches, _recovery_days_cache, _count_recovery_days
 )
 
 # Load environment variables
@@ -455,7 +455,7 @@ async def get_schedule_for_specific_date(
             detail="Invalid date format. Use YYYY-MM-DD."
         )
 
-# Admin panel for recovery days
+# Admin panel for recovery days - optimized for faster loading
 @app.get("/admin/recovery-days-panel", response_class=HTMLResponse)
 async def recovery_days_admin_panel(
     request: Request, 
@@ -475,12 +475,14 @@ async def recovery_days_admin_panel(
         # Redirect to login page if credentials are invalid
         return RedirectResponse(url="/admin/login", status_code=303)
     
-    # Get only the recovery days needed for this page directly from database
-    # This is much faster than getting all days
-    recovery_days = get_recovery_days(page=page, page_size=page_size)
+    # Get recovery days directly from database with efficient pagination
+    # This bypasses the cache system for admin panel which improves performance
     
-    # Get total count for pagination (this is a quick count operation)
-    total_count = get_recovery_days_count()
+    # Get only the recovery days for this page directly from DB
+    recovery_days = _load_recovery_days_from_db(page=page, page_size=page_size)
+    
+    # Get total count directly from database (fast count query)
+    total_count = _count_recovery_days()
     total_pages = max(1, (total_count + page_size - 1) // page_size)
     
     # Generate credentials for client-side auth
@@ -521,6 +523,16 @@ async def create_recovery_day(
     )
     
     if success:
+        # Explicitly force cache invalidation to ensure API returns fresh data
+        from utils.schedule_utils import _invalidate_file_cache, _invalidate_all_week_caches, _recovery_days_cache
+        _invalidate_file_cache()
+        _invalidate_all_week_caches()
+        
+        # Clear in-memory cache by setting timestamp to 0
+        _recovery_days_cache["timestamp"] = 0
+        _recovery_days_cache["data"] = None
+        _recovery_days_cache["week_data"] = {}
+        
         return {"message": "Recovery day added successfully"}
     else:
         raise HTTPException(
@@ -538,6 +550,16 @@ async def remove_recovery_day(
     success = delete_recovery_day(date=payload.date, group_id=payload.groupId)
     
     if success:
+        # Explicitly force cache invalidation to ensure API returns fresh data
+        from utils.schedule_utils import _invalidate_file_cache, _invalidate_all_week_caches, _recovery_days_cache
+        _invalidate_file_cache()
+        _invalidate_all_week_caches()
+        
+        # Clear in-memory cache by setting timestamp to 0
+        _recovery_days_cache["timestamp"] = 0
+        _recovery_days_cache["data"] = None
+        _recovery_days_cache["week_data"] = {}
+        
         return {"message": "Recovery day deleted successfully"}
     else:
         raise HTTPException(
@@ -554,14 +576,17 @@ async def get_recovery_day(
 ):
     """Get a single recovery day by date and group_id"""
     try:
+        from utils.schedule_utils import _load_recovery_days_from_db
+        
         # Convert string date to date object for comparison
         date_obj = datetime.strptime(date, "%Y-%m-%d").date()
         
-        # Get all recovery days - we'll filter here directly
-        all_recovery_days = get_recovery_days()
+        # Get recovery days directly from DB for this specific date range
+        # This avoids loading all recovery days which is faster
+        recovery_days = _load_recovery_days_from_db(date, date)
         
         # Look for an exact match using converted date
-        for day in all_recovery_days:
+        for day in recovery_days:
             day_date = day["date"]
             # Handle different date formats (string or date object)
             if isinstance(day_date, str):
@@ -604,12 +629,12 @@ async def update_recovery_day(
         date_obj = datetime.strptime(payload.date, "%Y-%m-%d").date()
         
         # Verify the recovery day exists by looking for an exact match
-        all_recovery_days = get_recovery_days()
-        recovery_exists = False
+        # Use direct database query instead of memory cache for better performance
         
-        for day in all_recovery_days:
+        # Find the specific recovery day directly from DB
+        specific_recovery_day = None
+        for day in _load_recovery_days_from_db(payload.date, payload.date):
             day_date = day["date"]
-            # Handle different date formats
             if isinstance(day_date, str):
                 day_date = datetime.strptime(day_date, "%Y-%m-%d").date()
                 
@@ -618,10 +643,10 @@ async def update_recovery_day(
             
             # Check for match
             if day_date == date_obj and day_group_id == (payload.groupId or ""):
-                recovery_exists = True
+                specific_recovery_day = day
                 break
                 
-        if not recovery_exists:
+        if not specific_recovery_day:
             raise HTTPException(
                 status_code=404,
                 detail="Recovery day not found"
@@ -639,6 +664,15 @@ async def update_recovery_day(
         )
         
         if success:
+            # Explicitly force cache invalidation to ensure API returns fresh data
+            _invalidate_file_cache()
+            _invalidate_all_week_caches()
+            
+            # Clear in-memory cache by setting timestamp to 0
+            _recovery_days_cache["timestamp"] = 0
+            _recovery_days_cache["data"] = None
+            _recovery_days_cache["week_data"] = {}
+            
             return {"message": "Recovery day updated successfully"}
         else:
             raise HTTPException(
