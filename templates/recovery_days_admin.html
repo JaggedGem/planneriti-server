@@ -1156,10 +1156,27 @@
                 }
             });
 
+            // Function to ensure date is in YYYY-MM-DD format
+            function formatDate(dateStr) {
+                if (!dateStr) return "";
+                // If it's already in YYYY-MM-DD format, return as is
+                if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+                    return dateStr;
+                }
+                // Try to parse and format the date
+                try {
+                    const date = new Date(dateStr);
+                    return date.toISOString().split('T')[0];
+                } catch (e) {
+                    console.error('Date formatting error:', e);
+                    return dateStr; // Return as is if parsing fails
+                }
+            }
+
             editButtons.forEach(button => {
                 button.addEventListener('click', async () => {
                     const card = button.closest('.recovery-card');
-                    const date = card.dataset.date;
+                    const date = formatDate(card.dataset.date);
                     const groupId = card.dataset.groupId || "";
                     
                     console.log(`Editing recovery day: date=${date}, groupId=${groupId}`);
@@ -1181,8 +1198,8 @@
                             const day = await response.json();
                             console.log(`Received recovery day:`, day);
                             
-                            // Populate the edit form
-                            document.getElementById('edit-recovery-date').value = day.date;
+                            // Populate the edit form - ensure date is properly formatted
+                            document.getElementById('edit-recovery-date').value = formatDate(day.date);
                             document.getElementById('edit-group-id').value = day.groupId || '';
                             document.getElementById('edit-group-name').value = day.groupName || '';
                             document.getElementById('edit-reason').value = day.reason;
@@ -1199,9 +1216,11 @@
                             } else {
                                 // Clear and populate custom periods
                                 editPeriodsContainer.innerHTML = '';
-                                day.customPeriods.forEach(period => {
-                                    createEditPeriodFields(period);
-                                });
+                                if (Array.isArray(day.customPeriods)) {
+                                    day.customPeriods.forEach(period => {
+                                        createEditPeriodFields(period);
+                                    });
+                                }
                             }
 
                             // Show the modal
@@ -1225,7 +1244,7 @@
                 
                 const isReplaceMode = editRecoveryMode.value === 'replace';
                 let payload = {
-                    date: document.getElementById('edit-recovery-date').value,
+                    date: formatDate(document.getElementById('edit-recovery-date').value),
                     reason: document.getElementById('edit-reason').value,
                     groupId: document.getElementById('edit-group-id').value || '',
                     groupName: document.getElementById('edit-group-name').value || '',

@@ -10,6 +10,7 @@ import os
 import secrets
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
+import base64
 
 # Import authentication routers
 from auth.signup import router as signup_router
@@ -474,18 +475,24 @@ async def recovery_days_admin_panel(
         # Redirect to login page if credentials are invalid
         return RedirectResponse(url="/admin/login", status_code=303)
     
-    # Get recovery days with pagination
+    # Get only the recovery days needed for this page directly from database
+    # This is much faster than getting all days
     recovery_days = get_recovery_days(page=page, page_size=page_size)
     
-    # Get total count for pagination
+    # Get total count for pagination (this is a quick count operation)
     total_count = get_recovery_days_count()
-    total_pages = (total_count + page_size - 1) // page_size
+    total_pages = max(1, (total_count + page_size - 1) // page_size)
+    
+    # Generate credentials for client-side auth
+    auth_header = f"{credentials.username}:{credentials.password}"
+    auth_header = base64.b64encode(auth_header.encode()).decode()
     
     return templates.TemplateResponse(
         "recovery_days_admin.html", 
         {
             "request": request, 
             "recovery_days": recovery_days,
+            "auth_header": auth_header,
             "pagination": {
                 "current_page": page,
                 "page_size": page_size,
@@ -543,43 +550,43 @@ async def get_recovery_day(
     date: str = Query(...),
     group_id: str = Query(""),
     username: str = Depends(admin_auth),
-    _: bool = Depends(verify_admin_referer),
-    request: Request = None
+    _: bool = Depends(verify_admin_referer)
 ):
     """Get a single recovery day by date and group_id"""
-    # Log request parameters for debugging
-    print(f"GET recovery day request: date={date}, group_id={group_id}")
-    
     try:
-        # First try to find the recovery day using is_recovery_day
-        recovery_day = is_recovery_day(date, group_id)
+        # Convert string date to date object for comparison
+        date_obj = datetime.strptime(date, "%Y-%m-%d").date()
         
-        if recovery_day:
-            print(f"Found recovery day using is_recovery_day: {recovery_day}")
-            return recovery_day
-        
-        # If not found, try searching all recovery days
+        # Get all recovery days - we'll filter here directly
         all_recovery_days = get_recovery_days()
-        print(f"Searching {len(all_recovery_days)} recovery days")
         
+        # Look for an exact match using converted date
         for day in all_recovery_days:
-            # Print first few days for debugging
-            if all_recovery_days.index(day) < 3:
-                print(f"Sample day: {day}")
-                
-            # Check for an exact match
-            if day["date"] == date and day["groupId"] == (group_id or ""):
-                print(f"Found recovery day in all days: {day}")
+            day_date = day["date"]
+            # Handle different date formats (string or date object)
+            if isinstance(day_date, str):
+                day_date = datetime.strptime(day_date, "%Y-%m-%d").date()
+            
+            # Normalize group_id for comparison
+            day_group_id = day.get("groupId", "")
+            
+            # Compare with the normalized values
+            if day_date == date_obj and day_group_id == (group_id or ""):
                 return day
-        
-        # No recovery day found
-        print(f"No recovery day found for date={date}, group_id={group_id}")
+                
+        # No match found
         raise HTTPException(
             status_code=404,
             detail=f"Recovery day not found for date={date}, group_id={group_id}"
         )
+    except ValueError as e:
+        # Date parsing error
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid date format: {str(e)}"
+        )
     except Exception as e:
-        print(f"Error getting recovery day: {str(e)}")
+        # Other errors
         raise HTTPException(
             status_code=500,
             detail=f"Error retrieving recovery day: {str(e)}"
@@ -592,31 +599,63 @@ async def update_recovery_day(
     _: bool = Depends(verify_admin_referer)
 ):
     """Update an existing recovery day"""
-    # First verify the recovery day exists
-    existing = is_recovery_day(payload.date, payload.groupId)
-    if not existing:
-        raise HTTPException(
-            status_code=404,
-            detail="Recovery day not found"
+    try:
+        # Convert date to date object for comparison
+        date_obj = datetime.strptime(payload.date, "%Y-%m-%d").date()
+        
+        # Verify the recovery day exists by looking for an exact match
+        all_recovery_days = get_recovery_days()
+        recovery_exists = False
+        
+        for day in all_recovery_days:
+            day_date = day["date"]
+            # Handle different date formats
+            if isinstance(day_date, str):
+                day_date = datetime.strptime(day_date, "%Y-%m-%d").date()
+                
+            # Normalize group_id for comparison
+            day_group_id = day.get("groupId", "")
+            
+            # Check for match
+            if day_date == date_obj and day_group_id == (payload.groupId or ""):
+                recovery_exists = True
+                break
+                
+        if not recovery_exists:
+            raise HTTPException(
+                status_code=404,
+                detail="Recovery day not found"
+            )
+    
+        # Use the same function as for creating - it handles updates too
+        success = add_recovery_day(
+            date=payload.date,
+            reason=payload.reason,
+            custom_periods=[period.dict() for period in payload.customPeriods] if payload.customPeriods else None,
+            replace_day=payload.replaceDay,
+            group_id=payload.groupId,
+            group_name=payload.groupName,
+            is_active=payload.isActive
         )
-    
-    # Use the same function as for creating - it handles updates too
-    success = add_recovery_day(
-        date=payload.date,
-        reason=payload.reason,
-        custom_periods=[period.dict() for period in payload.customPeriods] if payload.customPeriods else None,
-        replace_day=payload.replaceDay,
-        group_id=payload.groupId,
-        group_name=payload.groupName,
-        is_active=payload.isActive
-    )
-    
-    if success:
-        return {"message": "Recovery day updated successfully"}
-    else:
+        
+        if success:
+            return {"message": "Recovery day updated successfully"}
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Failed to update recovery day. Verify input data format."
+            )
+    except ValueError as e:
+        # Date parsing error
         raise HTTPException(
             status_code=400,
-            detail="Failed to update recovery day. Verify input data format."
+            detail=f"Invalid date format: {str(e)}"
+        )
+    except Exception as e:
+        # Other errors
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error updating recovery day: {str(e)}"
         )
 
 if __name__ == "__main__":
