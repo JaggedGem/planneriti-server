@@ -467,6 +467,65 @@
             color: var(--text-primary);
             border: 1px solid rgba(255, 255, 255, 0.2);
         }
+
+        /* Edit Modal Styles */
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.7);
+            z-index: 1000;
+            overflow-y: auto;
+        }
+
+        .modal.show {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .modal-content {
+            background-color: var(--bg-secondary);
+            border-radius: var(--border-radius);
+            padding: 2rem;
+            width: 90%;
+            max-width: 800px;
+            max-height: 90vh;
+            overflow-y: auto;
+            position: relative;
+            animation: slideIn 0.3s ease-out;
+        }
+
+        .modal-close {
+            position: absolute;
+            top: 1rem;
+            right: 1rem;
+            background: none;
+            border: none;
+            color: var(--text-secondary);
+            font-size: 1.5rem;
+            cursor: pointer;
+            padding: 0.5rem;
+            transition: color 0.2s;
+        }
+
+        .modal-close:hover {
+            color: var(--text-primary);
+        }
+
+        @keyframes slideIn {
+            from {
+                transform: translateY(-20px);
+                opacity: 0;
+            }
+            to {
+                transform: translateY(0);
+                opacity: 1;
+            }
+        }
     </style>
 </head>
 <body>
@@ -541,6 +600,7 @@
                             {% endif %}
                         </div>
                         <div class="recovery-actions">
+                            <button class="btn btn-primary btn-sm edit-recovery" data-date="{{ day.date }}" data-group-id="{{ day.groupId }}">Edit</button>
                             <button class="btn btn-danger btn-sm delete-recovery" data-date="{{ day.date }}" data-group-id="{{ day.groupId }}">Delete</button>
                         </div>
                     </div>
@@ -673,6 +733,72 @@
     </div>
 
     <div id="notification" class="notification"></div>
+
+    <div id="edit-modal" class="modal">
+        <div class="modal-content">
+            <span class="modal-close">&times;</span>
+            <h2>Edit Recovery Day</h2>
+            <form id="editRecoveryForm">
+                <div class="form-grid">
+                    <div class="form-field">
+                        <label for="edit-recovery-date">Recovery Date:</label>
+                        <input type="date" id="edit-recovery-date" required>
+                    </div>
+                    <div class="form-field">
+                        <label for="edit-group-id">Group ID (optional):</label>
+                        <input type="text" id="edit-group-id" placeholder="Leave empty for all groups">
+                    </div>
+                    <div class="form-field">
+                        <label for="edit-group-name">Group Name (optional):</label>
+                        <input type="text" id="edit-group-name" placeholder="Leave empty for all groups">
+                    </div>
+                </div>
+                
+                <div class="form-field">
+                    <label for="edit-reason">Reason:</label>
+                    <textarea id="edit-reason" rows="3" placeholder="Why is this recovery day needed?" required></textarea>
+                </div>
+
+                <div class="form-field">
+                    <label for="edit-recovery-mode">Recovery Mode:</label>
+                    <select id="edit-recovery-mode" required>
+                        <option value="custom">Custom Periods</option>
+                        <option value="replace">Replace Whole Day (Required for Weekends)</option>
+                    </select>
+                </div>
+
+                <div id="edit-replace-day-container" style="display: none;">
+                    <div class="form-field">
+                        <label for="edit-replace-day">Replace With Day:</label>
+                        <select id="edit-replace-day" required>
+                            <option value="monday">Monday</option>
+                            <option value="tuesday">Tuesday</option>
+                            <option value="wednesday">Wednesday</option>
+                            <option value="thursday">Thursday</option>
+                            <option value="friday">Friday</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div id="edit-custom-periods-container">
+                    <div class="custom-periods">
+                        <h3>Custom Periods</h3>
+                        <div id="edit-periods-container"></div>
+                        <button type="button" class="btn btn-primary" id="add-edit-period">Add Period</button>
+                    </div>
+                </div>
+                
+                <div class="form-field">
+                    <label>
+                        <input type="checkbox" id="edit-is-active" checked>
+                        Active (will be shown in the app)
+                    </label>
+                </div>
+                
+                <button type="submit" class="btn btn-recovery">Save Changes</button>
+            </form>
+        </div>
+    </div>
 
     <script>
         // Check authentication status immediately
@@ -940,6 +1066,218 @@
                 currentUrl.searchParams.set('page_size', e.target.value);
                 currentUrl.searchParams.set('page', 1); // Reset to first page when changing page size
                 window.location.href = currentUrl.toString();
+            });
+
+            // Edit recovery day
+            const editButtons = document.querySelectorAll('.edit-recovery');
+            const editModal = document.getElementById('edit-modal');
+            const editForm = document.getElementById('editRecoveryForm');
+            const editPeriodsContainer = document.getElementById('edit-periods-container');
+            const addEditPeriodButton = document.getElementById('add-edit-period');
+            const editRecoveryMode = document.getElementById('edit-recovery-mode');
+            const editReplaceDayContainer = document.getElementById('edit-replace-day-container');
+            const editCustomPeriodsContainer = document.getElementById('edit-custom-periods-container');
+
+            // Function to create period fields for edit form
+            function createEditPeriodFields(period = null) {
+                const periodDiv = document.createElement('div');
+                periodDiv.className = 'period-fields';
+                periodDiv.innerHTML = `
+                    <div class="form-grid">
+                        <div class="form-field">
+                            <label>Source Day:</label>
+                            <select class="source-day" required>
+                                <option value="monday">Monday</option>
+                                <option value="tuesday">Tuesday</option>
+                                <option value="wednesday">Wednesday</option>
+                                <option value="thursday">Thursday</option>
+                                <option value="friday">Friday</option>
+                            </select>
+                        </div>
+                        <div class="form-field">
+                            <label>Period:</label>
+                            <select class="period" required>
+                                <option value="0">Period 1</option>
+                                <option value="1">Period 2</option>
+                                <option value="2">Period 3</option>
+                                <option value="3">Period 4</option>
+                                <option value="4">Period 5</option>
+                            </select>
+                        </div>
+                        <div class="form-field">
+                            <label>Week Type:</label>
+                            <select class="week-type" required>
+                                <option value="odd">Odd Week</option>
+                                <option value="even">Even Week</option>
+                            </select>
+                        </div>
+                        <div class="form-field">
+                            <label>Subgroup:</label>
+                            <select class="subgroup">
+                                <option value="">All Groups</option>
+                                <option value="1">Group 1</option>
+                                <option value="2">Group 2</option>
+                            </select>
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-danger btn-sm remove-period">Remove Period</button>
+                `;
+
+                editPeriodsContainer.appendChild(periodDiv);
+
+                // If period data is provided, set the values
+                if (period) {
+                    periodDiv.querySelector('.source-day').value = period.sourceDay;
+                    periodDiv.querySelector('.period').value = period.period;
+                    periodDiv.querySelector('.week-type').value = period.weekType;
+                    periodDiv.querySelector('.subgroup').value = period.subgroup || '';
+                }
+
+                // Add remove handler
+                periodDiv.querySelector('.remove-period').addEventListener('click', () => {
+                    periodDiv.remove();
+                });
+            }
+
+            // Add period button handler for edit form
+            addEditPeriodButton.addEventListener('click', () => createEditPeriodFields());
+
+            // Recovery mode toggle handling for edit form
+            editRecoveryMode.addEventListener('change', () => {
+                const isReplace = editRecoveryMode.value === 'replace';
+                editReplaceDayContainer.style.display = isReplace ? 'block' : 'none';
+                editCustomPeriodsContainer.style.display = isReplace ? 'none' : 'block';
+                
+                // Clear the other container's inputs
+                if (isReplace) {
+                    editPeriodsContainer.innerHTML = '';
+                } else {
+                    document.getElementById('edit-replace-day').value = 'monday';
+                }
+            });
+
+            editButtons.forEach(button => {
+                button.addEventListener('click', async () => {
+                    const card = button.closest('.recovery-card');
+                    const date = card.dataset.date;
+                    const groupId = card.dataset.groupId;
+                    
+                    try {
+                        const response = await fetch(`/admin/recovery-days?date=${date}&group_id=${groupId}`, {
+                            headers: {
+                                'Authorization': authHeader
+                            }
+                        });
+
+                        if (response.ok) {
+                            const day = await response.json();
+                            
+                            // Populate the edit form
+                            document.getElementById('edit-recovery-date').value = day.date;
+                            document.getElementById('edit-group-id').value = day.groupId || '';
+                            document.getElementById('edit-group-name').value = day.groupName || '';
+                            document.getElementById('edit-reason').value = day.reason;
+                            document.getElementById('edit-is-active').checked = day.isActive;
+
+                            // Set recovery mode and show/hide containers
+                            const isReplace = !!day.replaceDay;
+                            editRecoveryMode.value = isReplace ? 'replace' : 'custom';
+                            editReplaceDayContainer.style.display = isReplace ? 'block' : 'none';
+                            editCustomPeriodsContainer.style.display = isReplace ? 'none' : 'block';
+
+                            if (isReplace) {
+                                document.getElementById('edit-replace-day').value = day.replaceDay;
+                            } else {
+                                // Clear and populate custom periods
+                                editPeriodsContainer.innerHTML = '';
+                                day.customPeriods.forEach(period => {
+                                    createEditPeriodFields(period);
+                                });
+                            }
+
+                            // Show the modal
+                            editModal.classList.add('show');
+                        } else if (response.status === 401) {
+                            handleUnauthorized();
+                        } else {
+                            showNotification('Failed to load recovery day details', 'error');
+                        }
+                    } catch (error) {
+                        showNotification('An error occurred, please try again', 'error');
+                        console.error(error);
+                    }
+                });
+            });
+
+            editForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                
+                const isReplaceMode = editRecoveryMode.value === 'replace';
+                let payload = {
+                    date: document.getElementById('edit-recovery-date').value,
+                    reason: document.getElementById('edit-reason').value,
+                    groupId: document.getElementById('edit-group-id').value || '',
+                    groupName: document.getElementById('edit-group-name').value || '',
+                    isActive: document.getElementById('edit-is-active').checked
+                };
+
+                if (isReplaceMode) {
+                    payload.replaceDay = document.getElementById('edit-replace-day').value;
+                    payload.customPeriods = [];
+                } else {
+                    const periodFields = editPeriodsContainer.querySelectorAll('.period-fields');
+                    payload.customPeriods = Array.from(periodFields).map(field => ({
+                        sourceDay: field.querySelector('.source-day').value,
+                        period: parseInt(field.querySelector('.period').value),
+                        weekType: field.querySelector('.week-type').value,
+                        subgroup: field.querySelector('.subgroup').value
+                    }));
+                    payload.replaceDay = null;
+                }
+
+                try {
+                    const response = await fetch('/admin/recovery-days', {
+                        method: 'PUT',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': authHeader
+                        },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (response.ok) {
+                        showNotification('Recovery day updated successfully!', 'success');
+                        
+                        // Close the modal
+                        editModal.classList.remove('show');
+                        
+                        // Refresh the page after a short delay
+                        setTimeout(() => {
+                            window.location.reload();
+                        }, 1500);
+                    } else if (response.status === 401) {
+                        handleUnauthorized();
+                    } else {
+                        const data = await response.json();
+                        showNotification(data.detail || 'Failed to update recovery day', 'error');
+                    }
+                } catch (error) {
+                    showNotification('An error occurred, please try again', 'error');
+                    console.error(error);
+                }
+            });
+
+            // Close edit modal
+            const editClose = document.querySelector('.modal-close');
+            editClose.addEventListener('click', () => {
+                editModal.classList.remove('show');
+            });
+
+            // Close modal when clicking outside
+            editModal.addEventListener('click', (e) => {
+                if (e.target === editModal) {
+                    editModal.classList.remove('show');
+                }
             });
         });
     </script>

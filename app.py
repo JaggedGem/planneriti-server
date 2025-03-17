@@ -535,7 +535,60 @@ async def remove_recovery_day(
     else:
         raise HTTPException(
             status_code=404,
+            detail="Recovery day not found or could not be deleted"
+        )
+
+@app.get("/admin/recovery-days")
+async def get_recovery_day(
+    date: str = Query(...),
+    group_id: str = Query(""),
+    username: str = Depends(admin_auth),
+    _: bool = Depends(verify_admin_referer)
+):
+    """Get a single recovery day by date and group_id"""
+    # First try to find the recovery day
+    recovery_day = is_recovery_day(date, group_id)
+    
+    if recovery_day:
+        return recovery_day
+    else:
+        raise HTTPException(
+            status_code=404,
             detail="Recovery day not found"
+        )
+
+@app.put("/admin/recovery-days")
+async def update_recovery_day(
+    payload: RecoveryDayCreate,
+    username: str = Depends(admin_auth),
+    _: bool = Depends(verify_admin_referer)
+):
+    """Update an existing recovery day"""
+    # First verify the recovery day exists
+    existing = is_recovery_day(payload.date, payload.groupId)
+    if not existing:
+        raise HTTPException(
+            status_code=404,
+            detail="Recovery day not found"
+        )
+    
+    # Use the same function as for creating - it handles updates too
+    success = add_recovery_day(
+        date=payload.date,
+        reason=payload.reason,
+        custom_periods=[period.dict() for period in payload.customPeriods] if payload.customPeriods else None,
+        replace_day=payload.replaceDay,
+        group_id=payload.groupId,
+        group_name=payload.groupName,
+        is_active=payload.isActive
+    )
+    
+    if success:
+        return {"message": "Recovery day updated successfully"}
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Failed to update recovery day. Verify input data format."
         )
 
 if __name__ == "__main__":
