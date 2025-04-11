@@ -19,3 +19,7 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+
+planneriti_postman_collection.json
+recovery_days_cache.json
+recovery_days_cache/
