@@ -1,6 +1,6 @@
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 import secrets
 
@@ -15,6 +15,7 @@ from pydantic import BaseModel, EmailStr, constr, validator
 
 from auth.signup import get_db_connection, SECRET_KEY, ALGORITHM
 from utils.email_utils import send_password_reset_email
+from password_utils import verify_password, hash_password
 
 # Load environment variables
 load_dotenv()
@@ -37,8 +38,8 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     if expires_delta:
         expire = datetime.utcnow() + expires_delta
     else:
-        # Set a very long expiration period (10 years)
-        expire = datetime.utcnow() + timedelta(days=3650)
+        # Set default expiration to 30 minutes
+        expire = datetime.utcnow() + timedelta(minutes=30)
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
@@ -86,33 +87,11 @@ async def get_current_user(request: Request):
         cursor.close()
         conn.close()
 
-@router.get("/get-salt/{email}")
-async def get_salt(email: str):
-    """Get the salt for a given email address."""
-    conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
-    
-    try:
-        cursor.execute("SELECT salt FROM users WHERE email = %s", (email,))
-        user = cursor.fetchone()
-        
-        if not user:
-            # Use consistent timing to prevent user enumeration
-            # Simulate database query time if user doesn't exist
-            import time
-            time.sleep(0.1)
-            return {"salt": ""}
-        
-        return {"salt": user["salt"]}
-    
-    finally:
-        cursor.close()
-        conn.close()
 
 # Login models
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str  # This should be the pre-hashed password
+    password: str  # This will be the plain password
 
 @router.post("/login", response_model=Token)
 async def login_for_access_token(login_data: LoginRequest):
@@ -121,20 +100,28 @@ async def login_for_access_token(login_data: LoginRequest):
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
     try:
-        # Get user by email and compare pre-hashed password
+        # Get user by email
         cursor.execute(
             """
             SELECT id, email, password_hash, is_active, is_verified 
             FROM users 
-            WHERE email = %s AND password_hash = %s
+            WHERE email = %s
             """,
-            (login_data.email, login_data.password)
+            (login_data.email,)
         )
         user = cursor.fetchone()
         
-        # Check user exists and password matches
+        # Check user exists
         if not user:
             # Use consistent error messages to prevent user enumeration
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid credentials",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        
+        # Verify password using Argon2id with server-side pepper
+        if not verify_password(login_data.password, user["password_hash"]):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid credentials",
@@ -162,10 +149,10 @@ async def login_for_access_token(login_data: LoginRequest):
         )
         conn.commit()
         
-        # Create access token with very long expiration (10 years)
+        # Create access token with 30-minute expiration
         access_token = create_access_token(
             data={"sub": user["email"]},
-            # No expires_delta means it will use the default 10-year period
+            expires_delta=timedelta(minutes=30)
         )
         
         return {"access_token": access_token, "token_type": "bearer"}
@@ -198,14 +185,13 @@ class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 
 class ResetPasswordRequest(BaseModel):
-    password_hash: str  # Pre-hashed password
-    confirm_password_hash: str  # Pre-hashed password confirmation
-    salt: str  # New salt for the password
+    password: str
+    confirm_password: str
 
-    @validator('confirm_password_hash')
+    @validator('confirm_password')
     def passwords_match(cls, v, values, **kwargs):
-        if 'password_hash' in values and v != values['password_hash']:
-            raise ValueError('Password hashes do not match')
+        if 'password' in values and v != values['password']:
+            raise ValueError('Passwords do not match')
         return v
 
 @router.post("/forgot-password")
@@ -339,22 +325,27 @@ async def reset_password(reset_data: ResetPasswordRequest, token: str = Query(..
                 detail="Reset token has expired"
             )
         
-        # Verify that password hashes match (double-check)
-        if reset_data.password_hash != reset_data.confirm_password_hash:
+        # Verify that passwords match (double-check)
+        if reset_data.password != reset_data.confirm_password:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Password hashes do not match"
+                detail="Passwords do not match"
             )
         
-        # Update password hash and salt, clear reset token
+        # Import the hash_password function to securely hash the new password
+        from password_utils import hash_password
+        
+        # Hash the new password with Argon2id and server-side pepper
+        password_hash = hash_password(reset_data.password)
+        
+        # Update password hash, clear reset token
         cursor.execute("""
             UPDATE users 
             SET password_hash = %s,
-                salt = %s,
                 reset_token = NULL,
                 reset_token_expires = NULL
             WHERE id = %s
-        """, (reset_data.password_hash, reset_data.salt, user["id"]))
+        """, (password_hash, user["id"]))
         
         conn.commit()
         
@@ -376,7 +367,7 @@ async def reset_password(reset_data: ResetPasswordRequest, token: str = Query(..
 
 # Account deletion models
 class InitiateDeleteRequest(BaseModel):
-    password_hash: str
+    password: str  # Plain password for verification
 
 class ConfirmDeleteRequest(BaseModel):
     token: str = Query(...)
@@ -392,19 +383,20 @@ async def initiate_account_deletion(
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
     try:
-        # Verify the password matches
+        # Get user data
         cursor.execute(
             """
             SELECT id, email, password_hash 
             FROM users 
-            WHERE id = %s AND password_hash = %s
+            WHERE id = %s
             """,
-            (current_user["id"], request_data.password_hash)
+            (current_user["id"],)
         )
         
         user = cursor.fetchone()
         
-        if not user:
+        # Verify password using Argon2id with pepper
+        if not verify_password(request_data.password, user["password_hash"]):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Password verification failed"
