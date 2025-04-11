@@ -4,6 +4,20 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from typing import Tuple, Optional
 from password_utils import derive_encryption_key
 
+"""
+Enhanced encryption utilities that work with the pepper-based authentication system.
+
+How to test these changes locally:
+1. Set the PEPPER_SECRET environment variable:
+   - Windows: `set PEPPER_SECRET=your_secure_random_pepper`
+   - Linux/Mac: `export PEPPER_SECRET=your_secure_random_pepper`
+2. Run the example_usage() function or your tests
+3. For testing without pepper: unset the environment variable
+
+Note: The pepper is applied automatically by the password_utils module,
+so no direct changes are needed in this file's encrypt/decrypt functions.
+"""
+
 class EncryptionError(Exception):
     """Custom exception for encryption-related errors"""
     pass
@@ -15,6 +29,7 @@ class DecryptionError(Exception):
 def encrypt_data(plaintext: str, password: str, salt: bytes = None) -> dict:
     """
     Encrypt data using AES-GCM with a key derived from the provided password.
+    The password is automatically combined with the server-side pepper for enhanced security.
     
     Args:
         plaintext: The sensitive data to encrypt (e.g., IDNP)
@@ -34,7 +49,7 @@ def encrypt_data(plaintext: str, password: str, salt: bytes = None) -> dict:
         # Convert plaintext to bytes
         plaintext_bytes = plaintext.encode('utf-8')
         
-        # Derive encryption key from password
+        # Derive encryption key from password (pepper is applied inside derive_encryption_key)
         key, salt = derive_encryption_key(password, salt)
         
         # Generate a random 96-bit (12-byte) nonce/IV for AES-GCM
@@ -61,6 +76,7 @@ def encrypt_data(plaintext: str, password: str, salt: bytes = None) -> dict:
 def decrypt_data(encrypted_data: dict, password: str) -> str:
     """
     Decrypt data that was encrypted with AES-GCM.
+    The password is automatically combined with the server-side pepper for enhanced security.
     
     Args:
         encrypted_data: Dictionary containing:
@@ -82,6 +98,7 @@ def decrypt_data(encrypted_data: dict, password: str) -> str:
         salt = base64.b64decode(encrypted_data['salt'])
         
         # Derive the same encryption key using the stored salt
+        # (pepper is automatically applied inside derive_encryption_key)
         key, _ = derive_encryption_key(password, salt)
         
         # Create an AES-GCM cipher with our key
@@ -101,6 +118,7 @@ def decrypt_data(encrypted_data: dict, password: str) -> str:
 def example_usage():
     """
     Example demonstrating how to use the encryption and decryption functions.
+    This example works with or without the PEPPER_SECRET environment variable set.
     """
     try:
         # The sensitive data to encrypt (e.g., IDNP)
