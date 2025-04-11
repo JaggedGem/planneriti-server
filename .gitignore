@@ -23,3 +23,6 @@ build/
 planneriti_postman_collection.json
 recovery_days_cache.json
 recovery_days_cache/
+
+server.crt
+server.key
