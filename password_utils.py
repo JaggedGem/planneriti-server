@@ -52,29 +52,34 @@ def verify_password(password: str, stored_hash: str) -> bool:
     # 3. Performs a constant-time comparison to prevent timing attacks
     return argon2.verify(password, stored_hash)
 
-# Example usage
-if __name__ == "__main__":
-    # Example password
-    example_password = "MySecurePassword123!"
+def derive_encryption_key(password: str, salt: bytes = None, key_length: int = 32) -> tuple[bytes, bytes]:
+    """
+    Derive an encryption key from a password using Argon2id.
     
-    # Hash the password
-    hashed_password = hash_password(example_password)
-    print(f"Hashed password: {hashed_password}")
+    Args:
+        password: The user password to derive the key from
+        salt: Optional salt bytes. If None, a random salt will be generated
+        key_length: Length of the derived key in bytes
+        
+    Returns:
+        tuple: (derived_key, salt) where both are bytes
+    """
+    # Generate a random salt if none is provided
+    if salt is None:
+        salt = os.urandom(16)  # 16 bytes = 128 bits of salt
+        
+    # Import the direct Argon2 implementation for key derivation
+    from argon2.low_level import hash_secret_raw, Type
     
-    # Verify the password (should return True)
-    is_valid = verify_password(example_password, hashed_password)
-    print(f"Password verification result: {is_valid}")
+    # Derive the key using Argon2id with similar parameters as password hashing
+    derived_key = hash_secret_raw(
+        secret=password.encode('utf-8'),  # Convert string to bytes
+        salt=salt,
+        time_cost=3,         # Number of iterations
+        memory_cost=65536,   # Memory usage in kibibytes (64 MB)
+        parallelism=4,       # Number of parallel threads
+        hash_len=key_length, # Desired key length
+        type=Type.ID         # Argon2id variant
+    )
     
-    # Verify with wrong password (should return False)
-    is_valid = verify_password("WrongPassword", hashed_password)
-    print(f"Wrong password verification result: {is_valid}")
-    
-    # Detailed explanation of the hash format
-    print("\nHash format explanation:")
-    print("$argon2id - Identifies the algorithm variant (Argon2id)")
-    print("$v=19 - Version of the Argon2 algorithm")
-    print("$m=65536 - Memory cost parameter (65536 KiB = 64 MB)")
-    print("$t=3 - Time cost parameter (number of iterations)")
-    print("$p=4 - Parallelism parameter (number of threads)")
-    print("[salt] - The random salt in base64 encoding")
-    print("[hash] - The password hash in base64 encoding") 
+    return derived_key, salt
