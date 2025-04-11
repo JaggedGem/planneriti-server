@@ -1,5 +1,5 @@
 import base64
-from password_utils import hash_password, verify_password, derive_encryption_key
+from utils.password_utils import hash_password, verify_password, derive_encryption_key
 
 # Example application using password_utils.py functions
 if __name__ == "__main__":

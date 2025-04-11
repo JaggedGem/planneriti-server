@@ -17,8 +17,8 @@ from jose import JWTError, jwt
 from email_validator import validate_email, EmailNotValidError
 
 from utils.email_utils import send_verification_email
-from password_utils import hash_password, derive_encryption_key
-from encryption_utils import encrypt_data
+from utils.password_utils import hash_password, derive_encryption_key
+from utils.encryption_utils import encrypt_data
 
 # Load environment variables
 load_dotenv()

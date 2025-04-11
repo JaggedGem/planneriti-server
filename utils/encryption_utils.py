@@ -2,7 +2,7 @@ import os
 import base64
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from typing import Tuple, Optional
-from password_utils import derive_encryption_key
+from utils.password_utils import derive_encryption_key
 
 """
 Enhanced encryption utilities that work with the pepper-based authentication system.

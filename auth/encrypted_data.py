@@ -11,8 +11,8 @@ from pydantic import BaseModel, validator
 
 from jose import JWTError, jwt
 
-from password_utils import derive_encryption_key, verify_password
-from encryption_utils import encrypt_data, decrypt_data
+from utils.password_utils import derive_encryption_key, verify_password
+from utils.encryption_utils import encrypt_data, decrypt_data
 
 # Create router for encrypted data endpoints
 router = APIRouter(prefix="/secure", tags=["encrypted-data"])

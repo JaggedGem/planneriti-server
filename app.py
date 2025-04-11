@@ -69,9 +69,6 @@ async def validate_token(request: Request, call_next):
     if current_path.startswith('/admin/'):
         return await call_next(request)
         
-    # Skip token validation for get-salt endpoint
-    if base_path == '/auth/get-salt':
-        return await call_next(request)
     
     # Special handling for dynamic routes
     if current_path.startswith('/api/schedule-for-date/') or \
@@ -130,7 +127,7 @@ class SchedulePayload(BaseModel):
 
 @app.get("/")
 def read_root():
-    return {"message": "Welcome to Planneriti API. See /docs for API documentation."}
+    return {"message": "PlannerITI API v1.0.0"}
 
 @app.head("/api/keepalive")
 def keepalive():

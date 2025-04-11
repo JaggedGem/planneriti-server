@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-from encryption_utils import encrypt_data, decrypt_data, EncryptionError, DecryptionError
+from utils.encryption_utils import encrypt_data, decrypt_data, EncryptionError, DecryptionError
 
 def main():
     # Example sensitive data (IDNP)

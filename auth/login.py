@@ -15,7 +15,7 @@ from pydantic import BaseModel, EmailStr, constr, validator
 
 from auth.signup import get_db_connection, SECRET_KEY, ALGORITHM
 from utils.email_utils import send_password_reset_email
-from password_utils import verify_password, hash_password
+from utils.password_utils import verify_password, hash_password
 
 # Load environment variables
 load_dotenv()
@@ -333,7 +333,7 @@ async def reset_password(reset_data: ResetPasswordRequest, token: str = Query(..
             )
         
         # Import the hash_password function to securely hash the new password
-        from password_utils import hash_password
+        from utils.password_utils import hash_password
         
         # Hash the new password with Argon2id and server-side pepper
         password_hash = hash_password(reset_data.password)
