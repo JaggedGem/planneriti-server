@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 
 from encryption_utils import encrypt_data, decrypt_data, EncryptionError, DecryptionError
-from password_utils import derive_encryption_key
 
 def main():
     # Example sensitive data (IDNP)
