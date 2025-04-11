@@ -250,3 +250,160 @@ Error responses include a detail message:
   "detail": "Error message here"
 }
 ```
+
+# Planneriti Secure API
+
+A FastAPI-based secure API with robust authentication and encrypted data storage.
+
+## Key Features
+
+- Secure user registration and login with email verification
+- Password security using Argon2id with server-side pepper
+- Encrypted sensitive data storage using AES-GCM
+- JWT-based authentication
+- Cross-Origin Resource Sharing (CORS) support
+
+## Environment Variables
+
+Create a `.env` file in the root directory with the following variables:
+
+```
+# Database Configuration
+DB_NAME=your_db_name
+DB_USER=your_db_user
+DB_PASSWORD=your_db_password
+DB_HOST=localhost
+DB_PORT=5432
+
+# Security
+SECRET_KEY=your_jwt_secret_key
+PEPPER_SECRET=your_pepper_string  # Server-side pepper for password enhancement
+
+# Email (for verification)
+EMAIL_HOST=smtp.example.com
+EMAIL_PORT=587
+EMAIL_USER=your_email@example.com
+EMAIL_PASSWORD=your_email_password
+```
+
+## Setup and Installation
+
+1. **Clone the repository**:
+   ```
+   git clone https://github.com/yourusername/planneriti-server.git
+   cd planneriti-server
+   ```
+
+2. **Create a virtual environment**:
+   ```
+   python -m venv venv
+   source venv/bin/activate  # On Windows: venv\Scripts\activate
+   ```
+
+3. **Install dependencies**:
+   ```
+   pip install -r requirements.txt
+   ```
+
+4. **Setup the PostgreSQL database**:
+   ```
+   # Create a database matching your DB_NAME in .env
+   createdb your_db_name
+   ```
+
+5. **Run the server**:
+   ```
+   uvicorn main:app --reload
+   ```
+
+## Testing the Encrypted Data Functionality
+
+### 1. Register a New User
+
+```bash
+curl -X POST "http://localhost:8000/auth/signup" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "test@example.com",
+    "password": "SecurePassword123!",
+    "confirm_password": "SecurePassword123!"
+  }'
+```
+
+### 2. Verify the Email (Visit the link sent to your email)
+
+### 3. Log In to Get a JWT Token
+
+```bash
+curl -X POST "http://localhost:8000/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "username": "test@example.com",
+    "password": "SecurePassword123!"
+  }'
+```
+
+Save the access_token from the response.
+
+### 4. Store Encrypted Data
+
+```bash
+curl -X POST "http://localhost:8000/secure/encrypt-data" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "data_label": "IDNP",
+    "plaintext": "1234567890123",
+    "password": "SecurePassword123!"
+  }'
+```
+
+### 5. List All Encrypted Data Labels
+
+```bash
+curl -X GET "http://localhost:8000/secure/list-encrypted-data" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+### 6. Retrieve and Decrypt Data
+
+```bash
+curl -X POST "http://localhost:8000/secure/decrypt-data" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "data_label": "IDNP",
+    "password": "SecurePassword123!"
+  }'
+```
+
+### 7. Delete Encrypted Data
+
+```bash
+curl -X DELETE "http://localhost:8000/secure/delete-encrypted-data/IDNP" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+## Testing with Postman or Frontend
+
+You can also test the API using Postman or by developing a simple frontend application. When testing:
+
+1. Register and verify a new user
+2. Obtain a JWT token by logging in
+3. Use the token in the Authorization header for all secure endpoints:
+   - `Authorization: Bearer YOUR_ACCESS_TOKEN`
+
+## Security Notes
+
+- All sensitive data is encrypted using AES-GCM with a key derived from the user's password
+- Each piece of sensitive data has its own encryption salt and nonce
+- The password must be provided again when encrypting or decrypting data
+- The server-side pepper adds an extra layer of security against database breaches
+- Password hashing uses Argon2id with secure parameters
+
+## Database Schema
+
+The system uses two main tables:
+
+1. **users**: Stores user authentication information
+2. **user_encrypted_data**: Stores encrypted sensitive information with references to users

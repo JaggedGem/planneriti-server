@@ -17,6 +17,7 @@ from auth.signup import router as signup_router
 from auth.login import router as login_router
 from auth.admin_auth import admin_auth
 from utils.auth_utils import security
+from auth.encrypted_data import router as encrypted_data_router
 
 # Import schedule utilities
 from utils.schedule_utils import (
@@ -30,7 +31,11 @@ from utils.schedule_utils import (
 # Load environment variables
 load_dotenv()
 
-app = FastAPI(title="PlannerITI API Server")
+app = FastAPI(
+    title="Planneriti API",
+    description="Secure API with authentication and encrypted data storage",
+    version="1.0.0"
+)
 
 # Configure templates
 templates = Jinja2Templates(directory="templates")
@@ -115,6 +120,7 @@ app.add_middleware(
 # Include auth routers
 app.include_router(signup_router)
 app.include_router(login_router)
+app.include_router(encrypted_data_router)
 
 class DataPayload(BaseModel):
     data: Dict[str, Any]
@@ -123,8 +129,8 @@ class SchedulePayload(BaseModel):
     schedule: Dict[str, List[Dict[str, Any]]]
 
 @app.get("/")
-def home():
-    return {"message": "PlannerITI API"}
+def read_root():
+    return {"message": "Welcome to Planneriti API. See /docs for API documentation."}
 
 @app.head("/api/keepalive")
 def keepalive():

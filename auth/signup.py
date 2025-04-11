@@ -17,6 +17,8 @@ from jose import JWTError, jwt
 from email_validator import validate_email, EmailNotValidError
 
 from utils.email_utils import send_verification_email
+from password_utils import hash_password, derive_encryption_key
+from encryption_utils import encrypt_data
 
 # Load environment variables
 load_dotenv()
@@ -51,9 +53,8 @@ def get_db_connection():
 # User schema with validation
 class UserCreate(BaseModel):
     email: EmailStr
-    password_hash: str  # Pre-hashed password
-    salt: str  # Client-generated salt
-    confirm_password_hash: str
+    password: str
+    confirm_password: str
     
     @validator('email')
     def email_validate(cls, v):
@@ -63,10 +64,10 @@ class UserCreate(BaseModel):
         except EmailNotValidError:
             raise ValueError('Invalid email address')
     
-    @validator('confirm_password_hash')
+    @validator('confirm_password')
     def passwords_match(cls, v, values, **kwargs):
-        if 'password_hash' in values and v != values['password_hash']:
-            raise ValueError('Password hashes do not match')
+        if 'password' in values and v != values['password']:
+            raise ValueError('Passwords do not match')
         return v
 
 class TokenData(BaseModel):
@@ -98,7 +99,8 @@ def ensure_users_table():
             id SERIAL PRIMARY KEY,
             email VARCHAR(255) UNIQUE NOT NULL,
             password_hash VARCHAR(255) NOT NULL,
-            salt VARCHAR(64) NOT NULL,
+            encryption_salt VARCHAR(64) NOT NULL,
+            encryption_nonce VARCHAR(64) NOT NULL,
             is_active BOOLEAN DEFAULT TRUE,
             is_verified BOOLEAN DEFAULT FALSE,
             verification_token VARCHAR(100),
@@ -125,7 +127,10 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 # API endpoints
 @router.post("/signup", response_model=Dict)
 async def signup(user_data: UserCreate, request: Request):
-    """Register a new user with email validation."""
+    """
+    Register a new user securely with email validation.
+    Password is hashed with Argon2id and we store encryption key derivation materials.
+    """
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     
@@ -141,13 +146,38 @@ async def signup(user_data: UserCreate, request: Request):
         # Generate verification token
         verification_token = secrets.token_urlsafe(32)
         
-        # Store user in database with verification token, salt, and pre-hashed password
+        # 1. Hash the password with Argon2id (includes random salt and pepper internally)
+        # The hash_password function automatically:
+        #   - Applies the server-side pepper
+        #   - Generates a secure random salt
+        #   - Uses Argon2id with strong parameters
+        password_hash = hash_password(user_data.password)
+        
+        # 2. Generate encryption materials for future data encryption
+        # For secure field encryption, we need:
+        #   - A different salt for key derivation
+        #   - A nonce for AES-GCM encryption
+        dummy_data = "initialization"
+        encrypted_data = encrypt_data(dummy_data, user_data.password)
+        encryption_salt = encrypted_data['salt']
+        encryption_nonce = encrypted_data['nonce']
+        
+        # Store user in database with all security materials
         cursor.execute(
             """
-            INSERT INTO users (email, password_hash, salt, verification_token)
-            VALUES (%s, %s, %s, %s) RETURNING id, email, created_at
+            INSERT INTO users (
+                email, password_hash, encryption_salt, encryption_nonce, 
+                verification_token
+            )
+            VALUES (%s, %s, %s, %s, %s) RETURNING id, email, created_at
             """,
-            (user_data.email, user_data.password_hash, user_data.salt, verification_token)
+            (
+                user_data.email, 
+                password_hash,
+                encryption_salt,
+                encryption_nonce,
+                verification_token
+            )
         )
         
         new_user = cursor.fetchone()
