@@ -29,37 +29,37 @@ DEFAULT_SCHEDULE = {
     "monday": [
         {"period": 0, "starttime": "08:00", "endtime": "09:20"},
         {"period": 1, "starttime": "09:30", "endtime": "10:50"},
-        {"period": 2, "starttime": "11:20", "endtime": "12:40"},
-        {"period": 3, "starttime": "12:50", "endtime": "14:10"},
-        {"period": 4, "starttime": "14:20", "endtime": "15:40"}
+        {"period": 2, "starttime": "11:30", "endtime": "12:50"},
+        {"period": 3, "starttime": "13:00", "endtime": "14:20"},
+        {"period": 4, "starttime": "14:30", "endtime": "15:50"}
     ],
     "tuesday": [
         {"period": 0, "starttime": "08:00", "endtime": "09:20"},
         {"period": 1, "starttime": "09:30", "endtime": "10:50"},
-        {"period": 2, "starttime": "11:20", "endtime": "12:40"},
-        {"period": 3, "starttime": "12:50", "endtime": "14:10"},
-        {"period": 4, "starttime": "14:20", "endtime": "15:40"}
+        {"period": 2, "starttime": "11:30", "endtime": "12:50"},
+        {"period": 3, "starttime": "13:00", "endtime": "14:20"},
+        {"period": 4, "starttime": "14:30", "endtime": "15:50"}
     ],
     "wednesday": [
         {"period": 0, "starttime": "08:00", "endtime": "09:20"},
         {"period": 1, "starttime": "09:30", "endtime": "10:50"},
-        {"period": 2, "starttime": "11:20", "endtime": "12:40"},
-        {"period": 3, "starttime": "12:50", "endtime": "14:10"},
-        {"period": 4, "starttime": "14:20", "endtime": "15:40"}
+        {"period": 2, "starttime": "11:30", "endtime": "12:50"},
+        {"period": 3, "starttime": "13:00", "endtime": "14:20"},
+        {"period": 4, "starttime": "14:30", "endtime": "15:50"}
     ],
     "thursday": [
         {"period": 0, "starttime": "08:00", "endtime": "09:20"},
         {"period": 1, "starttime": "09:30", "endtime": "10:50"},
-        {"period": 2, "starttime": "11:20", "endtime": "12:40"},
-        {"period": 3, "starttime": "12:50", "endtime": "14:10"},
-        {"period": 4, "starttime": "14:20", "endtime": "15:40"}
+        {"period": 2, "starttime": "11:30", "endtime": "12:50"},
+        {"period": 3, "starttime": "13:00", "endtime": "14:20"},
+        {"period": 4, "starttime": "14:30", "endtime": "15:50"}
     ],
     "friday": [
         {"period": 0, "starttime": "08:00", "endtime": "09:20"},
         {"period": 1, "starttime": "09:30", "endtime": "10:50"},
-        {"period": 2, "starttime": "11:20", "endtime": "12:40"},
-        {"period": 3, "starttime": "12:50", "endtime": "14:10"},
-        {"period": 4, "starttime": "14:20", "endtime": "15:40"}
+        {"period": 2, "starttime": "11:30", "endtime": "12:50"},
+        {"period": 3, "starttime": "13:00", "endtime": "14:20"},
+        {"period": 4, "starttime": "14:30", "endtime": "15:50"}
     ]
 }
 
