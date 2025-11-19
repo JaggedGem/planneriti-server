@@ -138,7 +138,20 @@ def keepalive():
 def get_public_schedule():
     """Get the complete schedule for all days"""
     schedule = get_schedule()
-    return schedule
+    
+    # Add 'default' key to each day indicating if it matches the default schedule
+    schedule_with_default = {}
+    for day, periods in schedule.items():
+        # Check if this day's schedule matches the default
+        is_default = (day in DEFAULT_SCHEDULE and 
+                     periods == DEFAULT_SCHEDULE[day])
+        
+        schedule_with_default[day] = {
+            "periods": periods,
+            "default": is_default
+        }
+    
+    return schedule_with_default
 
 async def verify_admin_referer(request: Request):
     """Verify that the request comes from the admin panel"""
