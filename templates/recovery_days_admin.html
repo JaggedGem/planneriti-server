@@ -728,7 +728,7 @@
         </div>
         
         <div class="nav-links">
-            <a href="/admin/schedule-panel" class="btn btn-primary">Schedule Management</a>
+            <button onclick="navigateToPanel('/admin/schedule-panel')" class="btn btn-primary">Schedule Management</button>
         </div>
     </div>
 
@@ -804,6 +804,41 @@
         // Check authentication status immediately
         if (!sessionStorage.getItem('adminCredentials')) {
             window.location.href = '/admin/login';
+        }
+
+        // Function to navigate between admin panels with Authorization header
+        async function navigateToPanel(url) {
+            const credentials = sessionStorage.getItem('adminCredentials');
+            if (!credentials) {
+                window.location.href = '/admin/login';
+                return;
+            }
+            
+            try {
+                const response = await fetch(url, {
+                    method: 'GET',
+                    headers: {
+                        'Authorization': `Basic ${credentials}`
+                    },
+                    redirect: 'follow'
+                });
+                
+                if (response.ok) {
+                    const html = await response.text();
+                    document.open();
+                    document.write(html);
+                    document.close();
+                    window.history.pushState({}, '', url);
+                } else if (response.status === 401 || response.status === 303) {
+                    sessionStorage.removeItem('adminCredentials');
+                    window.location.href = '/admin/login';
+                } else {
+                    alert('Failed to navigate to panel');
+                }
+            } catch (error) {
+                console.error('Navigation error:', error);
+                alert('An error occurred during navigation');
+            }
         }
 
         document.addEventListener('DOMContentLoaded', () => {

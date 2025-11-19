@@ -199,17 +199,28 @@ async def verify_admin_credentials(credentials: HTTPBasicCredentials = Depends(s
 
 # Admin panel for schedule management
 @app.get("/admin/schedule-panel", response_class=HTMLResponse)
-async def schedule_admin_panel(request: Request, credentials: HTTPBasicCredentials = Depends(security)):
+async def schedule_admin_panel(request: Request, authorization: Optional[str] = Header(None)):
     """Admin panel for managing schedule"""
-    # Verify admin credentials
-    admin_username = os.getenv("ADMIN_USERNAME", "admin")
-    admin_password = os.getenv("ADMIN_PASSWORD", "password")
+    # Check for Authorization header from sessionStorage
+    if not authorization or not authorization.startswith("Basic "):
+        # Redirect to login page if no authorization header
+        return RedirectResponse(url="/admin/login", status_code=303)
     
-    is_correct_username = secrets.compare_digest(credentials.username, admin_username)
-    is_correct_password = secrets.compare_digest(credentials.password, admin_password)
-    
-    if not (is_correct_username and is_correct_password):
-        # Redirect to login page if credentials are invalid
+    # Verify admin credentials from Authorization header
+    try:
+        credentials_base64 = authorization.split(" ")[1]
+        credentials_decoded = base64.b64decode(credentials_base64).decode("utf-8")
+        username, password = credentials_decoded.split(":", 1)
+        
+        admin_username = os.getenv("ADMIN_USERNAME", "admin")
+        admin_password = os.getenv("ADMIN_PASSWORD", "password")
+        
+        is_correct_username = secrets.compare_digest(username, admin_username)
+        is_correct_password = secrets.compare_digest(password, admin_password)
+        
+        if not (is_correct_username and is_correct_password):
+            return RedirectResponse(url="/admin/login", status_code=303)
+    except Exception:
         return RedirectResponse(url="/admin/login", status_code=303)
     
     return templates.TemplateResponse(
@@ -474,21 +485,31 @@ async def get_schedule_for_specific_date(
 # Admin panel for recovery days - optimized for faster loading
 @app.get("/admin/recovery-days-panel", response_class=HTMLResponse)
 async def recovery_days_admin_panel(
-    request: Request, 
-    credentials: HTTPBasicCredentials = Depends(security),
+    request: Request,
+    authorization: Optional[str] = Header(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=50)
 ):
     """Admin panel for managing recovery days"""
-    # Verify admin credentials
-    admin_username = os.getenv("ADMIN_USERNAME", "admin")
-    admin_password = os.getenv("ADMIN_PASSWORD", "password")
+    # Check for Authorization header from sessionStorage
+    if not authorization or not authorization.startswith("Basic "):
+        return RedirectResponse(url="/admin/login", status_code=303)
     
-    is_correct_username = secrets.compare_digest(credentials.username, admin_username)
-    is_correct_password = secrets.compare_digest(credentials.password, admin_password)
-    
-    if not (is_correct_username and is_correct_password):
-        # Redirect to login page if credentials are invalid
+    # Verify admin credentials from Authorization header
+    try:
+        credentials_base64 = authorization.split(" ")[1]
+        credentials_decoded = base64.b64decode(credentials_base64).decode("utf-8")
+        username, password = credentials_decoded.split(":", 1)
+        
+        admin_username = os.getenv("ADMIN_USERNAME", "admin")
+        admin_password = os.getenv("ADMIN_PASSWORD", "password")
+        
+        is_correct_username = secrets.compare_digest(username, admin_username)
+        is_correct_password = secrets.compare_digest(password, admin_password)
+        
+        if not (is_correct_username and is_correct_password):
+            return RedirectResponse(url="/admin/login", status_code=303)
+    except Exception:
         return RedirectResponse(url="/admin/login", status_code=303)
     
     # Get recovery days directly from database with efficient pagination
@@ -502,7 +523,7 @@ async def recovery_days_admin_panel(
     total_pages = max(1, (total_count + page_size - 1) // page_size)
     
     # Generate credentials for client-side auth
-    auth_header = f"{credentials.username}:{credentials.password}"
+    auth_header = f"{username}:{password}"
     auth_header = base64.b64encode(auth_header.encode()).decode()
     
     return templates.TemplateResponse(
