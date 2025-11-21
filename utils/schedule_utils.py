@@ -164,9 +164,12 @@ def save_schedule(schedule: Dict[str, List[Dict[str, Any]]]) -> bool:
             if len(periods) > 5:
                 return False
             
-            # Ensure period numbers are set correctly
+            # Ensure period numbers are set correctly and validate times
             for i, period in enumerate(periods):
                 if not all(key in period for key in ["starttime", "endtime"]):
+                    return False
+                # Validate that times are not empty strings
+                if not period["starttime"] or not period["endtime"]:
                     return False
                 period["period"] = i
         
