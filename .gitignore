@@ -26,3 +26,8 @@ recovery_days_cache/
 
 server.crt
 server.key
+
+# Test files
+test_schedule_validation.py
+test_integration.py
+schedule_data.json

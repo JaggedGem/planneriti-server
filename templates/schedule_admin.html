@@ -329,6 +329,9 @@
         <header>
             <h1>Schedule Management</h1>
             <p class="subtitle">Configure custom time periods for each day of your school schedule</p>
+            <p class="subtitle" style="font-size: 0.85rem; margin-top: 0.5rem; color: var(--text-secondary);">
+                💡 Tip: Leave both start and end times empty to remove a period from the schedule
+            </p>
         </header>
 
         <div class="schedule-tabs">
@@ -357,13 +360,13 @@
                             <label for="{{ day }}_start{{ period.period }}">Start Time</label>
                             <input type="time" id="{{ day }}_start{{ period.period }}" 
                                 name="{{ day }}_start{{ period.period }}" 
-                                value="{{ period.starttime }}" required>
+                                value="{{ period.starttime }}">
                         </div>
                         <div class="time-group">
                             <label for="{{ day }}_end{{ period.period }}">End Time</label>
                             <input type="time" id="{{ day }}_end{{ period.period }}" 
                                 name="{{ day }}_end{{ period.period }}" 
-                                value="{{ period.endtime }}" required>
+                                value="{{ period.endtime }}">
                         </div>
                     </div>
                 </div>
@@ -477,11 +480,18 @@
                     days.forEach(d => {
                         const periods = [];
                         for (let i = 0; i < 5; i++) {
-                            periods.push({
-                                period: i,
-                                starttime: document.getElementById(`${d}_start${i}`).value,
-                                endtime: document.getElementById(`${d}_end${i}`).value
-                            });
+                            const startTime = document.getElementById(`${d}_start${i}`).value;
+                            const endTime = document.getElementById(`${d}_end${i}`).value;
+                            
+                            // Only include periods where both start and end times are filled
+                            // If either time is empty, the period is excluded
+                            if (startTime && endTime) {
+                                periods.push({
+                                    period: i,
+                                    starttime: startTime,
+                                    endtime: endTime
+                                });
+                            }
                         }
                         completeSchedule[d] = periods;
                     });
