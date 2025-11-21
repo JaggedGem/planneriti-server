@@ -484,6 +484,7 @@
                             const endTime = document.getElementById(`${d}_end${i}`).value;
                             
                             // Only include periods where both start and end times are filled
+                            // If either time is empty, the period is excluded
                             if (startTime && endTime) {
                                 periods.push({
                                     period: i,
