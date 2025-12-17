@@ -59,6 +59,8 @@ async def validate_token(request: Request, call_next):
         "/admin/schedule",  # POST endpoint uses basic auth + referer check
         "/admin/recovery-days",  # Recovery days endpoints (POST/DELETE)
         "/admin/recovery-days-panel",  # Admin panel for recovery days
+        "/",  # Root path
+        "/favicon.ico"  # Favicon
     ]
     
     # Special handling for get-salt endpoint which has a path parameter

@@ -4,8 +4,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 import secrets
 
-import psycopg2
-from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
 from fastapi.templating import Jinja2Templates
@@ -13,9 +11,10 @@ from fastapi.responses import HTMLResponse
 from jose import JWTError, jwt
 from pydantic import BaseModel, EmailStr, constr, validator
 
-from auth.signup import get_db_connection, SECRET_KEY, ALGORITHM
+from auth.signup import SECRET_KEY, ALGORITHM
 from utils.email_utils import send_password_reset_email
 from utils.password_utils import verify_password, hash_password
+from utils.db_utils import get_db_connection
 
 # Load environment variables
 load_dotenv()
@@ -67,7 +66,7 @@ async def get_current_user(request: Request):
         raise credentials_exception
     
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         cursor.execute("SELECT id, email, is_active, is_verified FROM users WHERE email = %s", (token_data.email,))
@@ -97,7 +96,7 @@ class LoginRequest(BaseModel):
 async def login_for_access_token(login_data: LoginRequest):
     """Authenticate user and provide JWT token."""
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         # Get user by email
@@ -144,7 +143,7 @@ async def login_for_access_token(login_data: LoginRequest):
         
         # Update last login timestamp
         cursor.execute(
-            "UPDATE users SET last_login = NOW() WHERE id = %s",
+            "UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = %s",
             (user["id"],)
         )
         conn.commit()
@@ -198,7 +197,7 @@ class ResetPasswordRequest(BaseModel):
 async def forgot_password(request_data: ForgotPasswordRequest, request: Request):
     """Initiate the password reset process."""
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         # Check if user exists and is verified
@@ -266,7 +265,7 @@ async def reset_password_page(request: Request, token: str = Query(...)):
     """Serve the reset password page."""
     # Verify token exists and is not expired
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         cursor.execute("""
@@ -300,7 +299,7 @@ async def reset_password_page(request: Request, token: str = Query(...)):
 async def reset_password(reset_data: ResetPasswordRequest, token: str = Query(...)):
     """Reset password using the reset token."""
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         # Find user with this reset token
@@ -380,7 +379,7 @@ async def initiate_account_deletion(
     """Initiate account deletion by sending a confirmation email."""
     current_user = await get_current_user(request)
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         # Get user data
@@ -457,7 +456,7 @@ async def confirm_account_deletion(
 ):
     """Permanently delete user account after token confirmation."""
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         # Find user with this token

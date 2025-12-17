@@ -3,8 +3,6 @@ import base64
 from datetime import datetime
 from typing import Dict, List, Optional
 
-import psycopg2
-from psycopg2.extras import RealDictCursor
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Header
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, validator
@@ -13,6 +11,7 @@ from jose import JWTError, jwt
 
 from utils.password_utils import derive_encryption_key, verify_password
 from utils.encryption_utils import encrypt_data, decrypt_data
+from utils.db_utils import get_db_connection, is_sqlite
 
 # Create router for encrypted data endpoints
 router = APIRouter(prefix="/secure", tags=["encrypted-data"])
@@ -21,33 +20,16 @@ router = APIRouter(prefix="/secure", tags=["encrypted-data"])
 SECRET_KEY = os.getenv("SECRET_KEY")
 ALGORITHM = "HS256"
 
-# Database connection function - reused from signup.py
-def get_db_connection():
-    """Create and return a database connection using environment variables."""
-    try:
-        conn = psycopg2.connect(
-            dbname=os.getenv("DB_NAME"),
-            user=os.getenv("DB_USER"),
-            password=os.getenv("DB_PASSWORD"),
-            host=os.getenv("DB_HOST"),
-            port=os.getenv("DB_PORT")
-        )
-        return conn
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Database connection error: {str(e)}"
-        )
-
 # Schema for the encrypted data table
 def ensure_encrypted_data_table():
     """Create user_encrypted_data table if it doesn't exist."""
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
+        id_column = "INTEGER PRIMARY KEY AUTOINCREMENT" if is_sqlite() else "SERIAL PRIMARY KEY"
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS user_encrypted_data (
-            id SERIAL PRIMARY KEY,
+            id {id_column},
             user_id INTEGER NOT NULL,
             data_label VARCHAR(50) NOT NULL,
             encrypted_data TEXT NOT NULL,
@@ -57,7 +39,7 @@ def ensure_encrypted_data_table():
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
             UNIQUE (user_id, data_label)
         );
-        """)
+        """.format(id_column=id_column))
         conn.commit()
     except Exception as e:
         conn.rollback()
@@ -114,7 +96,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
         
     # Get user from database
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     try:
         cursor.execute(
             "SELECT id, email, password_hash FROM users WHERE email = %s",
@@ -147,7 +129,7 @@ async def encrypt_user_data(
     """
     # Verify user's password
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         # First verify the user's password
@@ -172,38 +154,79 @@ async def encrypt_user_data(
         
         if existing_record:
             # Update existing record
-            cursor.execute(
-                """
-                UPDATE user_encrypted_data 
-                SET encrypted_data = %s, encryption_nonce = %s, encryption_salt = %s,
-                    created_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                RETURNING id, data_label, created_at
-                """,
-                (
-                    encrypted_result["ciphertext"],
-                    encrypted_result["nonce"],
-                    encrypted_result["salt"],
-                    existing_record["id"]
+            if is_sqlite():
+                cursor.execute(
+                    """
+                    UPDATE user_encrypted_data 
+                    SET encrypted_data = %s, encryption_nonce = %s, encryption_salt = %s,
+                        created_at = CURRENT_TIMESTAMP
+                    WHERE id = %s
+                    """,
+                    (
+                        encrypted_result["ciphertext"],
+                        encrypted_result["nonce"],
+                        encrypted_result["salt"],
+                        existing_record["id"]
+                    )
                 )
-            )
+                cursor.execute(
+                    "SELECT id, data_label, created_at FROM user_encrypted_data WHERE id = %s",
+                    (existing_record["id"],)
+                )
+            else:
+                cursor.execute(
+                    """
+                    UPDATE user_encrypted_data 
+                    SET encrypted_data = %s, encryption_nonce = %s, encryption_salt = %s,
+                        created_at = CURRENT_TIMESTAMP
+                    WHERE id = %s
+                    RETURNING id, data_label, created_at
+                    """,
+                    (
+                        encrypted_result["ciphertext"],
+                        encrypted_result["nonce"],
+                        encrypted_result["salt"],
+                        existing_record["id"]
+                    )
+                )
         else:
             # Insert new record
-            cursor.execute(
-                """
-                INSERT INTO user_encrypted_data 
-                (user_id, data_label, encrypted_data, encryption_nonce, encryption_salt)
-                VALUES (%s, %s, %s, %s, %s)
-                RETURNING id, data_label, created_at
-                """,
-                (
-                    current_user["id"],
-                    data.data_label,
-                    encrypted_result["ciphertext"],
-                    encrypted_result["nonce"],
-                    encrypted_result["salt"]
+            if is_sqlite():
+                cursor.execute(
+                    """
+                    INSERT INTO user_encrypted_data 
+                    (user_id, data_label, encrypted_data, encryption_nonce, encryption_salt)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (
+                        current_user["id"],
+                        data.data_label,
+                        encrypted_result["ciphertext"],
+                        encrypted_result["nonce"],
+                        encrypted_result["salt"]
+                    )
                 )
-            )
+                new_id = cursor.lastrowid
+                cursor.execute(
+                    "SELECT id, data_label, created_at FROM user_encrypted_data WHERE id = %s",
+                    (new_id,)
+                )
+            else:
+                cursor.execute(
+                    """
+                    INSERT INTO user_encrypted_data 
+                    (user_id, data_label, encrypted_data, encryption_nonce, encryption_salt)
+                    VALUES (%s, %s, %s, %s, %s)
+                    RETURNING id, data_label, created_at
+                    """,
+                    (
+                        current_user["id"],
+                        data.data_label,
+                        encrypted_result["ciphertext"],
+                        encrypted_result["nonce"],
+                        encrypted_result["salt"]
+                    )
+                )
         
         result = cursor.fetchone()
         conn.commit()
@@ -244,7 +267,7 @@ async def decrypt_user_data(
     """
     # Verify user's password and retrieve encrypted data
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         # First verify the user's password
@@ -307,7 +330,7 @@ async def list_encrypted_data(current_user: Dict = Depends(get_current_user)):
     Returns a list of data labels and their IDs without the actual encrypted content.
     """
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         cursor.execute(
@@ -351,15 +374,14 @@ async def delete_encrypted_data(
             """
             DELETE FROM user_encrypted_data
             WHERE user_id = %s AND data_label = %s
-            RETURNING id
             """,
             (current_user["id"], data_label)
         )
         
-        deleted = cursor.fetchone()
+        deleted = cursor.rowcount if is_sqlite() else cursor.fetchone()
         conn.commit()
         
-        if not deleted:
+        if (is_sqlite() and deleted == 0) or (not is_sqlite() and not deleted):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No data found with label '{data_label}'"

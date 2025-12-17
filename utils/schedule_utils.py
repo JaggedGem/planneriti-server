@@ -1,10 +1,12 @@
 import json
 import os
-import psycopg2
 import time
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime, timedelta
-from psycopg2.extras import RealDictCursor
+
+from dotenv import load_dotenv
+
+from utils.db_utils import get_db_connection, is_sqlite
 
 # File paths for local storage
 SCHEDULE_FILE = "schedule_data.json"
@@ -23,6 +25,9 @@ _recovery_days_cache = {
 
 # Create cache directory if it doesn't exist
 os.makedirs(RECOVERY_DAYS_CACHE_DIR, exist_ok=True)
+
+# Load environment variables for database configuration
+load_dotenv()
 
 # Default schedule with 5 periods for each day of the week
 DEFAULT_SCHEDULE = {
@@ -63,26 +68,6 @@ DEFAULT_SCHEDULE = {
     ]
 }
 
-def get_db_connection():
-    """Create and return a database connection using environment variables."""
-    from dotenv import load_dotenv
-    import os
-    
-    load_dotenv()
-    
-    try:
-        conn = psycopg2.connect(
-            dbname=os.getenv("DB_NAME"),
-            user=os.getenv("DB_USER"),
-            password=os.getenv("DB_PASSWORD"),
-            host=os.getenv("DB_HOST"),
-            port=os.getenv("DB_PORT")
-        )
-        return conn
-    except Exception as e:
-        print(f"Database connection error: {str(e)}")
-        return None
-
 def ensure_recovery_tables():
     """Create recovery days tables if they don't exist."""
     conn = get_db_connection()
@@ -91,10 +76,11 @@ def ensure_recovery_tables():
     
     cursor = conn.cursor()
     try:
+        id_column = "INTEGER PRIMARY KEY AUTOINCREMENT" if is_sqlite() else "SERIAL PRIMARY KEY"
         # Create recovery_days table
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS recovery_days (
-            id SERIAL PRIMARY KEY,
+            id {id_column},
             date DATE NOT NULL,
             reason TEXT NOT NULL,
             replace_day VARCHAR(10),
@@ -104,12 +90,12 @@ def ensure_recovery_tables():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(date, group_id)
         );
-        """)
+        """.format(id_column=id_column))
         
         # Create recovery_periods table
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS recovery_periods (
-            id SERIAL PRIMARY KEY,
+            id {id_column},
             recovery_day_id INTEGER REFERENCES recovery_days(id) ON DELETE CASCADE,
             source_day VARCHAR(10) NOT NULL,
             period INTEGER NOT NULL,
@@ -117,7 +103,7 @@ def ensure_recovery_tables():
             subgroup VARCHAR(1) DEFAULT '',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
-        """)
+        """.format(id_column=id_column))
         
         conn.commit()
         return True
@@ -262,7 +248,7 @@ def _load_recovery_days_from_db(start_date: str = None, end_date: str = None,
         return []
         
     try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+        with conn.cursor() as cursor:
             # Build the base query
             query = """
             SELECT rd.id, rd.date, rd.reason, rd.replace_day, rd.group_id, rd.group_name, rd.is_active
@@ -337,7 +323,7 @@ def _save_recovery_day_to_db(recovery_day: Dict[str, Any]) -> bool:
         return False
     
     try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+        with conn.cursor() as cursor:
             # Check if this recovery day already exists
             cursor.execute("""
             SELECT id FROM recovery_days
@@ -348,44 +334,73 @@ def _save_recovery_day_to_db(recovery_day: Dict[str, Any]) -> bool:
             
             if existing:
                 # Update existing record
-                cursor.execute("""
-                UPDATE recovery_days
-                SET reason = %s, replace_day = %s, group_name = %s, is_active = %s
-                WHERE id = %s
-                RETURNING id
-                """, [
-                    recovery_day["reason"],
-                    recovery_day["replaceDay"],
-                    recovery_day["groupName"],
-                    recovery_day["isActive"],
-                    existing["id"]
-                ])
-                
-                # Get the ID
-                result = cursor.fetchone()
-                recovery_day_id = result["id"]
+                if is_sqlite():
+                    cursor.execute("""
+                    UPDATE recovery_days
+                    SET reason = %s, replace_day = %s, group_name = %s, is_active = %s
+                    WHERE id = %s
+                    """, [
+                        recovery_day["reason"],
+                        recovery_day["replaceDay"],
+                        recovery_day["groupName"],
+                        recovery_day["isActive"],
+                        existing["id"]
+                    ])
+                    recovery_day_id = existing["id"]
+                else:
+                    cursor.execute("""
+                    UPDATE recovery_days
+                    SET reason = %s, replace_day = %s, group_name = %s, is_active = %s
+                    WHERE id = %s
+                    RETURNING id
+                    """, [
+                        recovery_day["reason"],
+                        recovery_day["replaceDay"],
+                        recovery_day["groupName"],
+                        recovery_day["isActive"],
+                        existing["id"]
+                    ])
+                    
+                    # Get the ID
+                    result = cursor.fetchone()
+                    recovery_day_id = result["id"]
                 
                 # Delete old periods
                 cursor.execute("DELETE FROM recovery_periods WHERE recovery_day_id = %s", [recovery_day_id])
                 
             else:
                 # Insert new record
-                cursor.execute("""
-                INSERT INTO recovery_days (date, reason, replace_day, group_id, group_name, is_active)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                RETURNING id
-                """, [
-                    recovery_day["date"],
-                    recovery_day["reason"],
-                    recovery_day["replaceDay"],
-                    recovery_day["groupId"],
-                    recovery_day["groupName"],
-                    recovery_day["isActive"]
-                ])
-                
-                # Get the ID
-                result = cursor.fetchone()
-                recovery_day_id = result["id"]
+                if is_sqlite():
+                    cursor.execute("""
+                    INSERT INTO recovery_days (date, reason, replace_day, group_id, group_name, is_active)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    """, [
+                        recovery_day["date"],
+                        recovery_day["reason"],
+                        recovery_day["replaceDay"],
+                        recovery_day["groupId"],
+                        recovery_day["groupName"],
+                        recovery_day["isActive"]
+                    ])
+                    # Get the ID
+                    recovery_day_id = cursor.lastrowid
+                else:
+                    cursor.execute("""
+                    INSERT INTO recovery_days (date, reason, replace_day, group_id, group_name, is_active)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    RETURNING id
+                    """, [
+                        recovery_day["date"],
+                        recovery_day["reason"],
+                        recovery_day["replaceDay"],
+                        recovery_day["groupId"],
+                        recovery_day["groupName"],
+                        recovery_day["isActive"]
+                    ])
+                    
+                    # Get the ID
+                    result = cursor.fetchone()
+                    recovery_day_id = result["id"]
             
             # Insert custom periods if any
             if not recovery_day["replaceDay"] and recovery_day["customPeriods"]:
@@ -439,10 +454,9 @@ def _delete_recovery_day_from_db(date: str, group_id: str = "") -> bool:
             cursor.execute("""
             DELETE FROM recovery_days
             WHERE date = %s AND group_id = %s
-            RETURNING id
             """, [date, group_id])
             
-            deleted = cursor.fetchone()
+            deleted = cursor.rowcount if is_sqlite() else cursor.fetchone()
             conn.commit()
             
             # Update memory cache
@@ -460,7 +474,7 @@ def _delete_recovery_day_from_db(date: str, group_id: str = "") -> bool:
                 # If date parsing fails, invalidate all week caches
                 _invalidate_all_week_caches()
             
-            return deleted is not None
+            return (is_sqlite() and deleted > 0) or (not is_sqlite() and deleted is not None)
     except Exception as e:
         conn.rollback()
         print(f"Error deleting recovery day from database: {str(e)}")
@@ -476,9 +490,9 @@ def _count_recovery_days() -> int:
     
     try:
         with conn.cursor() as cursor:
-            cursor.execute("SELECT COUNT(*) FROM recovery_days")
+            cursor.execute("SELECT COUNT(*) AS count FROM recovery_days")
             result = cursor.fetchone()
-            return result[0]
+            return result["count"] if result else 0
     except Exception as e:
         print(f"Error counting recovery days: {str(e)}")
         return 0

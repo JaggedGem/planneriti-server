@@ -31,3 +31,6 @@ server.key
 test_schedule_validation.py
 test_integration.py
 schedule_data.json
+
+# SQLite database file
+dev.db

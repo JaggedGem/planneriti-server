@@ -5,8 +5,6 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict
 from functools import wraps
 
-import psycopg2
-from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, Header
 from fastapi.security import OAuth2PasswordBearer
@@ -19,6 +17,7 @@ from email_validator import validate_email, EmailNotValidError
 from utils.email_utils import send_verification_email
 from utils.password_utils import hash_password, derive_encryption_key
 from utils.encryption_utils import encrypt_data
+from utils.db_utils import get_db_connection, is_sqlite
 
 # Load environment variables
 load_dotenv()
@@ -31,24 +30,6 @@ templates = Jinja2Templates(directory="templates")
 SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_hex(32)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
-
-# Database connection from .env
-def get_db_connection():
-    """Create and return a database connection using environment variables."""
-    try:
-        conn = psycopg2.connect(
-            dbname=os.getenv("DB_NAME"),
-            user=os.getenv("DB_USER"),
-            password=os.getenv("DB_PASSWORD"),
-            host=os.getenv("DB_HOST"),
-            port=os.getenv("DB_PORT")
-        )
-        return conn
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Database connection error: {str(e)}"
-        )
 
 # User schema with validation
 class UserCreate(BaseModel):
@@ -94,9 +75,10 @@ def ensure_users_table():
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
+        id_column = "INTEGER PRIMARY KEY AUTOINCREMENT" if is_sqlite() else "SERIAL PRIMARY KEY"
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
-            id SERIAL PRIMARY KEY,
+            id {id_column},
             email VARCHAR(255) UNIQUE NOT NULL,
             password_hash VARCHAR(255) NOT NULL,
             encryption_salt VARCHAR(64) NOT NULL,
@@ -109,7 +91,7 @@ def ensure_users_table():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             last_login TIMESTAMP
         );
-        """)
+        """.format(id_column=id_column))
         conn.commit()
     except Exception as e:
         conn.rollback()
@@ -132,7 +114,7 @@ async def signup(user_data: UserCreate, request: Request):
     Password is hashed with Argon2id and we store encryption key derivation materials.
     """
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         # Check if user already exists
@@ -180,7 +162,15 @@ async def signup(user_data: UserCreate, request: Request):
             )
         )
         
-        new_user = cursor.fetchone()
+        if is_sqlite():
+            new_id = cursor.lastrowid
+            cursor.execute(
+                "SELECT id, email, created_at FROM users WHERE id = %s",
+                (new_id,)
+            )
+            new_user = cursor.fetchone()
+        else:
+            new_user = cursor.fetchone()
         conn.commit()
 
         # Generate verification URL
@@ -228,7 +218,7 @@ def validate_token(func):
 async def verify_email(request: Request, token: str = Query(...)):
     """Verify user's email address using the verification token."""
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         # Find user with this verification token
@@ -292,7 +282,7 @@ async def verify_email(request: Request, token: str = Query(...)):
 async def resend_verification(email: EmailStr, request: Request):
     """Resend verification email for unverified users."""
     conn = get_db_connection()
-    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    cursor = conn.cursor()
     
     try:
         # Check if user exists and needs verification

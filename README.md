@@ -46,6 +46,15 @@ FROM_EMAIL='your_sendgrid_verified_email'
 SENDGRID_API_KEY='your_sendgrid_api_key'
 ```
 
+For local development with SQLite instead of Postgres, add:
+
+```env
+DB_ENGINE=sqlite
+SQLITE_PATH=./dev.db  # Optional; defaults to ./dev.db
+```
+
+Leave `DB_ENGINE` unset (or set to `postgres`) in production to use Postgres.
+
 ## Running the Server
 
 Development:
