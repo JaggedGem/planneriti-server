@@ -99,12 +99,22 @@ def ensure_recovery_tables():
             recovery_day_id INTEGER REFERENCES recovery_days(id) ON DELETE CASCADE,
             source_day VARCHAR(10) NOT NULL,
             period INTEGER NOT NULL,
+            target_period INTEGER,
             week_type VARCHAR(4) NOT NULL,
             subgroup VARCHAR(1) DEFAULT '',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         """.format(id_column=id_column))
         
+        # Backfill new target_period column if it does not exist yet
+        try:
+            cursor.execute("SELECT target_period FROM recovery_periods LIMIT 1;")
+        except Exception:
+            try:
+                cursor.execute("ALTER TABLE recovery_periods ADD COLUMN target_period INTEGER;")
+            except Exception:
+                pass
+
         conn.commit()
         return True
     except Exception as e:
@@ -169,7 +179,7 @@ def save_schedule(schedule: Dict[str, List[Dict[str, Any]]]) -> bool:
 class RecoveryDay:
     """Class representing a recovery day with either custom periods or whole day replacement."""
     def __init__(self, date: str, reason: str, custom_periods: list = None, replace_day: str = None, 
-                group_id: str = "", group_name: str = "", is_active: bool = True, id: int = None):
+                group_id: str = "", group_name: str = "", is_active: bool = True, id: int = None, target_periods: list = None):
         self.id = id  # Database ID
         self.date = date  # ISO date string (YYYY-MM-DD)
         self.reason = reason  # Why these custom periods are needed
@@ -186,6 +196,7 @@ class RecoveryDay:
             "reason": self.reason,
             "customPeriods": self.custom_periods,
             "replaceDay": self.replace_day,
+            "replacedDay": self.replace_day,
             "groupId": self.group_id,
             "groupName": self.group_name,
             "isActive": self.is_active
@@ -281,6 +292,7 @@ def _load_recovery_days_from_db(start_date: str = None, end_date: str = None,
                     "date": day["date"].strftime("%Y-%m-%d") if isinstance(day["date"], datetime) else day["date"],
                     "reason": day["reason"],
                     "replaceDay": day["replace_day"],
+                    "replacedDay": day["replace_day"],
                     "groupId": day["group_id"] or "",
                     "groupName": day["group_name"] or "",
                     "isActive": day["is_active"],
@@ -290,7 +302,7 @@ def _load_recovery_days_from_db(start_date: str = None, end_date: str = None,
                 # Only fetch periods if there's no replacement day
                 if not day["replace_day"]:
                     cursor.execute("""
-                    SELECT source_day, period, week_type, subgroup
+                    SELECT source_day, period, target_period, week_type, subgroup
                     FROM recovery_periods
                     WHERE recovery_day_id = %s
                     ORDER BY id
@@ -301,6 +313,7 @@ def _load_recovery_days_from_db(start_date: str = None, end_date: str = None,
                         {
                             "sourceDay": period["source_day"],
                             "period": period["period"],
+                            "targetPeriod": period.get("target_period"),
                             "weekType": period["week_type"],
                             "subgroup": period["subgroup"] or ""
                         } for period in periods
@@ -406,12 +419,13 @@ def _save_recovery_day_to_db(recovery_day: Dict[str, Any]) -> bool:
             if not recovery_day["replaceDay"] and recovery_day["customPeriods"]:
                 for period in recovery_day["customPeriods"]:
                     cursor.execute("""
-                    INSERT INTO recovery_periods (recovery_day_id, source_day, period, week_type, subgroup)
-                    VALUES (%s, %s, %s, %s, %s)
+                    INSERT INTO recovery_periods (recovery_day_id, source_day, period, target_period, week_type, subgroup)
+                    VALUES (%s, %s, %s, %s, %s, %s)
                     """, [
                         recovery_day_id,
                         period["sourceDay"],
                         period["period"],
+                        period.get("targetPeriod"),
                         period["weekType"],
                         period.get("subgroup", "")
                     ])
@@ -844,56 +858,60 @@ def get_schedule_for_date(date_str: str, group_id: str = "", group_name: str = "
     try:
         date = datetime.strptime(date_str, "%Y-%m-%d")
         day_name = date.strftime("%A").lower()
-        is_weekend = date.weekday() >= 5
     except ValueError:
         return {"error": "Invalid date format. Use YYYY-MM-DD."}
 
-    # Check if it's a recovery day
-    recovery_info = is_recovery_day(date_str, group_id, group_name)
     regular_schedule = get_schedule()
-    
+    recovery_info = is_recovery_day(date_str, group_id, group_name)
+
+    # Start with the normal schedule for the requested day
+    base_schedule = regular_schedule.get(day_name, []).copy()
+
     if recovery_info:
-        # Check for whole day replacement first (required for weekends)
-        if recovery_info.get("replaceDay"):
-            replace_day = recovery_info["replaceDay"]
-            if replace_day in regular_schedule:
-                return {
-                    "schedule": regular_schedule[replace_day],
-                    "isRecovery": True,
-                    "recoveryInfo": recovery_info
-                }
-        
-        # For custom periods, build a schedule from the specified periods
-        elif recovery_info.get("customPeriods"):
-            custom_schedule = []
-            regular_days_schedule = get_schedule()
-            
-            # Add each custom period from its source day
+        # If a replacement day is provided, start from that day's schedule instead
+        replacement_day = recovery_info.get("replaceDay")
+        if replacement_day and replacement_day in regular_schedule:
+            base_schedule = [period.copy() for period in regular_schedule[replacement_day]]
+
+        # Apply period-level overrides onto the base schedule
+        if recovery_info.get("customPeriods"):
             for custom_period in recovery_info["customPeriods"]:
                 source_day = custom_period["sourceDay"]
-                period_num = custom_period["period"]
-                
-                if source_day in regular_days_schedule and 0 <= period_num < len(regular_days_schedule[source_day]):
-                    period_data = regular_days_schedule[source_day][period_num].copy()
-                    # Add week type and subgroup information
+                source_period = custom_period["period"]
+                target_period = custom_period.get("targetPeriod")
+
+                if source_day in regular_schedule and 0 <= source_period < len(regular_schedule[source_day]):
+                    period_data = regular_schedule[source_day][source_period].copy()
                     period_data["weekType"] = custom_period["weekType"]
-                    period_data["subgroup"] = custom_period["subgroup"]
-                    custom_schedule.append(period_data)
-            
-            return {
-                "schedule": custom_schedule,
-                "isRecovery": True,
-                "recoveryInfo": recovery_info
-            }
-    
-    # For normal weekdays, return the regular schedule
-    if day_name in regular_schedule:
+                    period_data["subgroup"] = custom_period.get("subgroup", "")
+
+                    # Decide where to place the override. If no target_period provided, keep source index.
+                    insert_index = target_period if target_period is not None else source_period
+                    if insert_index < 0:
+                        insert_index = 0
+
+                    # Extend list if needed
+                    while len(base_schedule) <= insert_index:
+                        base_schedule.append({"period": len(base_schedule), "starttime": "", "endtime": ""})
+                    base_schedule[insert_index] = period_data
+
+        # Ensure period numbering is consistent after overrides
+        for idx, period in enumerate(base_schedule):
+            period["period"] = idx
+
         return {
-            "schedule": regular_schedule[day_name],
+            "schedule": base_schedule,
+            "isRecovery": True,
+            "recoveryInfo": recovery_info
+        }
+
+    # If not a recovery day, just return the base schedule
+    if base_schedule:
+        return {
+            "schedule": base_schedule,
             "isRecovery": False
         }
-    
-    # For weekends without recovery classes
+
     return {
         "schedule": [],
         "isRecovery": False,
@@ -903,21 +921,20 @@ def get_schedule_for_date(date_str: str, group_id: str = "", group_name: str = "
 def add_recovery_day(date: str, reason: str, custom_periods: list = None, replace_day: str = None, 
                     group_id: str = "", group_name: str = "", is_active: bool = True) -> bool:
     """Add a new recovery day with either custom periods or whole day replacement.
-    
+
     Args:
         date: ISO format date string (YYYY-MM-DD)
         reason: Why these custom periods are needed
         custom_periods: List of custom periods with format:
-            [{"sourceDay": str, "period": int, "weekType": str, "subgroup": str}]
-        replace_day: Optional day to replace with (for weekends)
+            [{"sourceDay": str, "period": int, "targetPeriod": Optional[int], "weekType": str, "subgroup": str}]
+        replace_day: Optional day to replace with (for any day)
         group_id: Optional group ID if specific to a group
         group_name: Optional group name for display
         is_active: Whether this recovery day should be shown
-    
+
     Returns:
         Boolean indicating success or failure
     """
-    # Create a dictionary representation of the recovery day
     recovery_day = {
         "date": date,
         "reason": reason,
@@ -927,19 +944,21 @@ def add_recovery_day(date: str, reason: str, custom_periods: list = None, replac
         "groupName": group_name or "",
         "isActive": is_active
     }
-    
-    # Always ensure weekends have a replace_day
+
     try:
         date_obj = datetime.strptime(date, "%Y-%m-%d")
         is_weekend = date_obj.weekday() >= 5
-        
+
+        # Require at least one strategy: replacement day or overrides
+        if not replace_day and not recovery_day["customPeriods"]:
+            return False
+
+        # Weekends still need a concrete replacement to avoid empty schedules
         if is_weekend and not replace_day:
-            # For weekends, require a day replacement
             return False
     except ValueError:
         return False
-    
-    # Save to database and invalidate cache automatically
+
     return _save_recovery_day_to_db(recovery_day)
 
 def delete_recovery_day(date: str, group_id: str = "") -> bool:

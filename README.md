@@ -12,6 +12,7 @@ A FastAPI-based server for managing school schedules and user authentication.
   - [Protected Endpoints](#protected-endpoints)
   - [Admin Endpoints](#admin-endpoints)
 - [Schedule Format](#schedule-format)
+- [Recovery Days (Day Swaps)](#recovery-days-day-swaps)
 
 ## Setup
 
@@ -101,6 +102,79 @@ api-key: your_api_key_here
     },
     // ... more periods
   ],
+
+  #### GET /api/recovery-days
+  - Description: Paginated recovery day entries (day swaps / overrides). Defaults to the current week if no filters are supplied.
+  - Query Parameters:
+    - `group_id` (optional): filter by group id
+    - `group_name` (optional): filter by group name
+    - `date` (optional): ISO date; when provided with `week=false` only that date is returned; with `week=true` the full week is returned
+    - `week` (optional, default=false): when true and `date` is provided, returns that whole week
+    - `page` (default=1), `page_size` (default=50, max=100)
+  - Response Example:
+  ```json
+  {
+    "items": [
+      {
+        "date": "2025-12-20",
+        "reason": "Prep for exams",
+        "replaceDay": "monday",
+        "replacedDay": "monday",
+        "customPeriods": [
+          {
+            "sourceDay": "wednesday",
+            "period": 1,
+            "targetPeriod": 0,
+            "weekType": "even",
+            "subgroup": "1"
+          }
+        ],
+        "overrides": [/* alias of customPeriods */],
+        "groupId": "",
+        "groupName": "",
+        "isActive": true
+      }
+    ],
+    "total": 1,
+    "page": 1,
+    "pageSize": 50,
+    "totalPages": 1
+  }
+  ```
+
+  #### GET /api/recovery-days/{YYYY-MM-DD_YYYY-MM-DD}
+  - Description: Same as above but explicitly for a date range (inclusive). Single dates are allowed without `_`.
+  - Query Parameters: `group_id`, `group_name`, `page`, `page_size`
+
+  #### GET /api/recovery-days/week/{YYYY-MM-DD}
+  - Description: Convenience wrapper to fetch the week containing the provided date.
+
+  #### GET /api/schedule-for-date/{YYYY-MM-DD}
+  - Description: Returns a concrete schedule for a date with recovery-day overrides applied.
+  - Query Parameters: `group_id`, `group_name`
+  - Response Example:
+  ```json
+  {
+    "schedule": [
+      {"period": 0, "starttime": "08:00", "endtime": "09:20"},
+      {"period": 1, "starttime": "09:30", "endtime": "10:50"}
+    ],
+    "isRecovery": true,
+    "recoveryInfo": {
+      "date": "2025-12-20",
+      "reason": "Prep for exams",
+      "replaceDay": "monday",
+      "replacedDay": "monday",
+      "customPeriods": [
+        {"sourceDay": "wednesday", "period": 1, "targetPeriod": 0, "weekType": "even", "subgroup": "1"}
+      ],
+      "overrides": [/* alias */],
+      "groupId": "",
+      "groupName": "",
+      "isActive": true
+    }
+  }
+  ```
   // ... other days
 }
 ```
@@ -243,6 +317,25 @@ The default schedule has 5 periods per day:
 - Period 2: 11:20 - 12:40
 - Period 3: 12:50 - 14:10
 - Period 4: 14:20 - 15:40
+
+## Recovery Days (Day Swaps)
+
+Recovery days now support full-day swaps and per-period overrides for any date (weekday or weekend).
+
+- `replaceDay` / `replacedDay`: optional; when set, the target date will start from this day's schedule before applying overrides. Required for weekend recovery entries.
+- `customPeriods` / `overrides`: list of granular swaps. Each item:
+  - `sourceDay`: day to pull the lesson/period from (`monday`-`friday`)
+  - `period`: period index on the source day (0-based)
+  - `targetPeriod` (optional): slot on the target date to place this period; defaults to the `period` value
+  - `weekType`: arbitrary string (e.g., `odd`, `even`, `both`), passed through for client logic
+  - `subgroup`: optional subgroup label
+
+Validation rules:
+- A recovery entry must include either `replaceDay` or at least one override in `customPeriods`.
+- Weekend entries require `replaceDay` to avoid empty weekend schedules.
+- Group scoping stays the same: `groupId` / `groupName` can be blank to apply to all groups.
+
+Admin endpoints `/admin/recovery-days` accept the same payload shape for create/update, and responses expose both `replaceDay` and `replacedDay` for backward compatibility.
 
 ## Error Handling
 

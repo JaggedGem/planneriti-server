@@ -135,6 +135,17 @@ def read_root():
 def keepalive():
     return {"status": "alive"}
 
+
+def _serialize_recovery_day(day: Dict[str, Any]) -> Dict[str, Any]:
+    """Return recovery day with backward-compatible keys for clients."""
+    serialized = dict(day)
+    if "replaceDay" in serialized and "replacedDay" not in serialized:
+        serialized["replacedDay"] = serialized["replaceDay"]
+    # Rename customPeriods -> overrides alias for clarity (non-breaking as we keep original)
+    if "customPeriods" in serialized and "overrides" not in serialized:
+        serialized["overrides"] = serialized["customPeriods"]
+    return serialized
+
 # Public schedule endpoint - accessible to everyone
 @app.get("/api/schedule")
 def get_public_schedule():
@@ -267,16 +278,17 @@ async def reset_schedule(
         )
 
 # Pydantic models for recovery days
-class CustomPeriod(BaseModel):
+class PeriodOverride(BaseModel):
     sourceDay: str
     period: int
+    targetPeriod: Optional[int] = None
     weekType: str
     subgroup: Optional[str] = ""
 
 class RecoveryDayCreate(BaseModel):
     date: str
     reason: str
-    customPeriods: List[CustomPeriod] = []
+    customPeriods: List[PeriodOverride] = []
     replaceDay: Optional[str] = None
     groupId: Optional[str] = ""
     groupName: Optional[str] = ""
@@ -350,7 +362,7 @@ def get_public_recovery_days(
     total_pages = (total_count + page_size - 1) // page_size
     
     return PaginationResponse(
-        items=recovery_days,
+        items=[_serialize_recovery_day(day) for day in recovery_days],
         total=total_count,
         page=page,
         pageSize=page_size,
@@ -409,7 +421,7 @@ def get_recovery_days_for_range(
         end_idx = min(start_idx + page_size, total)
         
         return PaginationResponse(
-            items=recovery_days[start_idx:end_idx] if start_idx < total else [],
+            items=[_serialize_recovery_day(day) for day in (recovery_days[start_idx:end_idx] if start_idx < total else [])],
             total=total,
             page=page,
             pageSize=page_size,
@@ -476,6 +488,9 @@ async def get_schedule_for_specific_date(
             group_id=group_id or "", 
             group_name=group_name or ""
         )
+
+        if isinstance(schedule_data, dict) and schedule_data.get("recoveryInfo"):
+            schedule_data["recoveryInfo"] = _serialize_recovery_day(schedule_data["recoveryInfo"])
         
         return schedule_data
     except ValueError:

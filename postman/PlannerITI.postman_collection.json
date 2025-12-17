@@ -1,0 +1,206 @@
+{
+  "info": {
+    "name": "PlannerITI API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Complete PlannerITI API collection with public, authenticated, admin, schedule, recovery-day, and secure data endpoints. Configure variables: baseUrl, apiKey, adminUsername, adminPassword, bearerToken."
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5000" },
+    { "key": "apiKey", "value": "<your_api_key>" },
+    { "key": "adminUsername", "value": "admin" },
+    { "key": "adminPassword", "value": "password" },
+    { "key": "bearerToken", "value": "<jwt_token>" }
+  ],
+  "item": [
+    {
+      "name": "Public",
+      "item": [
+        {
+          "name": "Root",
+          "request": {"method": "GET","header": [],"url": {"raw": "{{baseUrl}}/","host": ["{{baseUrl}}"],"path": [""]}}
+        },
+        {
+          "name": "Keepalive",
+          "request": {"method": "HEAD","header": [],"url": {"raw": "{{baseUrl}}/api/keepalive","host": ["{{baseUrl}}"],"path": ["api","keepalive"]}}
+        },
+        {
+          "name": "Public Schedule",
+          "request": {"method": "GET","header": [],"url": {"raw": "{{baseUrl}}/api/schedule","host": ["{{baseUrl}}"],"path": ["api","schedule"]}}
+        },
+        {
+          "name": "Recovery Days (paged / filters)",
+          "request": {"method": "GET","header": [],"url": {"raw": "{{baseUrl}}/api/recovery-days?group_id=&group_name=&date=&week=false&page=1&page_size=50","host": ["{{baseUrl}}"],"path": ["api","recovery-days"],"query": [
+            {"key": "group_id", "value": ""},
+            {"key": "group_name", "value": ""},
+            {"key": "date", "value": ""},
+            {"key": "week", "value": "false"},
+            {"key": "page", "value": "1"},
+            {"key": "page_size", "value": "50"}
+          ]}}
+        },
+        {
+          "name": "Recovery Days (date range)",
+          "request": {"method": "GET","header": [],"url": {"raw": "{{baseUrl}}/api/recovery-days/2025-12-15_2025-12-21?group_id=&group_name=&page=1&page_size=50","host": ["{{baseUrl}}"],"path": ["api","recovery-days","2025-12-15_2025-12-21"],"query": [
+            {"key": "group_id", "value": ""},
+            {"key": "group_name", "value": ""},
+            {"key": "page", "value": "1"},
+            {"key": "page_size", "value": "50"}
+          ]}}
+        },
+        {
+          "name": "Recovery Days (week of date)",
+          "request": {"method": "GET","header": [],"url": {"raw": "{{baseUrl}}/api/recovery-days/week/2025-12-17?group_id=&group_name=&page=1&page_size=50","host": ["{{baseUrl}}"],"path": ["api","recovery-days","week","2025-12-17"],"query": [
+            {"key": "group_id", "value": ""},
+            {"key": "group_name", "value": ""},
+            {"key": "page", "value": "1"},
+            {"key": "page_size", "value": "50"}
+          ]}}
+        },
+        {
+          "name": "Schedule for Date (with recovery application)",
+          "request": {"method": "GET","header": [],"url": {"raw": "{{baseUrl}}/api/schedule-for-date/2025-12-17?group_id=&group_name=","host": ["{{baseUrl}}"],"path": ["api","schedule-for-date","2025-12-17"],"query": [
+            {"key": "group_id", "value": ""},
+            {"key": "group_name", "value": ""}
+          ]}}
+        }
+      ]
+    },
+    {
+      "name": "Auth (API key where required)",
+      "item": [
+        {
+          "name": "Signup",
+          "request": {"method": "POST","header": [{"key": "api-key","value": "{{apiKey}}"},{"key": "Content-Type","value": "application/json"}],"body": {"mode": "raw","raw": "{\n  \"email\": \"user@example.com\",\n  \"password\": \"Secret123!\",\n  \"confirm_password\": \"Secret123!\"\n}"},"url": {"raw": "{{baseUrl}}/auth/signup","host": ["{{baseUrl}}"],"path": ["auth","signup"]}}
+        },
+        {
+          "name": "Login (JWT)",
+          "request": {"method": "POST","header": [{"key": "api-key","value": "{{apiKey}}"},{"key": "Content-Type","value": "application/json"}],"body": {"mode": "raw","raw": "{\n  \"email\": \"user@example.com\",\n  \"password\": \"Secret123!\"\n}"},"url": {"raw": "{{baseUrl}}/auth/login","host": ["{{baseUrl}}"],"path": ["auth","login"]}}
+        },
+        {
+          "name": "Verify Email",
+          "request": {"method": "GET","header": [],"url": {"raw": "{{baseUrl}}/auth/verify-email?token=<verification_token>","host": ["{{baseUrl}}"],"path": ["auth","verify-email"],"query": [{"key": "token","value": "<verification_token>"}]}}
+        },
+        {
+          "name": "Resend Verification",
+          "request": {"method": "POST","header": [{"key": "api-key","value": "{{apiKey}}"},{"key": "Content-Type","value": "application/json"}],"body": {"mode": "raw","raw": "\"user@example.com\""},"url": {"raw": "{{baseUrl}}/auth/resend-verification","host": ["{{baseUrl}}"],"path": ["auth","resend-verification"]}}
+        },
+        {
+          "name": "Forgot Password",
+          "request": {"method": "POST","header": [{"key": "api-key","value": "{{apiKey}}"},{"key": "Content-Type","value": "application/json"}],"body": {"mode": "raw","raw": "{\n  \"email\": \"user@example.com\"\n}"},"url": {"raw": "{{baseUrl}}/auth/forgot-password","host": ["{{baseUrl}}"],"path": ["auth","forgot-password"]}}
+        },
+        {
+          "name": "Reset Password Page",
+          "request": {"method": "GET","header": [],"url": {"raw": "{{baseUrl}}/auth/reset-password?token=<reset_token>","host": ["{{baseUrl}}"],"path": ["auth","reset-password"],"query": [{"key": "token","value": "<reset_token>"}]}}
+        },
+        {
+          "name": "Reset Password Submit",
+          "request": {"method": "POST","header": [{"key": "Content-Type","value": "application/json"},{"key": "api-key","value": "{{apiKey}}"}],"body": {"mode": "raw","raw": "{\n  \"password\": \"NewSecret123!\",\n  \"confirm_password\": \"NewSecret123!\"\n}"},"url": {"raw": "{{baseUrl}}/auth/reset-password?token=<reset_token>","host": ["{{baseUrl}}"],"path": ["auth","reset-password"],"query": [{"key": "token","value": "<reset_token>"}]}}
+        },
+        {
+          "name": "Me (JWT)",
+          "request": {"method": "GET","header": [{"key": "Authorization","value": "Bearer {{bearerToken}}"}],"url": {"raw": "{{baseUrl}}/auth/me","host": ["{{baseUrl}}"],"path": ["auth","me"]}}
+        },
+        {
+          "name": "Initiate Account Deletion",
+          "request": {"method": "POST","header": [{"key": "Authorization","value": "Bearer {{bearerToken}}"},{"key": "Content-Type","value": "application/json"}],"body": {"mode": "raw","raw": "{\n  \"password\": \"Secret123!\"\n}"},"url": {"raw": "{{baseUrl}}/auth/delete-account/initiate","host": ["{{baseUrl}}"],"path": ["auth","delete-account","initiate"]}}
+        },
+        {
+          "name": "Confirm Account Deletion",
+          "request": {"method": "POST","header": [{"key": "api-key","value": "{{apiKey}}"}],"url": {"raw": "{{baseUrl}}/auth/delete-account/confirm?token=<delete_token>","host": ["{{baseUrl}}"],"path": ["auth","delete-account","confirm"],"query": [{"key": "token","value": "<delete_token>"}]}}
+        }
+      ]
+    },
+    {
+      "name": "Secure Encrypted Data (JWT)",
+      "item": [
+        {
+          "name": "Encrypt Data",
+          "request": {"method": "POST","header": [{"key": "Authorization","value": "Bearer {{bearerToken}}"},{"key": "Content-Type","value": "application/json"}],"body": {"mode": "raw","raw": "{\n  \"data_label\": \"IDNP\",\n  \"plaintext\": \"1234567890\",\n  \"password\": \"Secret123!\"\n}"},"url": {"raw": "{{baseUrl}}/secure/encrypt-data","host": ["{{baseUrl}}"],"path": ["secure","encrypt-data"]}}
+        },
+        {
+          "name": "Decrypt Data",
+          "request": {"method": "POST","header": [{"key": "Authorization","value": "Bearer {{bearerToken}}"},{"key": "Content-Type","value": "application/json"}],"body": {"mode": "raw","raw": "{\n  \"data_label\": \"IDNP\",\n  \"password\": \"Secret123!\"\n}"},"url": {"raw": "{{baseUrl}}/secure/decrypt-data","host": ["{{baseUrl}}"],"path": ["secure","decrypt-data"]}}
+        },
+        {
+          "name": "List Encrypted Data",
+          "request": {"method": "GET","header": [{"key": "Authorization","value": "Bearer {{bearerToken}}"}],"url": {"raw": "{{baseUrl}}/secure/list-encrypted-data","host": ["{{baseUrl}}"],"path": ["secure","list-encrypted-data"]}}
+        },
+        {
+          "name": "Delete Encrypted Data",
+          "request": {"method": "DELETE","header": [{"key": "Authorization","value": "Bearer {{bearerToken}}"}],"url": {"raw": "{{baseUrl}}/secure/delete-encrypted-data/IDNP","host": ["{{baseUrl}}"],"path": ["secure","delete-encrypted-data","IDNP"]}}
+        }
+      ]
+    },
+    {
+      "name": "Schedule (Admin)",
+      "item": [
+        {
+          "name": "Admin Verify Credentials",
+          "request": {"method": "POST","header": [{"key": "Authorization","value": "Basic {{adminUsername}}:{{adminPassword}}"}],"url": {"raw": "{{baseUrl}}/admin/verify-credentials","host": ["{{baseUrl}}"],"path": ["admin","verify-credentials"]}}
+        },
+        {
+          "name": "Admin Schedule Panel (HTML)",
+          "request": {"method": "GET","header": [{"key": "Authorization","value": "Basic {{adminUsername}}:{{adminPassword}}"}],"url": {"raw": "{{baseUrl}}/admin/schedule-panel","host": ["{{baseUrl}}"],"path": ["admin","schedule-panel"]}}
+        },
+        {
+          "name": "Update Schedule",
+          "request": {"method": "POST","header": [
+            {"key": "Authorization","value": "Basic {{adminUsername}}:{{adminPassword}}"},
+            {"key": "Content-Type","value": "application/json"},
+            {"key": "referer","value": "{{baseUrl}}/admin/schedule-panel"}
+          ],"body": {"mode": "raw","raw": "{\n  \"schedule\": {\n    \"monday\": [{\"period\":0,\"starttime\":\"08:00\",\"endtime\":\"09:20\"}]\n  }\n}"},"url": {"raw": "{{baseUrl}}/admin/schedule","host": ["{{baseUrl}}"],"path": ["admin","schedule"]}}
+        },
+        {
+          "name": "Reset Schedule",
+          "request": {"method": "POST","header": [
+            {"key": "Authorization","value": "Basic {{adminUsername}}:{{adminPassword}}"},
+            {"key": "referer","value": "{{baseUrl}}/admin/schedule-panel"}
+          ],"url": {"raw": "{{baseUrl}}/admin/schedule/reset","host": ["{{baseUrl}}"],"path": ["admin","schedule","reset"]}}
+        }
+      ]
+    },
+    {
+      "name": "Recovery Days (Admin)",
+      "item": [
+        {
+          "name": "Admin Recovery Panel (HTML)",
+          "request": {"method": "GET","header": [{"key": "Authorization","value": "Basic {{adminUsername}}:{{adminPassword}}"}],"url": {"raw": "{{baseUrl}}/admin/recovery-days-panel","host": ["{{baseUrl}}"],"path": ["admin","recovery-days-panel"],"query": [{"key": "page","value": "1"},{"key": "page_size","value": "10"}]}}
+        },
+        {
+          "name": "Create Recovery Day",
+          "request": {"method": "POST","header": [
+            {"key": "Authorization","value": "Basic {{adminUsername}}:{{adminPassword}}"},
+            {"key": "Content-Type","value": "application/json"},
+            {"key": "referer","value": "{{baseUrl}}/admin/recovery-days-panel"}
+          ],"body": {"mode": "raw","raw": "{\n  \"date\": \"2025-12-20\",\n  \"reason\": \"Prep for exams\",\n  \"replaceDay\": \"monday\",\n  \"customPeriods\": [\n    {\"sourceDay\": \"wednesday\", \"period\": 1, \"targetPeriod\": 0, \"weekType\": \"even\", \"subgroup\": \"1\"}\n  ],\n  \"groupId\": \"\",\n  \"groupName\": \"\",\n  \"isActive\": true\n}"},"url": {"raw": "{{baseUrl}}/admin/recovery-days","host": ["{{baseUrl}}"],"path": ["admin","recovery-days"]}}
+        },
+        {
+          "name": "Update Recovery Day",
+          "request": {"method": "PUT","header": [
+            {"key": "Authorization","value": "Basic {{adminUsername}}:{{adminPassword}}"},
+            {"key": "Content-Type","value": "application/json"},
+            {"key": "referer","value": "{{baseUrl}}/admin/recovery-days-panel"}
+          ],"body": {"mode": "raw","raw": "{\n  \"date\": \"2025-12-20\",\n  \"reason\": \"Updated reason\",\n  \"replaceDay\": \"monday\",\n  \"customPeriods\": [\n    {\"sourceDay\": \"thursday\", \"period\": 2, \"targetPeriod\": 1, \"weekType\": \"odd\", \"subgroup\": \"\"}\n  ],\n  \"groupId\": \"\",\n  \"groupName\": \"\",\n  \"isActive\": true\n}"},"url": {"raw": "{{baseUrl}}/admin/recovery-days","host": ["{{baseUrl}}"],"path": ["admin","recovery-days"]}}
+        },
+        {
+          "name": "Delete Recovery Day",
+          "request": {"method": "DELETE","header": [
+            {"key": "Authorization","value": "Basic {{adminUsername}}:{{adminPassword}}"},
+            {"key": "Content-Type","value": "application/json"},
+            {"key": "referer","value": "{{baseUrl}}/admin/recovery-days-panel"}
+          ],"body": {"mode": "raw","raw": "{\n  \"date\": \"2025-12-20\",\n  \"groupId\": \"\"\n}"},"url": {"raw": "{{baseUrl}}/admin/recovery-days","host": ["{{baseUrl}}"],"path": ["admin","recovery-days"]}}
+        },
+        {
+          "name": "Get Recovery Day (admin)",
+          "request": {"method": "GET","header": [
+            {"key": "Authorization","value": "Basic {{adminUsername}}:{{adminPassword}}"},
+            {"key": "referer","value": "{{baseUrl}}/admin/recovery-days-panel"}
+          ],"url": {"raw": "{{baseUrl}}/admin/recovery-days?date=2025-12-20&group_id=","host": ["{{baseUrl}}"],"path": ["admin","recovery-days"],"query": [
+            {"key": "date", "value": "2025-12-20"},
+            {"key": "group_id", "value": ""}
+          ]}}
+        }
+      ]
+    }
+  ]
+}
