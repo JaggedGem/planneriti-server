@@ -355,22 +355,36 @@ def _fetch_override_periods(cursor, override_id: int) -> List[Dict[str, Any]]:
 
 def get_date_override(date: str, group_id: str = "") -> Optional[Dict[str, Any]]:
     _validate_date(date)
+    requested_group_id = (group_id or "").strip()
     conn = get_db_connection()
     if not conn:
         return None
 
     try:
         with conn.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT id, date, mode, reason, replace_weekday, group_id, group_name,
-                       is_active, source, updated_by, created_at, updated_at
-                FROM date_overrides
-                WHERE date = %s AND group_id = %s
-                LIMIT 1
-                """,
-                [date, group_id],
-            )
+            if requested_group_id:
+                cursor.execute(
+                    """
+                    SELECT id, date, mode, reason, replace_weekday, group_id, group_name,
+                           is_active, source, updated_by, created_at, updated_at
+                    FROM date_overrides
+                    WHERE date = %s AND group_id IN (%s, '')
+                    ORDER BY CASE WHEN group_id = %s THEN 0 ELSE 1 END
+                    LIMIT 1
+                    """,
+                    [date, requested_group_id, requested_group_id],
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT id, date, mode, reason, replace_weekday, group_id, group_name,
+                           is_active, source, updated_by, created_at, updated_at
+                    FROM date_overrides
+                    WHERE date = %s AND group_id = ''
+                    LIMIT 1
+                    """,
+                    [date],
+                )
             row = cursor.fetchone()
             if not row:
                 return None
@@ -413,6 +427,7 @@ def upsert_date_override(
     updated_by: str = "admin",
 ) -> Dict[str, Any]:
     _validate_date(date)
+    group_id = (group_id or "").strip()
     if mode not in OVERRIDE_MODES:
         raise ValueError("Invalid mode")
 
@@ -505,12 +520,16 @@ def upsert_date_override(
 
 def delete_date_override(date: str, group_id: str = "") -> bool:
     _validate_date(date)
+    group_id = (group_id or "").strip()
     conn = get_db_connection()
     if not conn:
         return False
     try:
         with conn.cursor() as cursor:
-            cursor.execute("DELETE FROM date_overrides WHERE date = %s AND group_id = %s", [date, group_id])
+            if group_id:
+                cursor.execute("DELETE FROM date_overrides WHERE date = %s AND group_id = %s", [date, group_id])
+            else:
+                cursor.execute("DELETE FROM date_overrides WHERE date = %s", [date])
             deleted = cursor.rowcount
         conn.commit()
         return deleted > 0
@@ -524,6 +543,7 @@ def delete_date_override(date: str, group_id: str = "") -> bool:
 def bulk_delete_date_overrides(dates: List[str], group_id: str = "") -> int:
     if not dates:
         return 0
+    group_id = (group_id or "").strip()
     for d in dates:
         _validate_date(d)
 
@@ -534,7 +554,10 @@ def bulk_delete_date_overrides(dates: List[str], group_id: str = "") -> int:
         deleted = 0
         with conn.cursor() as cursor:
             for d in dates:
-                cursor.execute("DELETE FROM date_overrides WHERE date = %s AND group_id = %s", [d, group_id])
+                if group_id:
+                    cursor.execute("DELETE FROM date_overrides WHERE date = %s AND group_id = %s", [d, group_id])
+                else:
+                    cursor.execute("DELETE FROM date_overrides WHERE date = %s", [d])
                 deleted += max(cursor.rowcount, 0)
         conn.commit()
         return deleted
@@ -548,6 +571,7 @@ def bulk_delete_date_overrides(dates: List[str], group_id: str = "") -> int:
 def bulk_set_active(dates: List[str], is_active: bool, group_id: str = "") -> int:
     if not dates:
         return 0
+    group_id = (group_id or "").strip()
     for d in dates:
         _validate_date(d)
 
@@ -558,10 +582,16 @@ def bulk_set_active(dates: List[str], is_active: bool, group_id: str = "") -> in
         changed = 0
         with conn.cursor() as cursor:
             for d in dates:
-                cursor.execute(
-                    "UPDATE date_overrides SET is_active = %s, updated_at = CURRENT_TIMESTAMP WHERE date = %s AND group_id = %s",
-                    [is_active, d, group_id],
-                )
+                if group_id:
+                    cursor.execute(
+                        "UPDATE date_overrides SET is_active = %s, updated_at = CURRENT_TIMESTAMP WHERE date = %s AND group_id = %s",
+                        [is_active, d, group_id],
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE date_overrides SET is_active = %s, updated_at = CURRENT_TIMESTAMP WHERE date = %s",
+                        [is_active, d],
+                    )
                 changed += max(cursor.rowcount, 0)
         conn.commit()
         return changed

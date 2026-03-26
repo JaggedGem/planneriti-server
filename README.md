@@ -68,6 +68,11 @@ Overrides are keyed by `date + group_id` and support:
 - source tracking (`manual`, `ocr`, `import`, etc.)
 - audit metadata (`updatedBy`, timestamps)
 
+`group_id` behavior:
+- empty `group_id` (`""`) is treated as a global override
+- a group-specific schedule request first checks that `group_id`, then falls back to global override
+- admin delete/bulk operations with empty `group_id` affect all groups for the selected date(s)
+
 ### 5. Admin Schedule Console
 
 The `/admin/schedule-panel` now provides:
@@ -213,13 +218,13 @@ uvicorn app:app --reload --host 0.0.0.0 --port 5000
   - Alias of `/api/schedule/default`
 - `GET /api/schedule/date/{YYYY-MM-DD}`
   - Date-effective schedule, including override application metadata
-  - Optional query: `group_id`
+  - Optional query: `group_id` (when omitted, global schedule/override is used)
 - `GET /api/schedule/week`
   - Week-effective schedules
   - Query params:
     - `week_offset` (int, default 0)
     - `anchor_date` (YYYY-MM-DD, optional)
-    - `group_id` (optional)
+    - `group_id` (optional, falls back to global override when no group-specific override exists)
 
 ### Admin Login Flow
 - `GET /admin`
@@ -262,7 +267,7 @@ These require:
   - Sorting: `sort` (`date_desc` or `date_asc`)
 
 - `GET /admin/date-overrides/{date}`
-  - Optional: `group_id`
+  - Optional: `group_id` (empty returns global override entry for that date)
 
 - `PUT /admin/date-overrides/{date}`
   - Upsert payload:
@@ -283,7 +288,7 @@ These require:
 ```
 
 - `DELETE /admin/date-overrides/{date}`
-  - Optional: `group_id`
+  - Optional: `group_id` (empty deletes overrides for all groups on that date)
 
 - `POST /admin/date-overrides/bulk-delete`
 
@@ -294,6 +299,8 @@ These require:
 }
 ```
 
+When `groupId` is empty in bulk delete, matching rows for all groups are deleted for each date.
+
 - `POST /admin/date-overrides/bulk-active`
 
 ```json
@@ -303,6 +310,8 @@ These require:
   "isActive": false
 }
 ```
+
+When `groupId` is empty in bulk active, matching rows for all groups are updated for each date.
 
 ## Data Contracts
 
