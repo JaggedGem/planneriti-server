@@ -1,511 +1,427 @@
-# PlannerITI API Server
+# PlannerITI Server (FastAPI)
 
-A FastAPI-based server for managing school schedules and user authentication.
+PlannerITI Server is a secure FastAPI backend for:
+- User authentication and account lifecycle (signup, login, verification, password reset, account deletion)
+- Encrypted user data storage
+- Weekly schedule serving
+- Date-specific schedule override management through a dedicated admin console
+- OCR-assisted schedule import (client-side)
 
-## Table of Contents
-- [Setup](#setup)
-- [Environment Variables](#environment-variables)
-- [Running the Server](#running-the-server)
-- [API Documentation](#api-documentation)
-  - [Authentication](#authentication)
-  - [Public Endpoints](#public-endpoints)
-  - [Protected Endpoints](#protected-endpoints)
-  - [Admin Endpoints](#admin-endpoints)
-- [Schedule Format](#schedule-format)
-- [Recovery Days (Day Swaps)](#recovery-days-day-swaps)
+This README is fully aligned with the current codebase (v2 schedule architecture).
 
-## Setup
+## What Is New In The Current Architecture
 
-1. Clone the repository
-2. Create a virtual environment:
-```bash
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-```
+The schedule system was fully reworked into a canonical date-override model.
 
-3. Install dependencies:
-```bash
-pip install -r requirements.txt
-```
+Key changes:
+- Replaced legacy recovery-day flow with date overrides as the single source of truth
+- Introduced two explicit override modes:
+  - `times_override`: direct period times for a specific date
+  - `weekday_replace`: use a selected weekday template for a specific date
+- Added canonical public schedule endpoints:
+  - `GET /api/schedule/default`
+  - `GET /api/schedule`
+  - `GET /api/schedule/date/{date}`
+  - `GET /api/schedule/week`
+- Replaced old admin recovery management with:
+  - `GET/PUT/DELETE /admin/date-overrides/{date}`
+  - `GET /admin/date-overrides`
+  - bulk endpoints for activation/deletion
+- Rebuilt admin UI (`/admin/schedule-panel`) into a unified calendar-first console
+- Added client-side OCR import flow in admin panel (no server OCR processing)
+- Added startup migration from legacy recovery tables into new override tables
+- Added robust SQLite and Postgres compatibility for override persistence
 
-4. Generate required keys:
-```bash
-python generate_secret_key.py  # Generates SECRET_KEY for JWT
-python generate_api_key.py     # Generates API_KEY for client authentication
-```
+## Core Features
+
+### 1. Authentication and Account Security
+
+- Email/password signup with validation
+- Secure password hashing (Argon2-based utility flow)
+- Email verification flow
+- Login with JWT access token
+- `GET /auth/me` to resolve current user
+- Forgot/reset password flow with reset token
+- Account deletion initiation and confirmation flow
+
+### 2. Encrypted User Data Storage
+
+JWT-protected secure endpoints under `/secure`:
+- Encrypt and store labeled user data
+- Decrypt stored data by label
+- List encrypted labels
+- Delete encrypted data by label
+
+### 3. Schedule APIs
+
+- Weekly template schedule endpoint
+- Date-resolved schedule endpoint with override application
+- Week-resolved endpoint with offset-based navigation
+- Consistent schedule item shape in API responses: `index/start/end`
+
+### 4. Date Override Domain Model
+
+Overrides are keyed by `date + group_id` and support:
+- `times_override` with explicit periods
+- `weekday_replace` with a `replaceWeekday` pointer
+- activation toggling (`isActive`)
+- source tracking (`manual`, `ocr`, `import`, etc.)
+- audit metadata (`updatedBy`, timestamps)
+
+### 5. Admin Schedule Console
+
+The `/admin/schedule-panel` now provides:
+- Calendar navigation and day selection
+- Date editor for both override modes
+- Time-row editor with validation
+- Copy weekday defaults
+- Duplicate previous day schedule
+- OCR image import and confidence display
+- OCR diff preview (current vs detected times)
+- Selective apply of accepted OCR rows
+- Search/filter/pagination for overrides list
+- Bulk delete and bulk activate/deactivate
+- Persistent admin auth across page reloads via cookie + session storage hydration
+
+### 6. OCR Flow (Client-Side)
+
+OCR is implemented in browser JavaScript using `tesseract.js` (CDN):
+- Image preprocessing in canvas
+- Date parsing from recognized text
+- 24-hour period parsing and normalization
+- Confidence hinting and visual word-region highlighting
+- Manual acceptance before persisting to backend
+
+Server remains stateless regarding OCR binaries and does not process uploaded images directly.
+
+## Tech Stack
+
+- FastAPI
+- Pydantic models for request validation
+- SQLite or Postgres through a shared DB utility layer
+- Jinja2 templates for admin and auth pages
+- Tesseract.js in admin frontend for OCR
+
+## Security Model
+
+### API Key Middleware
+
+Most non-admin routes require:
+
+`api-key: <API_KEY>`
+
+Notable public exceptions include:
+- `/`
+- `/api/keepalive`
+- `/api/schedule`
+- `/api/schedule/default`
+- `/api/schedule/date/{date}`
+- `/api/schedule/week`
+- admin login/verification routes
+- email/password/account confirmation routes that are token-link driven
+
+### Admin Authentication
+
+Admin auth uses HTTP Basic credentials (`ADMIN_USERNAME` / `ADMIN_PASSWORD`) at verification time:
+- `POST /admin/verify-credentials` validates credentials
+- On success, server sets an `admin_auth` cookie
+- Schedule panel accepts either:
+  - `Authorization: Basic ...`
+  - valid admin cookie token
+
+Additional protection:
+- Admin data endpoints require valid admin auth dependency
+- Admin data endpoints also enforce referer validation from `/admin/schedule-panel`
+
+### JWT
+
+JWT is used for user session flows (`/auth/login`, `/auth/me`, `/secure/*`).
 
 ## Environment Variables
 
-Create a `.env` file in the root directory with the following variables:
+Create a `.env` file in project root.
+
+Required:
 
 ```env
-API_KEY='your_generated_api_key'
-SECRET_KEY='your_generated_secret_key'
-ADMIN_USERNAME='admin'  # Change this
-ADMIN_PASSWORD='password'  # Change this
-FROM_EMAIL='your_sendgrid_verified_email'
-SENDGRID_API_KEY='your_sendgrid_api_key'
+API_KEY=replace_with_generated_api_key
+SECRET_KEY=replace_with_generated_secret_key
+PEPPER_SECRET=replace_with_server_side_pepper
+
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=change_me
+
+FROM_EMAIL=verified_sender@example.com
+SENDGRID_API_KEY=sendgrid_api_key
 ```
 
-For local development with SQLite instead of Postgres, add:
+Database options:
+
+### Option A: SQLite (recommended for local development)
 
 ```env
 DB_ENGINE=sqlite
-SQLITE_PATH=./dev.db  # Optional; defaults to ./dev.db
+SQLITE_PATH=dev.db
 ```
 
-Leave `DB_ENGINE` unset (or set to `postgres`) in production to use Postgres.
+### Option B: Postgres
 
-## Running the Server
+```env
+DB_ENGINE=postgres
+DB_NAME=planneriti
+DB_USER=postgres
+DB_PASSWORD=postgres_password
+DB_HOST=localhost
+DB_PORT=5432
+```
 
-Development:
+Notes:
+- If `DB_ENGINE=sqlite`, the app uses SQLite wrappers compatible with psycopg-style placeholders.
+- DB engine is resolved lazily, so import order does not break `.env` selection.
+
+## Installation
+
+1. Clone repository
+2. Create virtual environment
+3. Install requirements
+4. Create `.env`
+5. Run server
+
+Example:
+
 ```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 uvicorn app:app --reload --host 0.0.0.0 --port 5000
 ```
 
-Production:
-```bash
-gunicorn app:app -w 4 -k uvicorn.workers.UvicornWorker -b 0.0.0.0:5000
-```
+## API Reference
 
-## API Documentation
+## Public Endpoints
 
-### Authentication
+### Health
+- `GET /`
+  - Returns basic API message and version
+- `HEAD /api/keepalive`
+  - Keepalive response
 
-Most endpoints require an API key to be included in the request headers:
+### Schedules
+- `GET /api/schedule/default`
+  - Canonical weekly template
+- `GET /api/schedule`
+  - Alias of `/api/schedule/default`
+- `GET /api/schedule/date/{YYYY-MM-DD}`
+  - Date-effective schedule, including override application metadata
+  - Optional query: `group_id`
+- `GET /api/schedule/week`
+  - Week-effective schedules
+  - Query params:
+    - `week_offset` (int, default 0)
+    - `anchor_date` (YYYY-MM-DD, optional)
+    - `group_id` (optional)
 
-```http
-api-key: your_api_key_here
-```
+### Admin Login Flow
+- `GET /admin`
+- `GET /admin/login`
+- `POST /admin/verify-credentials`
+- `POST /admin/logout`
+- `GET /admin/schedule-panel`
 
-### Public Endpoints
+### Token-Link Flows
+- `GET /auth/verify-email`
+- `GET /auth/reset-password`
+- `POST /auth/reset-password`
+- `GET /auth/delete-account/confirm`
 
-#### GET /
-- Description: Health check endpoint
-- Response: `{"message": "PlannerITI API"}`
+## Protected Endpoints (Require API Key)
 
-#### HEAD /api/keepalive
-- Description: Server health check
-- Response: Empty response with 200 status code
+Authentication/account endpoints:
+- `POST /auth/signup`
+- `POST /auth/login`
+- `GET /auth/me` (also requires Bearer JWT)
+- `POST /auth/forgot-password`
+- `POST /auth/resend-verification`
+- `POST /auth/delete-account/initiate`
 
-#### GET /api/schedule
-- Description: Get the complete schedule for all days
-- No authentication required
-- Response Example:
+Secure encrypted-data endpoints (`/secure`, also require Bearer JWT):
+- `POST /secure/encrypt-data`
+- `POST /secure/decrypt-data`
+- `GET /secure/list-encrypted-data`
+- `DELETE /secure/delete-encrypted-data/{data_label}`
+
+## Admin Date Override Endpoints
+
+These require:
+- Valid admin auth
+- Referer from `/admin/schedule-panel`
+
+- `GET /admin/date-overrides`
+  - Filters: `start_date`, `end_date`, `is_active`, `q`
+  - Pagination: `page`, `page_size`
+  - Sorting: `sort` (`date_desc` or `date_asc`)
+
+- `GET /admin/date-overrides/{date}`
+  - Optional: `group_id`
+
+- `PUT /admin/date-overrides/{date}`
+  - Upsert payload:
+
 ```json
 {
-  "monday": [
-    {
-      "period": 0,
-      "starttime": "08:00",
-      "endtime": "09:20"
-    },
-    // ... more periods
+  "mode": "times_override",
+  "reason": "optional",
+  "replaceWeekday": null,
+  "periods": [
+    { "index": 0, "start": "08:00", "end": "09:20" }
   ],
-
-  #### GET /api/recovery-days
-  - Description: Paginated recovery day entries (day swaps / overrides). Defaults to the current week if no filters are supplied.
-  - Query Parameters:
-    - `group_id` (optional): filter by group id
-    - `group_name` (optional): filter by group name
-    - `date` (optional): ISO date; when provided with `week=false` only that date is returned; with `week=true` the full week is returned
-    - `week` (optional, default=false): when true and `date` is provided, returns that whole week
-    - `page` (default=1), `page_size` (default=50, max=100)
-  - Response Example:
-  ```json
-  {
-    "items": [
-      {
-        "date": "2025-12-20",
-        "reason": "Prep for exams",
-        "replaceDay": "monday",
-        "replacedDay": "monday",
-        "customPeriods": [
-          {
-            "sourceDay": "wednesday",
-            "period": 1,
-            "targetPeriod": 0,
-            "weekType": "even",
-            "subgroup": "1"
-          }
-        ],
-        "overrides": [/* alias of customPeriods */],
-        "groupId": "",
-        "groupName": "",
-        "isActive": true
-      }
-    ],
-    "total": 1,
-    "page": 1,
-    "pageSize": 50,
-    "totalPages": 1
-  }
-  ```
-
-  #### GET /api/recovery-days/{YYYY-MM-DD_YYYY-MM-DD}
-  - Description: Same as above but explicitly for a date range (inclusive). Single dates are allowed without `_`.
-  - Query Parameters: `group_id`, `group_name`, `page`, `page_size`
-
-  #### GET /api/recovery-days/week/{YYYY-MM-DD}
-  - Description: Convenience wrapper to fetch the week containing the provided date.
-
-  #### GET /api/schedule-for-date/{YYYY-MM-DD}
-  - Description: Returns a concrete schedule for a date with recovery-day overrides applied.
-  - Query Parameters: `group_id`, `group_name`
-  - Response Example:
-  ```json
-  {
-    "schedule": [
-      {"period": 0, "starttime": "08:00", "endtime": "09:20"},
-      {"period": 1, "starttime": "09:30", "endtime": "10:50"}
-    ],
-    "isRecovery": true,
-    "recoveryInfo": {
-      "date": "2025-12-20",
-      "reason": "Prep for exams",
-      "replaceDay": "monday",
-      "replacedDay": "monday",
-      "customPeriods": [
-        {"sourceDay": "wednesday", "period": 1, "targetPeriod": 0, "weekType": "even", "subgroup": "1"}
-      ],
-      "overrides": [/* alias */],
-      "groupId": "",
-      "groupName": "",
-      "isActive": true
-    }
-  }
-  ```
-  // ... other days
+  "groupId": "",
+  "groupName": "",
+  "isActive": true,
+  "source": "manual"
 }
 ```
 
-#### POST /auth/get-salt
-- Description: Get salt for password hashing
-- Request Body: `{"email": "user@example.com"}`
-- Response: `{"salt": "random_salt_string"}`
+- `DELETE /admin/date-overrides/{date}`
+  - Optional: `group_id`
 
-#### POST /auth/verify-email
-- Description: Verify user's email address
-- Query Parameters: `?token=verification_token`
-- Response: HTML page confirming verification
+- `POST /admin/date-overrides/bulk-delete`
 
-#### POST /auth/reset-password
-- Description: Request password reset
-- Query Parameters: `?token=reset_token`
-- Request Body:
 ```json
 {
-  "password_hash": "hashed_password",
-  "confirm_password_hash": "hashed_password",
-  "salt": "new_salt"
+  "dates": ["2026-03-30", "2026-03-31"],
+  "groupId": ""
 }
 ```
-- Response: HTML page confirming password reset
 
-### Protected Endpoints (Requires API Key)
+- `POST /admin/date-overrides/bulk-active`
 
-#### POST /auth/signup
-- Description: Register a new user
-- Request Body:
 ```json
 {
-  "email": "user@example.com",
-  "password_hash": "hashed_password",
-  "salt": "password_salt"
+  "dates": ["2026-03-30", "2026-03-31"],
+  "groupId": "",
+  "isActive": false
 }
 ```
-- Response: `{"message": "User registered successfully"}`
 
-#### POST /auth/login
-- Description: User login
-- Request Body:
+## Data Contracts
+
+### Weekly Default Response
+
 ```json
 {
-  "email": "user@example.com",
-  "password": "hashed_password"
-}
-```
-- Response: `{"token": "jwt_token"}`
-
-#### POST /auth/delete-account/confirm
-- Description: Confirm account deletion
-- Query Parameters: `?token=deletion_token`
-- Response: HTML page confirming account deletion
-
-### Admin Endpoints
-
-Admin endpoints use HTTP Basic Authentication with the credentials set in your environment variables.
-
-#### GET /admin/login
-- Description: Admin login page
-- Response: HTML login page
-
-#### POST /admin/verify-credentials
-- Description: Verify admin credentials
-- Authentication: Basic Auth
-- Response: `{"status": "success"}`
-
-#### GET /admin/schedule-panel
-- Description: Admin schedule management panel
-- Authentication: Basic Auth
-- Response: HTML management interface
-
-#### POST /admin/schedule
-- Description: Update the complete schedule
-- Authentication: Basic Auth
-- Request Body:
-```json
-{
-  "schedule": {
+  "type": "weekly_template",
+  "days": {
     "monday": [
-      {
-        "period": 0,
-        "starttime": "08:00",
-        "endtime": "09:20"
-      }
-    ],
-    // ... other days
+      { "index": 0, "start": "08:00", "end": "09:20" }
+    ]
   }
 }
 ```
-- Response:
-```json
-{
-  "message": "Schedule updated successfully",
-  "schedule": {/* updated schedule */}
-}
-```
 
-#### POST /admin/schedule/reset
-- Description: Reset schedule to default
-- Authentication: Basic Auth
-- Response:
-```json
-{
-  "message": "Schedule reset to default",
-  "schedule": {/* default schedule */}
-}
-```
-
-## Schedule Format
-
-The schedule follows this structure:
+### Effective Date Response
 
 ```json
 {
-  "monday": [
-    {
-      "period": 0,
-      "starttime": "08:00",
-      "endtime": "09:20"
-    }
+  "date": "2026-03-26",
+  "weekday": "thursday",
+  "isWeekend": false,
+  "isOverride": true,
+  "schedule": [
+    { "index": 0, "start": "08:00", "end": "09:20" }
   ],
-  "tuesday": [...],
-  "wednesday": [...],
-  "thursday": [...],
-  "friday": [...]
+  "override": {
+    "id": 12,
+    "date": "2026-03-26",
+    "mode": "times_override",
+    "reason": "Exam day",
+    "replaceWeekday": null,
+    "groupId": "",
+    "groupName": "",
+    "isActive": true,
+    "source": "ocr",
+    "updatedBy": "admin",
+    "createdAt": "2026-03-20 10:30:00",
+    "updatedAt": "2026-03-25 14:12:09",
+    "periods": [
+      { "index": 0, "start": "08:00", "end": "09:20" }
+    ]
+  }
 }
 ```
 
-Each day can have up to 5 periods (0-4). Times must be in 24-hour format ("HH:MM").
+## Validation Rules
 
-### Default Schedule
+For `times_override`:
+- At least one period required
+- Each period must have non-empty `start` and `end`
+- 24h format (`HH:MM`) required
+- `start < end` for each period
+- No duplicate indexes
+- No overlapping time windows
 
-The default schedule has 5 periods per day:
-- Period 0: 08:00 - 09:20
-- Period 1: 09:30 - 10:50
-- Period 2: 11:20 - 12:40
-- Period 3: 12:50 - 14:10
-- Period 4: 14:20 - 15:40
+For `weekday_replace`:
+- `replaceWeekday` must be one of `monday` to `friday`
 
-## Recovery Days (Day Swaps)
+## Persistence And Migration
 
-Recovery days now support full-day swaps and per-period overrides for any date (weekday or weekend).
+On startup the server ensures override tables exist:
+- `date_overrides`
+- `date_override_periods`
 
-- `replaceDay` / `replacedDay`: optional; when set, the target date will start from this day's schedule before applying overrides. Required for weekend recovery entries.
-- `customPeriods` / `overrides`: list of granular swaps. Each item:
-  - `sourceDay`: day to pull the lesson/period from (`monday`-`friday`)
-  - `period`: period index on the source day (0-based)
-  - `targetPeriod` (optional): slot on the target date to place this period; defaults to the `period` value
-  - `weekType`: arbitrary string (e.g., `odd`, `even`, `both`), passed through for client logic
-  - `subgroup`: optional subgroup label
+If legacy tables are present and new override table is empty, migration runs:
+- Reads old `recovery_days` and `recovery_periods`
+- Converts records into canonical override rows
+- Backfills missing direct times from weekly template when needed
+- Marks migrated source as `legacy_migration`
 
-Validation rules:
-- A recovery entry must include either `replaceDay` or at least one override in `customPeriods`.
-- Weekend entries require `replaceDay` to avoid empty weekend schedules.
-- Group scoping stays the same: `groupId` / `groupName` can be blank to apply to all groups.
+## Breaking Changes From Legacy Recovery System
 
-Admin endpoints `/admin/recovery-days` accept the same payload shape for create/update, and responses expose both `replaceDay` and `replacedDay` for backward compatibility.
+The old recovery-day model has been retired from current architecture.
 
-## Error Handling
+Removed/replaced concepts:
+- Legacy recovery pages
+- Legacy recovery endpoints
+- Legacy mixed response aliases (`customPeriods`, duplicated recovery wrappers)
 
-All endpoints follow standard HTTP status codes:
-- 200: Success
-- 400: Bad Request (invalid data)
-- 401: Unauthorized (invalid API key or credentials)
-- 403: Forbidden (invalid referer for admin endpoints)
-- 500: Internal Server Error
+Use date-override endpoints and canonical `/api/schedule/*` responses going forward.
 
-Error responses include a detail message:
-```json
-{
-  "detail": "Error message here"
-}
+## Troubleshooting
+
+### Error: psycopg2 OperationalError, local socket missing
+
+If startup tries to connect to local Postgres but you want SQLite:
+
+1. Ensure `.env` has:
+
+```env
+DB_ENGINE=sqlite
+SQLITE_PATH=dev.db
 ```
 
-# Planneriti Secure API
+2. Restart the server process.
 
-A FastAPI-based secure API with robust authentication and encrypted data storage.
+### Admin endpoint returns 403 from scripts/tools
 
-## Key Features
+Admin data routes enforce referer checks from schedule panel.
+Use `/admin/schedule-panel` UI for normal admin operations, or provide matching referer in trusted internal tooling.
 
-- Secure user registration and login with email verification
-- Password security using Argon2id with server-side pepper
-- Encrypted sensitive data storage using AES-GCM
-- JWT-based authentication
-- Cross-Origin Resource Sharing (CORS) support
+### OCR extracts wrong times
 
-## Environment Variables
+- Use clearer images with good contrast
+- Check confidence warning in UI
+- Review diff table before applying
+- Manually edit times in Date Editor before save
 
-Create a `.env` file in the root directory with the following variables:
+## Project Structure (High-Level)
 
-```
-# Database Configuration
-DB_NAME=your_db_name
-DB_USER=your_db_user
-DB_PASSWORD=your_db_password
-DB_HOST=localhost
-DB_PORT=5432
+- `app.py`: API app, middleware, route wiring, admin routes
+- `utils/schedule_utils.py`: schedule and date override domain logic, migration, effective schedule computation
+- `utils/db_utils.py`: SQLite/Postgres connection abstraction
+- `auth/signup.py`, `auth/login.py`: auth and account flows
+- `auth/encrypted_data.py`: encrypted storage endpoints
+- `templates/schedule_admin.html`: unified admin schedule console with OCR flow
 
-# Security
-SECRET_KEY=your_jwt_secret_key
-PEPPER_SECRET=your_pepper_string  # Server-side pepper for password enhancement
+## Version
 
-# Email (for verification)
-EMAIL_HOST=smtp.example.com
-EMAIL_PORT=587
-EMAIL_USER=your_email@example.com
-EMAIL_PASSWORD=your_email_password
-```
-
-## Setup and Installation
-
-1. **Clone the repository**:
-   ```
-   git clone https://github.com/yourusername/planneriti-server.git
-   cd planneriti-server
-   ```
-
-2. **Create a virtual environment**:
-   ```
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
-   ```
-
-3. **Install dependencies**:
-   ```
-   pip install -r requirements.txt
-   ```
-
-4. **Setup the PostgreSQL database**:
-   ```
-   # Create a database matching your DB_NAME in .env
-   createdb your_db_name
-   ```
-
-5. **Run the server**:
-   ```
-   uvicorn main:app --reload
-   ```
-
-## Testing the Encrypted Data Functionality
-
-### 1. Register a New User
-
-```bash
-curl -X POST "http://localhost:8000/auth/signup" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "email": "test@example.com",
-    "password": "SecurePassword123!",
-    "confirm_password": "SecurePassword123!"
-  }'
-```
-
-### 2. Verify the Email (Visit the link sent to your email)
-
-### 3. Log In to Get a JWT Token
-
-```bash
-curl -X POST "http://localhost:8000/auth/login" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "username": "test@example.com",
-    "password": "SecurePassword123!"
-  }'
-```
-
-Save the access_token from the response.
-
-### 4. Store Encrypted Data
-
-```bash
-curl -X POST "http://localhost:8000/secure/encrypt-data" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
-  -d '{
-    "data_label": "IDNP",
-    "plaintext": "1234567890123",
-    "password": "SecurePassword123!"
-  }'
-```
-
-### 5. List All Encrypted Data Labels
-
-```bash
-curl -X GET "http://localhost:8000/secure/list-encrypted-data" \
-  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
-```
-
-### 6. Retrieve and Decrypt Data
-
-```bash
-curl -X POST "http://localhost:8000/secure/decrypt-data" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
-  -d '{
-    "data_label": "IDNP",
-    "password": "SecurePassword123!"
-  }'
-```
-
-### 7. Delete Encrypted Data
-
-```bash
-curl -X DELETE "http://localhost:8000/secure/delete-encrypted-data/IDNP" \
-  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
-```
-
-## Testing with Postman or Frontend
-
-You can also test the API using Postman or by developing a simple frontend application. When testing:
-
-1. Register and verify a new user
-2. Obtain a JWT token by logging in
-3. Use the token in the Authorization header for all secure endpoints:
-   - `Authorization: Bearer YOUR_ACCESS_TOKEN`
-
-## Security Notes
-
-- All sensitive data is encrypted using AES-GCM with a key derived from the user's password
-- Each piece of sensitive data has its own encryption salt and nonce
-- The password must be provided again when encrypting or decrypting data
-- The server-side pepper adds an extra layer of security against database breaches
-- Password hashing uses Argon2id with secure parameters
-
-## Database Schema
-
-The system uses two main tables:
-
-1. **users**: Stores user authentication information
-2. **user_encrypted_data**: Stores encrypted sensitive information with references to users
+Current schedule API architecture version: `2.0.0`.

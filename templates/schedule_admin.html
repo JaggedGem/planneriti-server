@@ -3,644 +3,1021 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="auth" content="{{ auth_header }}">
-    <title>Schedule Management - PlannerITI</title>
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <title>Schedule Console - PlannerITI</title>
     <style>
         :root {
-            --bg-primary: #0d1117;
-            --bg-secondary: #161b22;
-            --panel: #1f2633;
-            --accent-color: #4cc9f0;
-            --accent-light: #72ddf7;
-            --text-primary: #e9eef7;
-            --text-secondary: #9fb3c8;
-            --success-color: #7ce7c4;
-            --error-color: #ff8ba7;
-            --border-radius: 12px;
-            --border: 1px solid rgba(255, 255, 255, 0.05);
+            --bg: #0d1117;
+            --panel: #1a2230;
+            --panel-soft: #202b3c;
+            --accent: #34c3ff;
+            --good: #39d4a7;
+            --warn: #f0c674;
+            --bad: #ff7f96;
+            --text: #e7edf8;
+            --muted: #a4b3c8;
+            --border: 1px solid rgba(255, 255, 255, 0.08);
+            --radius: 12px;
         }
 
         * {
+            box-sizing: border-box;
             margin: 0;
             padding: 0;
-            box-sizing: border-box;
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
         }
 
         body {
-            background: radial-gradient(circle at 15% 20%, rgba(76, 201, 240, 0.08), transparent 35%),
-                        radial-gradient(circle at 80% 10%, rgba(255, 139, 167, 0.1), transparent 30%),
-                        var(--bg-primary);
-            color: var(--text-primary);
-            min-height: 100vh;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            padding: 2.5rem 1.5rem 3rem;
+            background: radial-gradient(circle at 15% 20%, rgba(52, 195, 255, 0.08), transparent 35%),
+                radial-gradient(circle at 85% 10%, rgba(57, 212, 167, 0.08), transparent 30%),
+                var(--bg);
+            color: var(--text);
+            padding: 1.25rem;
         }
 
         .container {
-            width: 100%;
-            max-width: 1040px;
-            background: linear-gradient(145deg, rgba(31, 38, 51, 0.9), rgba(22, 27, 34, 0.95));
-            border-radius: 16px;
-            padding: 2rem;
-            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+            max-width: 1280px;
+            margin: 0 auto;
+            background: linear-gradient(145deg, rgba(26, 34, 48, 0.95), rgba(16, 22, 31, 0.95));
             border: var(--border);
-            backdrop-filter: blur(6px);
-            animation: fadeIn 0.45s ease-in-out;
+            border-radius: 16px;
+            padding: 1rem;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
         }
 
-        .top-bar {
+        .top {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 1.5rem;
-            gap: 1rem;
-        }
-
-        .pill {
-            padding: 0.5rem 0.9rem;
-            border-radius: 999px;
-            background: rgba(76, 201, 240, 0.12);
-            border: var(--border);
-            color: var(--accent-light);
-            font-weight: 600;
-            font-size: 0.9rem;
-        }
-
-        .top-actions {
-            display: flex;
-            gap: 0.6rem;
-        }
-
-        .ghost-btn {
-            padding: 0.55rem 0.95rem;
-            border-radius: 10px;
-            border: var(--border);
-            background: rgba(255, 255, 255, 0.04);
-            color: var(--text-primary);
-            cursor: pointer;
-            transition: all 0.2s ease;
-            font-weight: 600;
-        }
-
-        .ghost-btn:hover {
-            background: rgba(76, 201, 240, 0.12);
-            color: var(--accent-light);
-            transform: translateY(-1px);
-        }
-
-        header {
-            margin-bottom: 2rem;
-            text-align: center;
+            gap: 0.8rem;
+            margin-bottom: 0.9rem;
+            flex-wrap: wrap;
         }
 
         h1 {
-            font-size: 2.1rem;
-            margin-bottom: 0.5rem;
-            color: var(--text-primary);
-            letter-spacing: -0.01em;
-        }
-
-        h2 {
             font-size: 1.5rem;
-            margin: 1.5rem 0 1rem;
-            color: var(--text-primary);
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
         }
 
-        .subtitle {
-            color: var(--text-secondary);
-        }
-
-        .day-badge {
-            background-color: var(--accent-color);
-            color: white;
-            font-size: 0.8rem;
-            padding: 0.25rem 0.75rem;
-            border-radius: 20px;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-        }
-
-        .schedule-tabs {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-            gap: 0.6rem;
-            margin-bottom: 1.5rem;
-        }
-
-        .tab {
-            padding: 0.9rem 1.1rem;
-            background-color: rgba(255, 255, 255, 0.04);
-            border-radius: 12px;
-            cursor: pointer;
-            transition: all 0.2s;
-            text-transform: capitalize;
-            flex: 1;
-            text-align: center;
-            min-width: 100px;
-            border: var(--border);
-            font-weight: 700;
-            letter-spacing: 0.01em;
-        }
-
-        .tab:hover {
-            background-color: rgba(76, 201, 240, 0.08);
-            color: var(--accent-light);
-        }
-
-        .tab.active {
-            background: linear-gradient(135deg, var(--accent-color), var(--accent-light));
-            color: #0b1624;
-            border-color: transparent;
-        }
-
-        .schedule-form {
-            display: flex;
-            flex-direction: column;
-            gap: 1.5rem;
-        }
-
-        .day-schedule {
-            display: none;
-        }
-
-        .day-schedule.active {
-            display: block;
-            animation: fadeIn 0.3s ease-out;
-        }
-
-        .period-card {
-            background-color: rgba(255, 255, 255, 0.035);
-            border-radius: 14px;
-            padding: 1.25rem 1.4rem;
-            transition: all 0.2s ease;
-            margin-bottom: 0.9rem;
-            border: var(--border);
-        }
-
-        .period-card:hover {
-            background-color: rgba(255, 255, 255, 0.06);
-            transform: translateY(-2px);
-            border-color: rgba(76, 201, 240, 0.35);
-        }
-
-        .period-header {
-            font-weight: bold;
-            margin-bottom: 1rem;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .period-number {
-            padding: 0.35rem 0.9rem;
-            background: rgba(76, 201, 240, 0.16);
-            border-radius: 999px;
-            font-size: 0.95rem;
-            color: var(--accent-light);
-            border: var(--border);
-        }
-
-        .time-inputs {
-            display: flex;
-            gap: 1rem;
-            flex-wrap: wrap;
-        }
-
-        .time-group {
-            flex: 1;
-            min-width: 200px;
-        }
-
-        label {
-            display: block;
-            margin-bottom: 0.5rem;
-            color: var(--text-secondary);
+        .muted {
+            color: var(--muted);
             font-size: 0.9rem;
         }
 
-        input[type="time"] {
-            width: 100%;
-            padding: 0.85rem;
-            border: var(--border);
-            border-radius: 12px;
-            background-color: rgba(255, 255, 255, 0.03);
-            color: var(--text-primary);
-            font-size: 1rem;
-            outline: none;
-            transition: all 0.2s;
-        }
-
-        input[type="time"]:focus {
-            border-color: rgba(76, 201, 240, 0.5);
-            box-shadow: 0 0 0 3px rgba(76, 201, 240, 0.18);
-        }
-
-        .actions {
-            margin-top: 1.6rem;
-            display: flex;
-            justify-content: space-between;
-            gap: 1rem;
-            flex-wrap: wrap;
-        }
-
         .btn {
-            padding: 0.85rem 1.55rem;
             border: none;
-            border-radius: 12px;
-            font-size: 1rem;
+            border-radius: 10px;
+            padding: 0.6rem 0.9rem;
             font-weight: 700;
             cursor: pointer;
-            transition: all 0.18s;
-            letter-spacing: 0.01em;
+            transition: all 0.2s ease;
         }
 
-        .btn-primary {
-            background: linear-gradient(135deg, var(--accent-color), var(--accent-light));
-            color: #0b1624;
-            box-shadow: 0 10px 30px rgba(76, 201, 240, 0.25);
+        .btn:hover {
+            transform: translateY(-1px);
         }
 
-        .btn-primary:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 14px 34px rgba(76, 201, 240, 0.32);
+        .btn-accent {
+            background: linear-gradient(135deg, var(--accent), #75ddff);
+            color: #0f1d2b;
         }
 
-        .btn-reset {
-            background-color: rgba(255, 255, 255, 0.04);
+        .btn-good {
+            background: linear-gradient(135deg, var(--good), #8de8cd);
+            color: #11231d;
+        }
+
+        .btn-bad {
+            background: linear-gradient(135deg, var(--bad), #ffbcc8);
+            color: #270f15;
+        }
+
+        .btn-ghost {
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text);
             border: var(--border);
-            color: var(--text-secondary);
         }
 
-        .btn-reset:hover {
-            background-color: rgba(76, 201, 240, 0.08);
-            color: var(--accent-light);
-            border-color: rgba(76, 201, 240, 0.35);
+        .layout {
+            display: grid;
+            grid-template-columns: 1fr 1.2fr;
+            gap: 1rem;
         }
+
+        .panel {
+            background: rgba(255, 255, 255, 0.03);
+            border: var(--border);
+            border-radius: var(--radius);
+            padding: 0.85rem;
+        }
+
+        .panel h2 {
+            font-size: 1.05rem;
+            margin-bottom: 0.65rem;
+        }
+
+        .calendar-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 0.55rem;
+        }
+
+        .calendar-grid {
+            display: grid;
+            grid-template-columns: repeat(7, minmax(0, 1fr));
+            gap: 0.35rem;
+        }
+
+        .dow {
+            text-align: center;
+            color: var(--muted);
+            font-size: 0.8rem;
+            padding: 0.3rem 0;
+        }
+
+        .day {
+            background: rgba(255, 255, 255, 0.03);
+            border: var(--border);
+            border-radius: 8px;
+            min-height: 56px;
+            padding: 0.3rem;
+            cursor: pointer;
+            position: relative;
+        }
+
+        .day.selected {
+            border-color: rgba(52, 195, 255, 0.7);
+            box-shadow: 0 0 0 2px rgba(52, 195, 255, 0.2);
+        }
+
+        .day.inactive {
+            opacity: 0.4;
+        }
+
+        .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            position: absolute;
+            bottom: 6px;
+            right: 6px;
+        }
+
+        .dot.override { background: var(--good); }
+        .dot.weekend { background: var(--warn); }
+
+        .field-row {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.6rem;
+            margin-bottom: 0.6rem;
+        }
+
+        .field {
+            display: flex;
+            flex-direction: column;
+            gap: 0.3rem;
+        }
+
+        .field label {
+            color: var(--muted);
+            font-size: 0.82rem;
+        }
+
+        input, select, textarea {
+            width: 100%;
+            border: var(--border);
+            border-radius: 10px;
+            background: rgba(0, 0, 0, 0.2);
+            color: var(--text);
+            padding: 0.55rem 0.6rem;
+            outline: none;
+        }
+
+        textarea { min-height: 68px; resize: vertical; }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        th, td {
+            text-align: left;
+            padding: 0.45rem;
+            border-bottom: 1px solid rgba(255,255,255,0.08);
+            font-size: 0.88rem;
+        }
+
+        th { color: var(--muted); }
+
+        .toolbar {
+            display: flex;
+            gap: 0.45rem;
+            flex-wrap: wrap;
+            margin: 0.55rem 0;
+        }
+
+        .hidden { display: none !important; }
+
+        .ocr-preview {
+            border: var(--border);
+            border-radius: 10px;
+            overflow: hidden;
+            margin-top: 0.5rem;
+        }
+
+        .ocr-preview canvas {
+            width: 100%;
+            max-height: 280px;
+            object-fit: contain;
+            display: block;
+        }
+
+        .diff-bad { color: var(--bad); font-weight: 700; }
+        .diff-good { color: var(--good); font-weight: 700; }
 
         .notification {
             position: fixed;
-            top: 2rem;
-            right: 2rem;
-            padding: 1rem 1.5rem;
-            border-radius: 12px;
-            font-weight: 600;
-            opacity: 0;
-            transform: translateY(-10px);
-            transition: all 0.3s ease;
-            z-index: 100;
-            max-width: 320px;
-            box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
-            border: var(--border);
-        }
-
-        .notification.success {
-            background: linear-gradient(135deg, #42d7a5, #7ce7c4);
-            color: #0b1a1a;
-        }
-
-        .notification.error {
-            background: linear-gradient(135deg, #ff8296, #ffc2d0);
-            color: #2a0c14;
-        }
-
-        .notification.show {
-            opacity: 1;
-            transform: translateY(0);
-        }
-
-        .api-info {
-            margin-top: 2.5rem;
-            text-align: center;
-            color: var(--text-secondary);
-            font-size: 0.92rem;
-        }
-
-        .api-endpoints {
-            margin-top: 0.75rem;
-            display: flex;
-            flex-direction: column;
-            gap: 0.5rem;
-            align-items: center;
-        }
-
-        .api-endpoint {
-            display: inline-block;
-            padding: 0.55rem 1.1rem;
-            background-color: rgba(255, 255, 255, 0.04);
+            top: 16px;
+            right: 16px;
+            padding: 0.8rem 1rem;
             border-radius: 10px;
-            font-family: monospace;
-            border: var(--border);
+            font-weight: 700;
+            opacity: 0;
+            transform: translateY(-8px);
+            transition: all 0.2s ease;
+            z-index: 1000;
+            max-width: 360px;
         }
 
-        @keyframes fadeIn {
-            from {
-                opacity: 0;
-                transform: translateY(10px);
-            }
-            to {
-                opacity: 1;
-                transform: translateY(0);
-            }
-        }
+        .notification.show { opacity: 1; transform: translateY(0); }
+        .notification.success { background: linear-gradient(135deg, var(--good), #8de8cd); color: #11231d; }
+        .notification.error { background: linear-gradient(135deg, var(--bad), #ffbcc8); color: #280f14; }
 
-        @media (max-width: 720px) {
-            .container {
-                padding: 1.4rem;
-            }
-
-            .time-inputs {
-                flex-direction: column;
-                gap: 0.65rem;
-            }
-            
-            .actions {
-                flex-direction: column;
-            }
-            
-            .tab {
-                font-size: 0.95rem;
-                padding: 0.75rem 0.6rem;
-            }
-        }
-
-        .nav-links {
-            display: flex;
-            justify-content: space-between;
-            margin-top: 2rem;
-            padding-top: 1rem;
-            border-top: 1px solid rgba(255, 255, 255, 0.08);
-        }
-        
-        .btn-recovery {
-            background: linear-gradient(135deg, #6de39e, #3acfa0);
-            color: #0e1a16;
-            box-shadow: 0 12px 28px rgba(74, 222, 151, 0.28);
-        }
-        
-        .btn-recovery:hover {
-            transform: translateY(-2px);
+        @media (max-width: 1020px) {
+            .layout { grid-template-columns: 1fr; }
         }
     </style>
 </head>
 <body>
     <div class="container">
-        <div class="top-bar">
-            <span class="pill">PlannerITI Admin</span>
-            <div class="top-actions">
-                <button onclick="navigateToPanel('/admin/recovery-days-panel')" class="ghost-btn">Recovery Days</button>
-                <button onclick="window.location.reload()" class="ghost-btn">Refresh</button>
+        <div class="top">
+            <div>
+                <h1>Schedule Console</h1>
+                <p class="muted">Single source of truth for date overrides.</p>
+            </div>
+            <div class="toolbar">
+                <button class="btn btn-ghost" id="logout-btn">Logout</button>
+                <button class="btn btn-ghost" id="refresh-btn">Refresh</button>
             </div>
         </div>
 
-        <header>
-            <h1>Schedule Management</h1>
-            <p class="subtitle">Configure custom time periods for each day of your school schedule</p>
-            <p class="subtitle" style="font-size: 0.85rem; margin-top: 0.5rem; color: var(--text-secondary);">
-                💡 Tip: Leave both start and end times empty to remove a period from the schedule
-            </p>
-        </header>
+        <div class="layout">
+            <section class="panel">
+                <h2>Calendar</h2>
+                <div class="calendar-head">
+                    <button class="btn btn-ghost" id="prev-month">Prev</button>
+                    <strong id="month-label"></strong>
+                    <button class="btn btn-ghost" id="next-month">Next</button>
+                </div>
+                <div class="calendar-grid" id="calendar-grid"></div>
+            </section>
 
-        <div class="schedule-tabs">
-            <div class="tab active" data-day="monday">Monday</div>
-            <div class="tab" data-day="tuesday">Tuesday</div>
-            <div class="tab" data-day="wednesday">Wednesday</div>
-            <div class="tab" data-day="thursday">Thursday</div>
-            <div class="tab" data-day="friday">Friday</div>
-        </div>
-
-        {% for day in ["monday", "tuesday", "wednesday", "thursday", "friday"] %}
-        <div id="{{ day }}-schedule" class="day-schedule {% if day == 'monday' %}active{% endif %}">
-            <h2>
-                <span>{{ day.capitalize() }} Schedule</span>
-                <span class="day-badge">{{ day[:3].upper() }}</span>
-            </h2>
-            <form id="{{ day }}Form" class="schedule-form">
-                {% for period in schedule[day] %}
-                <div class="period-card">
-                    <div class="period-header">
-                        <span>Period</span>
-                        <span class="period-number">{{ period.period }}</span>
+            <section class="panel">
+                <h2>Date Editor</h2>
+                <div class="field-row">
+                    <div class="field">
+                        <label>Date</label>
+                        <input type="date" id="selected-date">
                     </div>
-                    <div class="time-inputs">
-                        <div class="time-group">
-                            <label for="{{ day }}_start{{ period.period }}">Start Time</label>
-                            <input type="time" id="{{ day }}_start{{ period.period }}" 
-                                name="{{ day }}_start{{ period.period }}" 
-                                value="{{ period.starttime }}">
-                        </div>
-                        <div class="time-group">
-                            <label for="{{ day }}_end{{ period.period }}">End Time</label>
-                            <input type="time" id="{{ day }}_end{{ period.period }}" 
-                                name="{{ day }}_end{{ period.period }}" 
-                                value="{{ period.endtime }}">
-                        </div>
+                    <div class="field">
+                        <label>Mode</label>
+                        <select id="mode-select">
+                            <option value="times_override">Times Override</option>
+                            <option value="weekday_replace">Weekday Replace</option>
+                        </select>
                     </div>
                 </div>
-                {% endfor %}
-
-                <div class="actions">
-                    <button type="button" class="btn btn-reset" data-action="reset" data-day="{{ day }}">
-                        Reset {{ day.capitalize() }} Schedule
-                    </button>
-                    <button type="submit" class="btn btn-primary">Save {{ day.capitalize() }} Schedule</button>
+                <div class="field-row">
+                    <div class="field" id="replace-weekday-field">
+                        <label>Replace With Weekday</label>
+                        <select id="replace-weekday">
+                            <option value="monday">Monday</option>
+                            <option value="tuesday">Tuesday</option>
+                            <option value="wednesday">Wednesday</option>
+                            <option value="thursday">Thursday</option>
+                            <option value="friday">Friday</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Source</label>
+                        <select id="source-select">
+                            <option value="manual">Manual</option>
+                            <option value="ocr">OCR</option>
+                            <option value="import">Import</option>
+                        </select>
+                    </div>
                 </div>
-            </form>
-        </div>
-        {% endfor %}
+                <div class="field">
+                    <label>Reason</label>
+                    <textarea id="reason-input" placeholder="Optional"></textarea>
+                </div>
 
-        <div class="api-info">
-            <p>The complete schedule can be accessed via this API endpoint:</p>
-            <div class="api-endpoints">
-                <span class="api-endpoint">/api/schedule</span>
-            </div>
-        </div>
-        
-        <div class="nav-links">
-            <button onclick="navigateToPanel('/admin/recovery-days-panel')" class="btn btn-recovery">Recovery Days Management</button>
+                <div id="times-editor">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Start</th>
+                                <th>End</th>
+                                <th>Use</th>
+                            </tr>
+                        </thead>
+                        <tbody id="periods-body"></tbody>
+                    </table>
+                    <div class="toolbar">
+                        <button class="btn btn-ghost" id="add-row">Add Row</button>
+                        <button class="btn btn-ghost" id="copy-weekday-default">Copy Weekday Default</button>
+                        <button class="btn btn-ghost" id="duplicate-prev">Duplicate Previous Day</button>
+                    </div>
+                </div>
+
+                <div class="toolbar">
+                    <button class="btn btn-accent" id="save-btn">Save</button>
+                    <button class="btn btn-bad" id="delete-btn">Delete Override</button>
+                </div>
+            </section>
+
+            <section class="panel">
+                <h2>OCR Import</h2>
+                <div class="field">
+                    <label>Image</label>
+                    <input type="file" id="ocr-file" accept="image/*">
+                </div>
+                <div class="toolbar">
+                    <button class="btn btn-accent" id="ocr-run">Process OCR</button>
+                    <button class="btn btn-good" id="ocr-apply" disabled>Apply Accepted Rows</button>
+                </div>
+                <p class="muted" id="ocr-status"></p>
+                <div class="ocr-preview hidden" id="ocr-preview"><canvas id="ocr-canvas"></canvas></div>
+                <table id="ocr-diff-table" class="hidden">
+                    <thead>
+                        <tr><th>Use</th><th>#</th><th>Current</th><th>Detected</th></tr>
+                    </thead>
+                    <tbody id="ocr-diff-body"></tbody>
+                </table>
+            </section>
+
+            <section class="panel" style="grid-column: 1 / -1;">
+                <h2>Overrides Management</h2>
+                <div class="field-row">
+                    <div class="field"><label>Start Date</label><input type="date" id="filter-start"></div>
+                    <div class="field"><label>End Date</label><input type="date" id="filter-end"></div>
+                </div>
+                <div class="field-row">
+                    <div class="field"><label>Search</label><input type="text" id="filter-q" placeholder="Reason or group"></div>
+                    <div class="field"><label>Active</label>
+                        <select id="filter-active">
+                            <option value="">All</option>
+                            <option value="true">Active</option>
+                            <option value="false">Inactive</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="toolbar">
+                    <button class="btn btn-ghost" id="apply-filters">Apply Filters</button>
+                    <button class="btn btn-bad" id="bulk-delete">Bulk Delete</button>
+                    <button class="btn btn-good" id="bulk-activate">Bulk Activate</button>
+                    <button class="btn btn-ghost" id="bulk-deactivate">Bulk Deactivate</button>
+                </div>
+                <table>
+                    <thead>
+                        <tr>
+                            <th><input type="checkbox" id="check-all"></th>
+                            <th>Date</th>
+                            <th>Mode</th>
+                            <th>Reason</th>
+                            <th>Active</th>
+                            <th>Updated</th>
+                        </tr>
+                    </thead>
+                    <tbody id="overrides-body"></tbody>
+                </table>
+                <div class="toolbar">
+                    <button class="btn btn-ghost" id="page-prev">Prev</button>
+                    <span id="page-info" class="muted"></span>
+                    <button class="btn btn-ghost" id="page-next">Next</button>
+                </div>
+            </section>
         </div>
     </div>
 
     <div id="notification" class="notification"></div>
 
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
     <script>
-        // Check authentication status immediately
-        if (!sessionStorage.getItem('adminCredentials')) {
-            window.location.href = '/admin/login';
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+        const modeSelect = document.getElementById('mode-select');
+        const replaceWeekdayField = document.getElementById('replace-weekday-field');
+        const selectedDateInput = document.getElementById('selected-date');
+        const periodsBody = document.getElementById('periods-body');
+        const notification = document.getElementById('notification');
+        const monthLabel = document.getElementById('month-label');
+        const calendarGrid = document.getElementById('calendar-grid');
+
+        let currentMonth = new Date();
+        let overridesIndex = new Set();
+        let overridesIndexAll = new Set();
+        let listPage = 1;
+        let listTotalPages = 1;
+        let ocrDetectedRows = [];
+
+        function showNotification(msg, type) {
+            notification.textContent = msg;
+            notification.className = `notification ${type} show`;
+            setTimeout(() => {
+                notification.className = 'notification';
+            }, 3500);
         }
 
-        // Function to navigate between admin panels with Authorization header
-        async function navigateToPanel(url) {
-            const credentials = sessionStorage.getItem('adminCredentials');
-            if (!credentials) {
-                window.location.href = '/admin/login';
+        function parseTime24(raw) {
+            if (!raw) return null;
+            let s = String(raw).replace(/\s+/g, '').replace(',', ':').replace('.', ':');
+            if (/^\d{3,4}$/.test(s)) s = `${s.slice(0, s.length - 2)}:${s.slice(-2)}`;
+            const m = s.match(/^(\d{1,2}):(\d{2})$/);
+            if (!m) return null;
+            const hh = Number.parseInt(m[1], 10);
+            const mm = Number.parseInt(m[2], 10);
+            if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+            return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+        }
+
+        function minutesOf(v) {
+            const t = parseTime24(v);
+            if (!t) return null;
+            const [h, m] = t.split(':').map(Number);
+            return h * 60 + m;
+        }
+
+        function isoDate(d) {
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+
+        function weekdayName(d) {
+            return d.toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase();
+        }
+
+        function setModeUi() {
+            const isTimes = modeSelect.value === 'times_override';
+            document.getElementById('times-editor').classList.toggle('hidden', !isTimes);
+            replaceWeekdayField.classList.toggle('hidden', isTimes);
+        }
+
+        function addPeriodRow(index, start = '', end = '', enabled = true) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td>${index + 1}</td>
+                <td><input type="time" class="p-start" value="${start}"></td>
+                <td><input type="time" class="p-end" value="${end}"></td>
+                <td><input type="checkbox" class="p-use" ${enabled ? 'checked' : ''}></td>
+            `;
+            periodsBody.appendChild(tr);
+        }
+
+        function renderPeriods(rows) {
+            periodsBody.innerHTML = '';
+            if (!rows || rows.length === 0) {
+                for (let i = 0; i < 5; i++) addPeriodRow(i);
                 return;
             }
-            
-            try {
-                const response = await fetch(url, {
-                    method: 'GET',
-                    headers: {
-                        'Authorization': `Basic ${credentials}`
-                    },
-                    redirect: 'follow'
-                });
-                
-                if (response.ok) {
-                    const html = await response.text();
-                    document.open();
-                    document.write(html);
-                    document.close();
-                    window.history.pushState({}, '', url);
-                } else if (response.status === 401 || response.status === 303) {
-                    sessionStorage.removeItem('adminCredentials');
-                    window.location.href = '/admin/login';
-                } else {
-                    alert('Failed to navigate to panel');
-                }
-            } catch (error) {
-                console.error('Navigation error:', error);
-                alert('An error occurred during navigation');
-            }
+            rows.forEach((r, idx) => addPeriodRow(idx, r.start || '', r.end || '', true));
         }
 
-        document.addEventListener('DOMContentLoaded', () => {
-            const tabs = document.querySelectorAll('.tab');
-            const daySchedules = document.querySelectorAll('.day-schedule');
-            const resetButtons = document.querySelectorAll('[data-action="reset"]');
-            const notification = document.getElementById('notification');
-            const days = ["monday", "tuesday", "wednesday", "thursday", "friday"];
-            
-            // Use stored credentials for authentication
-            const authHeader = `Basic ${sessionStorage.getItem('adminCredentials')}`;
-            
-            // Handle 401 responses globally
-            const handleUnauthorized = () => {
-                sessionStorage.removeItem('adminCredentials');
+        function collectPeriodPayload() {
+            const rows = Array.from(periodsBody.querySelectorAll('tr'));
+            const payload = [];
+            for (let i = 0; i < rows.length; i++) {
+                const start = rows[i].querySelector('.p-start').value;
+                const end = rows[i].querySelector('.p-end').value;
+                const use = rows[i].querySelector('.p-use').checked;
+                if (!use && !start && !end) continue;
+                if (!start || !end) throw new Error(`Row ${i + 1} must have both start and end`);
+                const ns = parseTime24(start);
+                const ne = parseTime24(end);
+                if (!ns || !ne) throw new Error(`Row ${i + 1} invalid 24h time`);
+                if (minutesOf(ns) >= minutesOf(ne)) throw new Error(`Row ${i + 1} start must be before end`);
+                payload.push({ index: i, start: ns, end: ne });
+            }
+            return payload;
+        }
+
+        async function api(path, options = {}) {
+            const res = await fetch(path, {
+                ...options,
+                credentials: 'same-origin',
+                headers: {
+                    ...(options.headers || {}),
+                    ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
+                    'Content-Type': options.body ? 'application/json' : (options.headers || {})['Content-Type']
+                }
+            });
+            if (res.status === 401 || res.status === 403) {
                 window.location.href = '/admin/login';
+                return null;
+            }
+            return res;
+        }
+
+        async function loadDate(dateStr) {
+            selectedDateInput.value = dateStr;
+            const pub = await fetch(`/api/schedule/date/${encodeURIComponent(dateStr)}`);
+            if (!pub.ok) {
+                showNotification('Failed to load schedule for date', 'error');
+                return;
+            }
+            const data = await pub.json();
+            renderPeriods(data.schedule || []);
+
+            if (!overridesIndexAll.has(dateStr)) {
+                modeSelect.value = 'times_override';
+                document.getElementById('reason-input').value = '';
+                document.getElementById('replace-weekday').value = 'monday';
+                document.getElementById('source-select').value = 'manual';
+                setModeUi();
+                return;
+            }
+
+            const adminRes = await api(`/admin/date-overrides/${encodeURIComponent(dateStr)}?group_id=`);
+            if (adminRes && adminRes.ok) {
+                const override = await adminRes.json();
+                modeSelect.value = override.mode;
+                document.getElementById('reason-input').value = override.reason || '';
+                document.getElementById('replace-weekday').value = override.replaceWeekday || 'monday';
+                document.getElementById('source-select').value = override.source || 'manual';
+                if (override.mode === 'times_override') {
+                    renderPeriods(override.periods || []);
+                }
+            } else {
+                modeSelect.value = 'times_override';
+                document.getElementById('reason-input').value = '';
+                document.getElementById('replace-weekday').value = 'monday';
+                document.getElementById('source-select').value = 'manual';
+            }
+            setModeUi();
+        }
+
+        async function saveDateOverride() {
+            const dateStr = selectedDateInput.value;
+            if (!dateStr) {
+                showNotification('Select a date first', 'error');
+                return;
+            }
+
+            const payload = {
+                mode: modeSelect.value,
+                reason: document.getElementById('reason-input').value.trim(),
+                replaceWeekday: document.getElementById('replace-weekday').value,
+                periods: [],
+                groupId: '',
+                groupName: '',
+                isActive: true,
+                source: document.getElementById('source-select').value
             };
 
-            // Tab handling
-            tabs.forEach(tab => {
-                tab.addEventListener('click', () => {
-                    // Update active tab
-                    tabs.forEach(t => t.classList.remove('active'));
-                    tab.classList.add('active');
-                    
-                    // Show selected day schedule
-                    const day = tab.dataset.day;
-                    daySchedules.forEach(schedule => {
-                        schedule.classList.remove('active');
-                    });
-                    document.getElementById(`${day}-schedule`).classList.add('active');
-                });
-            });
-            
-            // Form submissions - now collect all days' data
-            days.forEach(day => {
-                const form = document.getElementById(`${day}Form`);
-                form.addEventListener('submit', async (e) => {
-                    e.preventDefault();
-                    
-                    // Collect data from all days
-                    const completeSchedule = {};
-                    days.forEach(d => {
-                        const periods = [];
-                        for (let i = 0; i < 5; i++) {
-                            const startTime = document.getElementById(`${d}_start${i}`).value;
-                            const endTime = document.getElementById(`${d}_end${i}`).value;
-                            
-                            // Only include periods where both start and end times are filled
-                            // If either time is empty, the period is excluded
-                            if (startTime && endTime) {
-                                periods.push({
-                                    period: i,
-                                    starttime: startTime,
-                                    endtime: endTime
-                                });
-                            }
-                        }
-                        completeSchedule[d] = periods;
-                    });
-
-                    try {
-                        const response = await fetch('/admin/schedule', {
-                            method: 'POST',
-                            headers: {
-                                'Content-Type': 'application/json',
-                                'Authorization': authHeader // Include auth header
-                            },
-                            body: JSON.stringify({
-                                schedule: completeSchedule
-                            })
-                        });
-
-                        if (response.ok) {
-                            showNotification('Complete schedule updated successfully!', 'success');
-                        } else if (response.status === 401) {
-                            handleUnauthorized();
-                        } else {
-                            const data = await response.json();
-                            showNotification(data.detail || 'Failed to update schedule', 'error');
-                        }
-                    } catch (error) {
-                        showNotification('An error occurred, please try again', 'error');
-                        console.error(error);
-                    }
-                });
-            });
-
-            // Reset button now resets the complete schedule
-            resetButtons.forEach(button => {
-                button.addEventListener('click', async () => {
-                    try {
-                        const response = await fetch('/admin/schedule/reset', {
-                            method: 'POST',
-                            headers: {
-                                'Authorization': authHeader // Include auth header
-                            }
-                        });
-
-                        if (response.ok) {
-                            const data = await response.json();
-                            // Update all days with the new schedule
-                            days.forEach(day => {
-                                updateDayFormValues(day, data.schedule[day]);
-                            });
-                            showNotification('Complete schedule reset to default!', 'success');
-                        } else if (response.status === 401) {
-                            handleUnauthorized();
-                        } else {
-                            showNotification('Failed to reset schedule', 'error');
-                        }
-                    } catch (error) {
-                        showNotification('An error occurred, please try again', 'error');
-                        console.error(error);
-                    }
-                });
-            });
-
-            function updateDayFormValues(day, periods) {
-                periods.forEach(period => {
-                    document.getElementById(`${day}_start${period.period}`).value = period.starttime;
-                    document.getElementById(`${day}_end${period.period}`).value = period.endtime;
-                });
+            if (payload.mode === 'times_override') {
+                payload.periods = collectPeriodPayload();
             }
 
-            function showNotification(message, type) {
-                notification.textContent = message;
-                notification.className = `notification ${type} show`;
-                
-                setTimeout(() => {
-                    notification.className = 'notification';
-                }, 4000);
+            const res = await api(`/admin/date-overrides/${encodeURIComponent(dateStr)}`, {
+                method: 'PUT',
+                body: JSON.stringify(payload)
+            });
+
+            if (!res) return;
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({ detail: 'Save failed' }));
+                showNotification(err.detail || 'Save failed', 'error');
+                return;
             }
-        });
+
+            showNotification('Override saved', 'success');
+            await refreshOverridesIndex();
+            await loadOverridesList();
+            renderCalendar(currentMonth);
+        }
+
+        async function deleteDateOverride() {
+            const dateStr = selectedDateInput.value;
+            if (!dateStr) return;
+            if (!confirm(`Delete override for ${dateStr}?`)) return;
+
+            const res = await api(`/admin/date-overrides/${encodeURIComponent(dateStr)}?group_id=`, { method: 'DELETE' });
+            if (!res) return;
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({ detail: 'Delete failed' }));
+                showNotification(err.detail || 'Delete failed', 'error');
+                return;
+            }
+            showNotification('Override deleted', 'success');
+            await refreshOverridesIndex();
+            await loadDate(dateStr);
+            await loadOverridesList();
+            renderCalendar(currentMonth);
+        }
+
+        async function loadDefaultForSelectedWeekday() {
+            const dateStr = selectedDateInput.value;
+            if (!dateStr) return;
+            const d = new Date(`${dateStr}T00:00:00`);
+            const weekday = weekdayName(d);
+            const res = await fetch('/api/schedule/default');
+            if (!res.ok) return;
+            const data = await res.json();
+            const rows = (data.days && data.days[weekday]) || [];
+            renderPeriods(rows);
+        }
+
+        async function duplicatePreviousDay() {
+            const dateStr = selectedDateInput.value;
+            if (!dateStr) return;
+            const d = new Date(`${dateStr}T00:00:00`);
+            d.setDate(d.getDate() - 1);
+            const prev = isoDate(d);
+            const res = await fetch(`/api/schedule/date/${encodeURIComponent(prev)}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            renderPeriods(data.schedule || []);
+        }
+
+        async function refreshOverridesIndex(monthDate = currentMonth) {
+            const start = new Date(monthDate.getFullYear(), monthDate.getMonth(), 1);
+            const end = new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 0);
+            const q = `/admin/date-overrides?start_date=${isoDate(start)}&end_date=${isoDate(end)}&page=1&page_size=100`;
+            const res = await api(q);
+            if (!res || !res.ok) {
+                overridesIndex = new Set();
+                overridesIndexAll = new Set();
+                return;
+            }
+            const data = await res.json();
+            overridesIndexAll = new Set((data.items || []).map(i => i.date));
+            overridesIndex = new Set((data.items || []).filter(i => i.isActive).map(i => i.date));
+        }
+
+        function renderCalendar(monthDate) {
+            const year = monthDate.getFullYear();
+            const month = monthDate.getMonth();
+            monthLabel.textContent = monthDate.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+
+            calendarGrid.innerHTML = '';
+            ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].forEach((n) => {
+                const div = document.createElement('div');
+                div.className = 'dow';
+                div.textContent = n;
+                calendarGrid.appendChild(div);
+            });
+
+            const first = new Date(year, month, 1);
+            const last = new Date(year, month + 1, 0);
+            const leading = (first.getDay() + 6) % 7;
+
+            const cells = [];
+            for (let i = leading; i > 0; i--) cells.push(new Date(year, month, 1 - i));
+            for (let i = 1; i <= last.getDate(); i++) cells.push(new Date(year, month, i));
+            while (cells.length % 7 !== 0) cells.push(new Date(year, month + 1, cells.length - (leading + last.getDate()) + 1));
+
+            const selected = selectedDateInput.value;
+            cells.forEach((d) => {
+                const ds = isoDate(d);
+                const inMonth = d.getMonth() === month;
+                const dayEl = document.createElement('div');
+                dayEl.className = `day ${inMonth ? '' : 'inactive'} ${selected === ds ? 'selected' : ''}`;
+                dayEl.innerHTML = `<div>${d.getDate()}</div>`;
+
+                if (overridesIndex.has(ds)) {
+                    const dot = document.createElement('span');
+                    dot.className = 'dot override';
+                    dayEl.appendChild(dot);
+                } else if (d.getDay() === 0 || d.getDay() === 6) {
+                    const dot = document.createElement('span');
+                    dot.className = 'dot weekend';
+                    dayEl.appendChild(dot);
+                }
+
+                dayEl.onclick = async () => {
+                    await loadDate(ds);
+                    renderCalendar(currentMonth);
+                };
+                calendarGrid.appendChild(dayEl);
+            });
+        }
+
+        function normalizeText(v) {
+            return (v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        }
+
+        function parseDateFromText(raw) {
+            const text = normalizeText(raw);
+            const months = {
+                ianuarie: 1, februarie: 2, martie: 3, aprilie: 4, mai: 5, iunie: 6,
+                iulie: 7, august: 8, septembrie: 9, octombrie: 10, noiembrie: 11, decembrie: 12
+            };
+            const rx = new RegExp(`(\\d{1,2})\\s+(${Object.keys(months).join('|')})\\s+(20\\d{2})`, 'i');
+            const m = text.match(rx);
+            if (m) {
+                return `${m[3]}-${String(months[m[2]]).padStart(2, '0')}-${String(Number(m[1])).padStart(2, '0')}`;
+            }
+            const n = text.match(/(\d{1,2})[.\/-](\d{1,2})[.\/-](20\d{2})/);
+            if (n) return `${n[3]}-${String(Number(n[2])).padStart(2, '0')}-${String(Number(n[1])).padStart(2, '0')}`;
+            return null;
+        }
+
+        function parsePeriodsFromText(raw) {
+            const text = normalizeText(raw).replace(/—|–/g, '-');
+            const periods = [];
+            const rx = /\b([ivxlcdm]{1,6}|\d{1,2})\s*(?:per|ora)?\.?\s*([0-2]?\d(?:[:.\s]?[0-5]\d))\s*-\s*([0-2]?\d(?:[:.\s]?[0-5]\d))/gi;
+            let m;
+            while ((m = rx.exec(text)) !== null) {
+                const s = parseTime24(m[2]);
+                const e = parseTime24(m[3]);
+                if (!s || !e) continue;
+                periods.push({ index: periods.length, start: s, end: e });
+            }
+            if (periods.length) return periods;
+            const fr = /([0-2]?\d(?:[:.\s]?[0-5]\d))\s*-\s*([0-2]?\d(?:[:.\s]?[0-5]\d))/g;
+            while ((m = fr.exec(text)) !== null) {
+                const s = parseTime24(m[1]);
+                const e = parseTime24(m[2]);
+                if (!s || !e) continue;
+                periods.push({ index: periods.length, start: s, end: e });
+            }
+            return periods;
+        }
+
+        async function preprocessImage(file) {
+            const dataUrl = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = reject;
+                reader.readAsDataURL(file);
+            });
+            const img = await new Promise((resolve, reject) => {
+                const i = new Image();
+                i.onload = () => resolve(i);
+                i.onerror = reject;
+                i.src = dataUrl;
+            });
+            const maxW = 1300;
+            const scale = img.width > maxW ? maxW / img.width : 1;
+            const w = Math.round(img.width * scale);
+            const h = Math.round(img.height * scale);
+            const canvas = document.createElement('canvas');
+            canvas.width = w; canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            return canvas.toDataURL('image/png');
+        }
+
+        function drawDetectedRegions(imageDataUrl, words) {
+            const canvas = document.getElementById('ocr-canvas');
+            const img = new Image();
+            img.onload = () => {
+                canvas.width = img.width;
+                canvas.height = img.height;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0);
+                ctx.strokeStyle = '#f0c674';
+                ctx.fillStyle = 'rgba(240,198,116,0.18)';
+                ctx.lineWidth = 2;
+                (words || []).forEach((w) => {
+                    const t = normalizeText(w.text || '');
+                    if (!/per\.?|\d{1,2}[:.]\d{2}/.test(t)) return;
+                    const b = w.bbox;
+                    if (!b) return;
+                    ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+                    ctx.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+                });
+            };
+            img.src = imageDataUrl;
+        }
+
+        function renderOcrDiff(currentRows, detectedRows) {
+            const table = document.getElementById('ocr-diff-table');
+            const body = document.getElementById('ocr-diff-body');
+            body.innerHTML = '';
+            const maxLen = Math.max(currentRows.length, detectedRows.length);
+            for (let i = 0; i < maxLen; i++) {
+                const cur = currentRows[i];
+                const det = detectedRows[i];
+                if (!det) continue;
+                const curTxt = cur ? `${cur.start || ''}-${cur.end || ''}` : '-';
+                const detTxt = `${det.start}-${det.end}`;
+                const changed = !cur || cur.start !== det.start || cur.end !== det.end;
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td><input type="checkbox" class="ocr-use" data-index="${i}" checked></td>
+                    <td>${i + 1}</td>
+                    <td class="${changed ? 'diff-bad' : ''}">${curTxt}</td>
+                    <td class="${changed ? 'diff-good' : ''}">${detTxt}</td>
+                `;
+                body.appendChild(tr);
+            }
+            table.classList.remove('hidden');
+            document.getElementById('ocr-apply').disabled = false;
+        }
+
+        async function runOcr() {
+            const file = document.getElementById('ocr-file').files[0];
+            if (!file) { showNotification('Select an image first', 'error'); return; }
+            if (typeof Tesseract === 'undefined') { showNotification('OCR library unavailable', 'error'); return; }
+
+            const status = document.getElementById('ocr-status');
+            const preview = document.getElementById('ocr-preview');
+            status.textContent = 'Preparing image...';
+            preview.classList.add('hidden');
+
+            const preprocessed = await preprocessImage(file);
+            const result = await Tesseract.recognize(preprocessed, 'ron+eng', {
+                logger: (m) => {
+                    if (m.status === 'recognizing text') {
+                        status.textContent = `Recognizing text... ${Math.round((m.progress || 0) * 100)}%`;
+                    }
+                }
+            });
+
+            const text = result.data.text || '';
+            const date = parseDateFromText(text);
+            const periods = parsePeriodsFromText(text);
+            if (!date || periods.length === 0) {
+                showNotification('OCR could not detect date/times clearly', 'error');
+                return;
+            }
+            const confidence = result.data.confidence || 0;
+            status.textContent = confidence < 55
+                ? `Low confidence ${confidence.toFixed(1)}%. Review carefully.`
+                : `OCR confidence ${confidence.toFixed(1)}%`;
+
+            drawDetectedRegions(preprocessed, result.data.words || []);
+            preview.classList.remove('hidden');
+            selectedDateInput.value = date;
+
+            const currentRows = collectPeriodPayload().concat([]);
+            ocrDetectedRows = periods;
+            renderOcrDiff(currentRows, periods);
+        }
+
+        function applyOcrAcceptedRows() {
+            if (!ocrDetectedRows.length) return;
+            const selected = Array.from(document.querySelectorAll('.ocr-use:checked')).map((c) => Number(c.dataset.index));
+            const finalRows = ocrDetectedRows.filter((_, idx) => selected.includes(idx));
+            renderPeriods(finalRows);
+            document.getElementById('source-select').value = 'ocr';
+            showNotification('Applied OCR rows to editor', 'success');
+        }
+
+        async function loadOverridesList() {
+            const start = document.getElementById('filter-start').value;
+            const end = document.getElementById('filter-end').value;
+            const q = document.getElementById('filter-q').value.trim();
+            const active = document.getElementById('filter-active').value;
+            const parts = [`page=${listPage}`, `page_size=20`, `sort=date_desc`];
+            if (start) parts.push(`start_date=${encodeURIComponent(start)}`);
+            if (end) parts.push(`end_date=${encodeURIComponent(end)}`);
+            if (q) parts.push(`q=${encodeURIComponent(q)}`);
+            if (active) parts.push(`is_active=${active}`);
+
+            const res = await api(`/admin/date-overrides?${parts.join('&')}`);
+            if (!res || !res.ok) {
+                showNotification('Failed to load overrides list', 'error');
+                return;
+            }
+
+            const data = await res.json();
+            listTotalPages = data.totalPages || 1;
+            document.getElementById('page-info').textContent = `Page ${data.page} / ${data.totalPages}`;
+
+            const body = document.getElementById('overrides-body');
+            body.innerHTML = '';
+            (data.items || []).forEach((item) => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td><input type="checkbox" class="row-check" data-date="${item.date}"></td>
+                    <td><button class="btn btn-ghost open-date" data-date="${item.date}">${item.date}</button></td>
+                    <td>${item.mode}</td>
+                    <td>${item.reason || ''}</td>
+                    <td>${item.isActive ? 'Yes' : 'No'}</td>
+                    <td>${item.updatedAt || '-'}</td>
+                `;
+                body.appendChild(tr);
+            });
+
+            document.querySelectorAll('.open-date').forEach((btn) => {
+                btn.onclick = async () => {
+                    await loadDate(btn.dataset.date);
+                    currentMonth = new Date(`${btn.dataset.date}T00:00:00`);
+                    await refreshOverridesIndex();
+                    renderCalendar(currentMonth);
+                };
+            });
+        }
+
+        function selectedListDates() {
+            return Array.from(document.querySelectorAll('.row-check:checked')).map((c) => c.dataset.date);
+        }
+
+        async function bulkDelete() {
+            const dates = selectedListDates();
+            if (!dates.length) return;
+            const res = await api('/admin/date-overrides/bulk-delete', {
+                method: 'POST',
+                body: JSON.stringify({ dates, groupId: '' })
+            });
+            if (!res || !res.ok) {
+                showNotification('Bulk delete failed', 'error');
+                return;
+            }
+            showNotification('Bulk delete completed', 'success');
+            await refreshOverridesIndex();
+            await loadOverridesList();
+            renderCalendar(currentMonth);
+        }
+
+        async function bulkActive(isActive) {
+            const dates = selectedListDates();
+            if (!dates.length) return;
+            const res = await api('/admin/date-overrides/bulk-active', {
+                method: 'POST',
+                body: JSON.stringify({ dates, groupId: '', isActive })
+            });
+            if (!res || !res.ok) {
+                showNotification('Bulk active update failed', 'error');
+                return;
+            }
+            showNotification('Bulk active update completed', 'success');
+            await refreshOverridesIndex();
+            await loadOverridesList();
+            renderCalendar(currentMonth);
+        }
+
+        async function renderInitial() {
+            const today = new Date();
+            const todayIso = isoDate(today);
+            selectedDateInput.value = todayIso;
+            setModeUi();
+            await refreshOverridesIndex();
+            renderCalendar(currentMonth);
+            await loadDate(todayIso);
+            await loadOverridesList();
+        }
+
+        document.getElementById('refresh-btn').onclick = () => window.location.reload();
+        document.getElementById('logout-btn').onclick = async () => {
+            await fetch('/admin/logout', { method: 'POST' });
+            window.location.href = '/admin/login';
+        };
+
+        modeSelect.onchange = setModeUi;
+        document.getElementById('save-btn').onclick = saveDateOverride;
+        document.getElementById('delete-btn').onclick = deleteDateOverride;
+        document.getElementById('add-row').onclick = () => addPeriodRow(periodsBody.querySelectorAll('tr').length);
+        document.getElementById('copy-weekday-default').onclick = loadDefaultForSelectedWeekday;
+        document.getElementById('duplicate-prev').onclick = duplicatePreviousDay;
+        document.getElementById('ocr-run').onclick = runOcr;
+        document.getElementById('ocr-apply').onclick = applyOcrAcceptedRows;
+
+        document.getElementById('apply-filters').onclick = async () => { listPage = 1; await loadOverridesList(); };
+        document.getElementById('page-prev').onclick = async () => { if (listPage > 1) { listPage--; await loadOverridesList(); } };
+        document.getElementById('page-next').onclick = async () => { if (listPage < listTotalPages) { listPage++; await loadOverridesList(); } };
+        document.getElementById('bulk-delete').onclick = bulkDelete;
+        document.getElementById('bulk-activate').onclick = () => bulkActive(true);
+        document.getElementById('bulk-deactivate').onclick = () => bulkActive(false);
+        document.getElementById('check-all').onchange = (e) => {
+            document.querySelectorAll('.row-check').forEach((c) => { c.checked = e.target.checked; });
+        };
+
+        document.getElementById('prev-month').onclick = async () => {
+            currentMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1);
+            await refreshOverridesIndex();
+            renderCalendar(currentMonth);
+        };
+
+        document.getElementById('next-month').onclick = async () => {
+            currentMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1);
+            await refreshOverridesIndex();
+            renderCalendar(currentMonth);
+        };
+
+        selectedDateInput.onchange = async () => {
+            await loadDate(selectedDateInput.value);
+            currentMonth = new Date(`${selectedDateInput.value}T00:00:00`);
+            await refreshOverridesIndex();
+            renderCalendar(currentMonth);
+        };
+
+        renderInitial();
     </script>
 </body>
 </html>

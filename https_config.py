@@ -160,7 +160,14 @@ def setup_fastapi_https(
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["X-Frame-Options"] = "DENY"
             response.headers["X-XSS-Protection"] = "1; mode=block"
-            response.headers["Content-Security-Policy"] = "default-src 'self'; upgrade-insecure-requests"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; upgrade-insecure-requests; "
+                "style-src 'self' 'unsafe-inline'; "
+                "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
+                "worker-src 'self' blob:; "
+                "connect-src 'self' https://cdn.jsdelivr.net; "
+                "img-src 'self' data: blob:"
+            )
             response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
             response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
             return response
@@ -272,7 +279,14 @@ def setup_flask_https(
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['X-XSS-Protection'] = '1; mode=block'
-        response.headers['Content-Security-Policy'] = "default-src 'self'; upgrade-insecure-requests"
+        response.headers['Content-Security-Policy'] = (
+            "default-src 'self'; upgrade-insecure-requests; "
+            "style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
+            "worker-src 'self' blob:; "
+            "connect-src 'self' https://cdn.jsdelivr.net; "
+            "img-src 'self' data: blob:"
+        )
         response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
         response.headers['Permissions-Policy'] = 'geolocation=(), microphone=(), camera=()'
         return response

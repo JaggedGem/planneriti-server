@@ -177,30 +177,7 @@
                 });
                 
                 if (response.ok) {
-                    // Store credentials in sessionStorage
-                    sessionStorage.setItem('adminCredentials', credentials);
-                    // Redirect to admin panel with Authorization header
-                    // Use fetch to redirect with proper headers
-                    const panelResponse = await fetch('/admin/schedule-panel', {
-                        method: 'GET',
-                        headers: {
-                            'Authorization': `Basic ${credentials}`
-                        },
-                        redirect: 'follow'
-                    });
-                    
-                    if (panelResponse.ok) {
-                        // Get the HTML content and load it
-                        const html = await panelResponse.text();
-                        document.open();
-                        document.write(html);
-                        document.close();
-                        // Update the browser URL
-                        window.history.pushState({}, '', '/admin/schedule-panel');
-                    } else {
-                        errorMessage.textContent = 'Failed to access admin panel';
-                        errorMessage.classList.add('show');
-                    }
+                    window.location.href = '/admin/schedule-panel';
                 } else {
                     errorMessage.textContent = 'Invalid username or password';
                     errorMessage.classList.add('show');

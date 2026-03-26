@@ -1,14 +1,19 @@
 import os
 import sqlite3
 from typing import Any, Iterable, Optional
+from dotenv import load_dotenv
 
-# Database engine selector. Set DB_ENGINE=sqlite in .env for local dev.
-DB_ENGINE = (os.getenv("DB_ENGINE") or "postgres").lower()
+load_dotenv()
+
+
+def _get_db_engine() -> str:
+    # Resolve engine lazily so import order does not force a stale default.
+    return (os.getenv("DB_ENGINE") or "postgres").lower()
 
 
 def is_sqlite() -> bool:
     """Return True when configured to use SQLite."""
-    return DB_ENGINE == "sqlite"
+    return _get_db_engine() == "sqlite"
 
 
 class SQLiteCursorWrapper:

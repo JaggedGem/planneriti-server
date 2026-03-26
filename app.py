@@ -1,751 +1,447 @@
-from fastapi import FastAPI, Depends, Request, Header, HTTPException, Query, status, Response, Path
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.templating import Jinja2Templates
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from fastapi.security import HTTPBasicCredentials
-from pydantic import BaseModel
-from typing import Optional, Dict, Any, List
+from datetime import datetime
+import base64
 import os
 import secrets
-from datetime import datetime, timedelta
-from dotenv import load_dotenv
-import base64
+from urllib.parse import urlparse
+from typing import Any, Dict, List, Optional
 
-# Import authentication routers
-from auth.signup import router as signup_router
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.security import HTTPBasicCredentials
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
+
+load_dotenv()
+
+from auth.encrypted_data import router as encrypted_data_router
 from auth.login import router as login_router
+from auth.signup import router as signup_router
 from auth.admin_auth import admin_auth
 from utils.auth_utils import security
-from auth.encrypted_data import router as encrypted_data_router
-
-# Import schedule utilities
 from utils.schedule_utils import (
-    get_schedule, save_schedule, DEFAULT_SCHEDULE,
-    get_recovery_days, add_recovery_day, delete_recovery_day,
-    is_recovery_day, get_schedule_for_date, get_recovery_days_by_week,
-    get_recovery_days_count, calculate_week_bounds, get_recovery_days_for_date_range,
-    format_week_key, parse_week_key, _load_recovery_days_from_db, _invalidate_file_cache, _invalidate_all_week_caches, _recovery_days_cache, _count_recovery_days
+    DEFAULT_SCHEDULE,
+    delete_date_override,
+    get_date_override,
+    get_effective_schedule_for_date,
+    get_effective_schedule_for_week,
+    get_weekly_template,
+    list_date_overrides,
+    upsert_date_override,
+    bulk_delete_date_overrides,
+    bulk_set_active,
 )
-
-# Load environment variables
-load_dotenv()
 
 app = FastAPI(
     title="Planneriti API",
-    description="Secure API with authentication and encrypted data storage",
-    version="1.0.0"
+    description="Planneriti API",
+    version="2.0.0",
 )
 
-# Configure templates
 templates = Jinja2Templates(directory="templates")
 
-# Token validation middleware
+ADMIN_COOKIE_NAME = "admin_auth"
+ADMIN_CSRF_COOKIE_NAME = "admin_csrf"
+
+
+def _is_secure_request(request: Request) -> bool:
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip().lower() == "https"
+    return request.url.scheme == "https"
+
+
+def _parse_allowed_origins() -> List[str]:
+    raw = (os.getenv("CORS_ALLOW_ORIGINS") or "").strip()
+    if not raw:
+        return []
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+def _is_valid_admin_credentials(username: str, password: str) -> bool:
+    return (
+        secrets.compare_digest(username, os.getenv("ADMIN_USERNAME", "admin"))
+        and secrets.compare_digest(password, os.getenv("ADMIN_PASSWORD", "password"))
+    )
+
+
+def _decode_admin_basic_token(token: str) -> Optional[tuple[str, str]]:
+    try:
+        decoded = base64.b64decode(token).decode("utf-8")
+        username, password = decoded.split(":", 1)
+        return username, password
+    except Exception:
+        return None
+
+
 @app.middleware("http")
 async def validate_token(request: Request, call_next):
-    # List of paths that don't require token validation
-    unprotected_paths = [
+    unprotected_paths = {
+        "/",
+        "/favicon.ico",
         "/api/keepalive",
+        "/api/schedule",
+        "/api/schedule/default",
+        "/admin",
+        "/admin/login",
+        "/admin/verify-credentials",
         "/auth/verify-email",
         "/auth/reset-password",
         "/auth/delete-account/confirm",
-        "/api/schedule",  # Make schedule endpoint publicly accessible
-        "/api/recovery-days",  # Make recovery days endpoint publicly accessible
-        "/api/schedule-for-date/{date}",  # Dynamic schedule endpoint
-        "/admin",  # Admin login page
-        "/admin/login",  # Admin login page alternate route
-        "/admin/verify-credentials",  # Admin credentials verification endpoint
-        "/admin/schedule-panel",  # Admin panel uses basic auth instead
-        "/admin/schedule",  # POST endpoint uses basic auth + referer check
-        "/admin/recovery-days",  # Recovery days endpoints (POST/DELETE)
-        "/admin/recovery-days-panel",  # Admin panel for recovery days
-        "/",  # Root path
-        "/favicon.ico"  # Favicon
-    ]
-    
-    # Special handling for get-salt endpoint which has a path parameter
-    current_path = request.url.path.rstrip('/')
-    base_path = '/'.join(current_path.split('/')[:-1]) if current_path.split('/')[-1] else current_path
-    
-    # Skip token validation for admin endpoints using Basic Auth
-    if current_path.startswith('/admin/'):
+    }
+
+    current_path = request.url.path.rstrip("/") or "/"
+
+    if current_path.startswith("/admin/"):
         return await call_next(request)
-        
-    
-    # Special handling for dynamic routes
-    if current_path.startswith('/api/schedule-for-date/') or \
-       current_path.startswith('/api/recovery-days/'):
+    if current_path.startswith("/api/schedule/date/") or current_path.startswith("/api/schedule/week"):
         return await call_next(request)
-    
-    # Check if the current path is in the unprotected list
-    if any(current_path.rstrip('/') == path.rstrip('/') for path in unprotected_paths):
+    if current_path in unprotected_paths:
         return await call_next(request)
-        
+
     api_key = request.headers.get("api-key")
     if not api_key or api_key != os.getenv("API_KEY"):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid or missing API key"
-        )
-    
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
     return await call_next(request)
 
-# Security headers middleware
-@app.middleware("http")
-async def add_security_headers(request, call_next):
-    try:
-        response = await call_next(request)
-        if hasattr(response, 'headers'):
-            # Security headers to protect against common web vulnerabilities
-            response.headers["X-Content-Type-Options"] = "nosniff"
-            response.headers["X-Frame-Options"] = "DENY"
-            response.headers["X-XSS-Protection"] = "1; mode=block"
-            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-            # Update CSP to allow inline styles and scripts
-            response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'"
-        return response
-    except Exception as e:
-        raise e
 
-# CORS middleware
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    if _is_secure_request(request):
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
+        "worker-src 'self' blob:; "
+        "connect-src 'self' https://cdn.jsdelivr.net data: blob:; "
+        "img-src 'self' data: blob:; "
+        "frame-ancestors 'none';"
+    )
+    return response
+
+
+allowed_origins = _parse_allowed_origins()
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, replace with specific origins
-    allow_credentials=True,
+    allow_origins=allowed_origins,
+    allow_credentials=bool(allowed_origins),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Include auth routers
 app.include_router(signup_router)
 app.include_router(login_router)
 app.include_router(encrypted_data_router)
 
-class DataPayload(BaseModel):
-    data: Dict[str, Any]
 
-class SchedulePayload(BaseModel):
-    schedule: Dict[str, List[Dict[str, Any]]]
+class DateOverridePeriodInput(BaseModel):
+    index: int = Field(ge=0)
+    start: str
+    end: str
+
+
+class DateOverrideUpsertPayload(BaseModel):
+    mode: str
+    reason: str = ""
+    replaceWeekday: Optional[str] = None
+    periods: List[DateOverridePeriodInput] = []
+    groupId: str = ""
+    groupName: str = ""
+    isActive: bool = True
+    source: str = "manual"
+
+
+class BulkDatesPayload(BaseModel):
+    dates: List[str]
+    groupId: str = ""
+
+
+class BulkActivePayload(BulkDatesPayload):
+    isActive: bool
+
+
+async def verify_admin_csrf(request: Request):
+    csrf_cookie = request.cookies.get(ADMIN_CSRF_COOKIE_NAME)
+    csrf_header = request.headers.get("x-csrf-token")
+    if not csrf_cookie or not csrf_header:
+        raise HTTPException(status_code=403, detail="Missing CSRF token")
+    if not secrets.compare_digest(csrf_cookie, csrf_header):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
+
+
+def _is_same_origin_admin_request(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    req_host = request.headers.get("host", "")
+    if not parsed.scheme or not parsed.netloc:
+        return False
+    return parsed.netloc == req_host
+
+
+async def verify_admin_origin(request: Request):
+    if not _is_same_origin_admin_request(request):
+        raise HTTPException(status_code=403, detail="Cross-origin admin request blocked")
+
 
 @app.get("/")
 def read_root():
-    return {"message": "PlannerITI API v1.0.0"}
+    return {"message": "PlannerITI API v2.0.0"}
+
 
 @app.head("/api/keepalive")
 def keepalive():
     return {"status": "alive"}
 
 
-def _serialize_recovery_day(day: Dict[str, Any]) -> Dict[str, Any]:
-    """Return recovery day with backward-compatible keys for clients."""
-    serialized = dict(day)
-    if "replaceDay" in serialized and "replacedDay" not in serialized:
-        serialized["replacedDay"] = serialized["replaceDay"]
-    # Rename customPeriods -> overrides alias for clarity (non-breaking as we keep original)
-    if "customPeriods" in serialized and "overrides" not in serialized:
-        serialized["overrides"] = serialized["customPeriods"]
-    return serialized
+@app.get("/api/schedule/default")
+def get_default_schedule():
+    template = get_weekly_template()
+    return {
+        "type": "weekly_template",
+        "days": {
+            day: [
+                {"index": idx, "start": p.get("starttime", ""), "end": p.get("endtime", "")}
+                for idx, p in enumerate(periods)
+            ]
+            for day, periods in template.items()
+        },
+    }
 
-# Public schedule endpoint - accessible to everyone
+
 @app.get("/api/schedule")
-def get_public_schedule():
-    """Get the complete schedule for all days"""
-    schedule = get_schedule()
-    
-    # Add 'default' key to each day indicating if it matches the default schedule
-    schedule_with_default = {}
-    for day, periods in schedule.items():
-        # Check if this day's schedule matches the default
-        is_default = (day in DEFAULT_SCHEDULE and 
-                     periods == DEFAULT_SCHEDULE[day])
-        
-        schedule_with_default[day] = {
-            "periods": periods,
-            "default": is_default
-        }
-    
-    return schedule_with_default
+def get_default_schedule_alias():
+    return get_default_schedule()
 
-async def verify_admin_referer(request: Request):
-    """Verify that the request comes from the admin panel"""
-    referer = request.headers.get("referer", "")
-    
-    # Allow requests from both schedule panel and recovery days panel
-    if not referer or (
-        "/admin/schedule-panel" not in referer and 
-        "/admin/recovery-days-panel" not in referer
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="Access denied. This endpoint can only be accessed from the admin panel."
-        )
-    return True
 
-# Admin login page
-@app.get("/admin", response_class=HTMLResponse)
-@app.get("/admin/login", response_class=HTMLResponse)
-async def admin_login():
-    """Admin login page"""
-    return templates.TemplateResponse(
-        "admin_login.html", 
-        {"request": {}}
-    )
+@app.get("/api/schedule/date/{date}")
+def get_schedule_for_date_endpoint(
+    date: str,
+    group_id: str = Query(""),
+):
+    try:
+        datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
 
-# Verify admin credentials
+    return get_effective_schedule_for_date(date, group_id)
+
+
+@app.get("/api/schedule/week")
+def get_schedule_for_week_endpoint(
+    week_offset: int = Query(0),
+    anchor_date: Optional[str] = Query(None),
+    group_id: str = Query(""),
+):
+    if anchor_date:
+        try:
+            datetime.strptime(anchor_date, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid anchor_date format. Use YYYY-MM-DD.")
+
+    return get_effective_schedule_for_week(week_offset=week_offset, anchor_date=anchor_date, group_id=group_id)
+
+
+@app.get("/admin")
+@app.get("/admin/login")
+def admin_login():
+    return templates.TemplateResponse("admin_login.html", {"request": {}})
+
+
 @app.post("/admin/verify-credentials")
-async def verify_admin_credentials(credentials: HTTPBasicCredentials = Depends(security)):
-    """Verify admin credentials and return a success response if valid"""
-    admin_username = os.getenv("ADMIN_USERNAME", "admin")
-    admin_password = os.getenv("ADMIN_PASSWORD", "password")
-    
-    is_correct_username = secrets.compare_digest(credentials.username, admin_username)
-    is_correct_password = secrets.compare_digest(credentials.password, admin_password)
-    
-    if not (is_correct_username and is_correct_password):
+def verify_admin_credentials(request: Request, response: Response, credentials: HTTPBasicCredentials = Depends(security)):
+    if not _is_valid_admin_credentials(credentials.username, credentials.password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
             headers={"WWW-Authenticate": "Basic"},
         )
-    
+
+    token = base64.b64encode(f"{credentials.username}:{credentials.password}".encode()).decode()
+    csrf_token = secrets.token_urlsafe(32)
+    secure_cookie = _is_secure_request(request)
+    response.set_cookie(
+        key=ADMIN_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=secure_cookie,
+        max_age=60 * 60 * 24 * 30,
+    )
+    response.set_cookie(
+        key=ADMIN_CSRF_COOKIE_NAME,
+        value=csrf_token,
+        httponly=False,
+        samesite="lax",
+        secure=secure_cookie,
+        max_age=60 * 60 * 24 * 30,
+    )
     return {"status": "success"}
 
-# Admin panel for schedule management
+
+@app.post("/admin/logout")
+def admin_logout(response: Response):
+    response.delete_cookie(ADMIN_COOKIE_NAME)
+    response.delete_cookie(ADMIN_CSRF_COOKIE_NAME)
+    return {"status": "success"}
+
+
 @app.get("/admin/schedule-panel", response_class=HTMLResponse)
-async def schedule_admin_panel(request: Request, authorization: Optional[str] = Header(None)):
-    """Admin panel for managing schedule"""
-    # Check for Authorization header from sessionStorage
-    if not authorization or not authorization.startswith("Basic "):
-        # Redirect to login page if no authorization header
+def schedule_admin_panel(request: Request):
+    token = request.cookies.get(ADMIN_COOKIE_NAME)
+    if not token:
         return RedirectResponse(url="/admin/login", status_code=303)
-    
-    # Verify admin credentials from Authorization header
-    try:
-        credentials_base64 = authorization.split(" ")[1]
-        credentials_decoded = base64.b64decode(credentials_base64).decode("utf-8")
-        username, password = credentials_decoded.split(":", 1)
-        
-        admin_username = os.getenv("ADMIN_USERNAME", "admin")
-        admin_password = os.getenv("ADMIN_PASSWORD", "password")
-        
-        is_correct_username = secrets.compare_digest(username, admin_username)
-        is_correct_password = secrets.compare_digest(password, admin_password)
-        
-        if not (is_correct_username and is_correct_password):
-            return RedirectResponse(url="/admin/login", status_code=303)
-    except Exception:
+
+    decoded = _decode_admin_basic_token(token)
+    if not decoded:
         return RedirectResponse(url="/admin/login", status_code=303)
-    
-    return templates.TemplateResponse(
-        "schedule_admin.html", 
+
+    username, password = decoded
+    if not _is_valid_admin_credentials(username, password):
+        return RedirectResponse(url="/admin/login", status_code=303)
+
+    csrf_token = request.cookies.get(ADMIN_CSRF_COOKIE_NAME)
+    new_csrf_cookie = False
+    if not csrf_token:
+        csrf_token = secrets.token_urlsafe(32)
+        new_csrf_cookie = True
+
+    response = templates.TemplateResponse(
+        "schedule_admin.html",
         {
-            "request": request, 
-            "schedule": get_schedule()
-        }
+            "request": request,
+            "csrf_token": csrf_token,
+            "default_schedule": DEFAULT_SCHEDULE,
+        },
     )
-
-# Update complete schedule (admin only)
-@app.post("/admin/schedule")
-async def update_schedule(
-    payload: SchedulePayload,
-    username: str = Depends(admin_auth),
-    _: bool = Depends(verify_admin_referer)
-):
-    """Update the complete schedule"""
-    success = save_schedule(payload.schedule)
-    if success:
-        return {"message": "Schedule updated successfully", "schedule": get_schedule()}
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid schedule format"
+    if new_csrf_cookie:
+        response.set_cookie(
+            key=ADMIN_CSRF_COOKIE_NAME,
+            value=csrf_token,
+            httponly=False,
+            samesite="lax",
+            secure=_is_secure_request(request),
+            max_age=60 * 60 * 24 * 30,
         )
+    return response
 
-# Reset complete schedule to default (admin only)
-@app.post("/admin/schedule/reset")
-async def reset_schedule(
-    username: str = Depends(admin_auth),
-    _: bool = Depends(verify_admin_referer)
-):
-    """Reset the complete schedule to default"""
-    success = save_schedule(DEFAULT_SCHEDULE)
-    if success:
-        return {"message": "Schedule reset to default", "schedule": get_schedule()}
-    else:
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to reset schedule"
-        )
 
-# Pydantic models for recovery days
-class PeriodOverride(BaseModel):
-    sourceDay: str
-    period: int
-    targetPeriod: Optional[int] = None
-    weekType: str
-    subgroup: Optional[str] = ""
-
-class RecoveryDayCreate(BaseModel):
-    date: str
-    reason: str
-    customPeriods: List[PeriodOverride] = []
-    replaceDay: Optional[str] = None
-    groupId: Optional[str] = ""
-    groupName: Optional[str] = ""
-    isActive: Optional[bool] = True
-
-class RecoveryDayDelete(BaseModel):
-    date: str
-    groupId: Optional[str] = ""
-
-class PaginationResponse(BaseModel):
-    items: List[Dict[str, Any]]
-    total: int
-    page: int
-    pageSize: int
-    totalPages: int
-
-# Public API endpoints for recovery days
-@app.get("/api/recovery-days")
-def get_public_recovery_days(
-    group_id: Optional[str] = Query(None),
-    group_name: Optional[str] = Query(None),
-    date: Optional[str] = Query(None),
-    week: Optional[bool] = Query(False),
-    page: Optional[int] = Query(1, ge=1),
-    page_size: Optional[int] = Query(50, ge=1, le=100),
-    response: Response = None
-):
-    """Get recovery days with filtering and pagination.
-    
-    If no parameters are provided, returns the current week's recovery days.
-    
-    Args:
-        group_id: Optional filter by group ID
-        group_name: Optional filter by group name
-        date: Optional specific date in YYYY-MM-DD format
-        week: If True and date is provided, returns the week containing that date
-        page: Page number (1-based)
-        page_size: Number of items per page
-    """
-    # If no date filter is provided, default to current week
-    if not date:
-        today = datetime.now().strftime("%Y-%m-%d")
-        start_date, end_date = calculate_week_bounds(today)
-        return get_recovery_days_for_range(f"{start_date}_{end_date}", group_id, group_name, page, page_size)
-    
-    if week:
-        # Get the date range for the week containing this date
-        start_date, end_date = calculate_week_bounds(date)
-        # Use the date range endpoint instead
-        return get_recovery_days_for_range(f"{start_date}_{end_date}", group_id, group_name, page, page_size)
-    
-    # If just a specific date is requested (not a week)
-    if date and not week:
-        # Treat this as a one-day range
-        return get_recovery_days_for_range(f"{date}_{date}", group_id, group_name, page, page_size)
-        
-    # Get all recovery days with pagination (this should not be reached with the new logic)
-    recovery_days = get_recovery_days(page=page, page_size=page_size)
-    
-    # Filter by group if requested
-    if group_id:
-        recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
-    elif group_name:
-        recovery_days = [day for day in recovery_days if day["groupName"] == group_name]
-    
-    # Filter inactive days
-    recovery_days = [day for day in recovery_days if day["isActive"]]
-    
-    # Get total count for pagination
-    total_count = get_recovery_days_count()
-    total_pages = (total_count + page_size - 1) // page_size
-    
-    return PaginationResponse(
-        items=[_serialize_recovery_day(day) for day in recovery_days],
-        total=total_count,
-        page=page,
-        pageSize=page_size,
-        totalPages=total_pages
-    )
-
-@app.get("/api/recovery-days/{date_range}")
-def get_recovery_days_for_range(
-    date_range: str,
-    group_id: Optional[str] = Query(None),
-    group_name: Optional[str] = Query(None),
-    page: Optional[int] = Query(1, ge=1),
-    page_size: Optional[int] = Query(50, ge=1, le=100)
-):
-    """Get recovery days for a specific date range.
-    
-    Args:
-        date_range: Date range in format 'YYYY-MM-DD_YYYY-MM-DD'
-                   or a single date 'YYYY-MM-DD' which will be treated as one day range
-        group_id: Optional filter by group ID
-        group_name: Optional filter by group name
-        page: Page number for pagination (1-based)
-        page_size: Items per page
-    
-    Returns:
-        List of recovery days in the specified date range
-    """
-    try:
-        # Parse the date range
-        if "_" in date_range:
-            start_date, end_date = date_range.split("_")
-        else:
-            # If only a single date is given, use it as both start and end
-            start_date = end_date = date_range
-        
-        # Validate dates
-        datetime.strptime(start_date, "%Y-%m-%d")
-        datetime.strptime(end_date, "%Y-%m-%d")
-        
-        # Get recovery days for this date range (will use cache if available)
-        recovery_days = get_recovery_days_for_date_range(start_date, end_date)
-        
-        # Filter by group if requested
-        if group_id:
-            recovery_days = [day for day in recovery_days if day["groupId"] == group_id]
-        elif group_name:
-            recovery_days = [day for day in recovery_days if day["groupName"] == group_name]
-        
-        # Filter inactive days
-        recovery_days = [day for day in recovery_days if day["isActive"]]
-        
-        # Calculate pagination
-        total = len(recovery_days)
-        total_pages = (total + page_size - 1) // page_size if total > 0 else 1
-        start_idx = (page - 1) * page_size
-        end_idx = min(start_idx + page_size, total)
-        
-        return PaginationResponse(
-            items=[_serialize_recovery_day(day) for day in (recovery_days[start_idx:end_idx] if start_idx < total else [])],
-            total=total,
-            page=page,
-            pageSize=page_size,
-            totalPages=total_pages
-        )
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid date format. Use YYYY-MM-DD_YYYY-MM-DD or YYYY-MM-DD."
-        )
-
-@app.get("/api/recovery-days/week/{date}")
-def get_recovery_days_for_week(
-    date: str,
-    group_id: Optional[str] = Query(None),
-    group_name: Optional[str] = Query(None),
-    page: Optional[int] = Query(1, ge=1),
-    page_size: Optional[int] = Query(50, ge=1, le=100)
-):
-    """Get recovery days for the week containing the specified date.
-    
-    Args:
-        date: Date in format 'YYYY-MM-DD' - will return the week containing this date
-        group_id: Optional filter by group ID
-        group_name: Optional filter by group name
-        page: Page number for pagination
-        page_size: Items per page
-    
-    Returns:
-        List of recovery days for the week containing the specified date
-    """
-    try:
-        # Calculate the start and end date of the week containing this date
-        start_date, end_date = calculate_week_bounds(date)
-        
-        # Redirect to the date range endpoint
-        return get_recovery_days_for_range(
-            f"{start_date}_{end_date}",
-            group_id,
-            group_name,
-            page,
-            page_size
-        )
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid date format. Use YYYY-MM-DD."
-        )
-
-@app.get("/api/schedule-for-date/{date}")
-async def get_schedule_for_specific_date(
-    date: str,
-    group_id: Optional[str] = Query(None),
-    group_name: Optional[str] = Query(None)
-):
-    """Get schedule for a specific date, considering recovery days"""
-    try:
-        # Validate date format
-        datetime.strptime(date, "%Y-%m-%d")
-        
-        # Get schedule for date
-        schedule_data = get_schedule_for_date(
-            date_str=date, 
-            group_id=group_id or "", 
-            group_name=group_name or ""
-        )
-
-        if isinstance(schedule_data, dict) and schedule_data.get("recoveryInfo"):
-            schedule_data["recoveryInfo"] = _serialize_recovery_day(schedule_data["recoveryInfo"])
-        
-        return schedule_data
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid date format. Use YYYY-MM-DD."
-        )
-
-# Admin panel for recovery days - optimized for faster loading
-@app.get("/admin/recovery-days-panel", response_class=HTMLResponse)
-async def recovery_days_admin_panel(
-    request: Request,
-    authorization: Optional[str] = Header(None),
+@app.get("/admin/date-overrides")
+def admin_list_date_overrides(
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    is_active: Optional[bool] = Query(None),
+    q: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
-    page_size: int = Query(10, ge=1, le=50)
+    page_size: int = Query(20, ge=1, le=100),
+    sort: str = Query("date_desc"),
+    _: str = Depends(admin_auth),
+    __: None = Depends(verify_admin_origin),
 ):
-    """Admin panel for managing recovery days"""
-    # Check for Authorization header from sessionStorage
-    if not authorization or not authorization.startswith("Basic "):
-        return RedirectResponse(url="/admin/login", status_code=303)
-    
-    # Verify admin credentials from Authorization header
-    try:
-        credentials_base64 = authorization.split(" ")[1]
-        credentials_decoded = base64.b64decode(credentials_base64).decode("utf-8")
-        username, password = credentials_decoded.split(":", 1)
-        
-        admin_username = os.getenv("ADMIN_USERNAME", "admin")
-        admin_password = os.getenv("ADMIN_PASSWORD", "password")
-        
-        is_correct_username = secrets.compare_digest(username, admin_username)
-        is_correct_password = secrets.compare_digest(password, admin_password)
-        
-        if not (is_correct_username and is_correct_password):
-            return RedirectResponse(url="/admin/login", status_code=303)
-    except Exception:
-        return RedirectResponse(url="/admin/login", status_code=303)
-    
-    # Get recovery days directly from database with efficient pagination
-    # This bypasses the cache system for admin panel which improves performance
-    
-    # Get only the recovery days for this page directly from DB
-    recovery_days = _load_recovery_days_from_db(page=page, page_size=page_size)
-    
-    # Get total count directly from database (fast count query)
-    total_count = _count_recovery_days()
-    total_pages = max(1, (total_count + page_size - 1) // page_size)
-    
-    # Generate credentials for client-side auth
-    auth_header = f"{username}:{password}"
-    auth_header = base64.b64encode(auth_header.encode()).decode()
-    
-    return templates.TemplateResponse(
-        "recovery_days_admin.html", 
-        {
-            "request": request, 
-            "recovery_days": recovery_days,
-            "auth_header": auth_header,
-            "pagination": {
-                "current_page": page,
-                "page_size": page_size,
-                "total_items": total_count,
-                "total_pages": total_pages
-            }
-        }
+    return list_date_overrides(
+        start_date=start_date,
+        end_date=end_date,
+        is_active=is_active,
+        search=q,
+        page=page,
+        page_size=page_size,
+        sort=sort,
     )
 
-# Admin endpoints for recovery days management
-@app.post("/admin/recovery-days")
-async def create_recovery_day(
-    payload: RecoveryDayCreate,
-    username: str = Depends(admin_auth),
-    _: bool = Depends(verify_admin_referer)
-):
-    """Add a new recovery day"""
-    success = add_recovery_day(
-        date=payload.date,
-        reason=payload.reason,
-        custom_periods=[period.dict() for period in payload.customPeriods] if payload.customPeriods else None,
-        replace_day=payload.replaceDay,
-        group_id=payload.groupId,
-        group_name=payload.groupName,
-        is_active=payload.isActive
-    )
-    
-    if success:
-        # Explicitly force cache invalidation to ensure API returns fresh data
-        from utils.schedule_utils import _invalidate_file_cache, _invalidate_all_week_caches, _recovery_days_cache
-        _invalidate_file_cache()
-        _invalidate_all_week_caches()
-        
-        # Clear in-memory cache by setting timestamp to 0
-        _recovery_days_cache["timestamp"] = 0
-        _recovery_days_cache["data"] = None
-        _recovery_days_cache["week_data"] = {}
-        
-        return {"message": "Recovery day added successfully"}
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail="Failed to add recovery day. Verify input data format."
-        )
 
-@app.delete("/admin/recovery-days")
-async def remove_recovery_day(
-    payload: RecoveryDayDelete,
-    username: str = Depends(admin_auth),
-    _: bool = Depends(verify_admin_referer)
-):
-    """Delete a recovery day"""
-    success = delete_recovery_day(date=payload.date, group_id=payload.groupId)
-    
-    if success:
-        # Explicitly force cache invalidation to ensure API returns fresh data
-        from utils.schedule_utils import _invalidate_file_cache, _invalidate_all_week_caches, _recovery_days_cache
-        _invalidate_file_cache()
-        _invalidate_all_week_caches()
-        
-        # Clear in-memory cache by setting timestamp to 0
-        _recovery_days_cache["timestamp"] = 0
-        _recovery_days_cache["data"] = None
-        _recovery_days_cache["week_data"] = {}
-        
-        return {"message": "Recovery day deleted successfully"}
-    else:
-        raise HTTPException(
-            status_code=404,
-            detail="Recovery day not found or could not be deleted"
-        )
-
-@app.get("/admin/recovery-days")
-async def get_recovery_day(
-    date: str = Query(...),
+@app.get("/admin/date-overrides/{date}")
+def admin_get_date_override(
+    date: str,
     group_id: str = Query(""),
-    username: str = Depends(admin_auth),
-    _: bool = Depends(verify_admin_referer)
+    _: str = Depends(admin_auth),
+    __: None = Depends(verify_admin_origin),
 ):
-    """Get a single recovery day by date and group_id"""
     try:
-        from utils.schedule_utils import _load_recovery_days_from_db
-        
-        # Convert string date to date object for comparison
-        date_obj = datetime.strptime(date, "%Y-%m-%d").date()
-        
-        # Get recovery days directly from DB for this specific date range
-        # This avoids loading all recovery days which is faster
-        recovery_days = _load_recovery_days_from_db(date, date)
-        
-        # Look for an exact match using converted date
-        for day in recovery_days:
-            day_date = day["date"]
-            # Handle different date formats (string or date object)
-            if isinstance(day_date, str):
-                day_date = datetime.strptime(day_date, "%Y-%m-%d").date()
-            
-            # Normalize group_id for comparison
-            day_group_id = day.get("groupId", "")
-            
-            # Compare with the normalized values
-            if day_date == date_obj and day_group_id == (group_id or ""):
-                return day
-                
-        # No match found
-        raise HTTPException(
-            status_code=404,
-            detail=f"Recovery day not found for date={date}, group_id={group_id}"
-        )
-    except ValueError as e:
-        # Date parsing error
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid date format: {str(e)}"
-        )
-    except Exception as e:
-        # Other errors
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error retrieving recovery day: {str(e)}"
-        )
+        override = get_date_override(date, group_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
 
-@app.put("/admin/recovery-days")
-async def update_recovery_day(
-    payload: RecoveryDayCreate,
+    if not override:
+        raise HTTPException(status_code=404, detail="Date override not found")
+    return override
+
+
+@app.put("/admin/date-overrides/{date}")
+def admin_upsert_date_override(
+    date: str,
+    payload: DateOverrideUpsertPayload,
     username: str = Depends(admin_auth),
-    _: bool = Depends(verify_admin_referer)
+    _: None = Depends(verify_admin_origin),
+    __: None = Depends(verify_admin_csrf),
 ):
-    """Update an existing recovery day"""
     try:
-        # Convert date to date object for comparison
-        date_obj = datetime.strptime(payload.date, "%Y-%m-%d").date()
-        
-        # Verify the recovery day exists by looking for an exact match
-        # Use direct database query instead of memory cache for better performance
-        
-        # Find the specific recovery day directly from DB
-        specific_recovery_day = None
-        for day in _load_recovery_days_from_db(payload.date, payload.date):
-            day_date = day["date"]
-            if isinstance(day_date, str):
-                day_date = datetime.strptime(day_date, "%Y-%m-%d").date()
-                
-            # Normalize group_id for comparison
-            day_group_id = day.get("groupId", "")
-            
-            # Check for match
-            if day_date == date_obj and day_group_id == (payload.groupId or ""):
-                specific_recovery_day = day
-                break
-                
-        if not specific_recovery_day:
-            raise HTTPException(
-                status_code=404,
-                detail="Recovery day not found"
-            )
-    
-        # Use the same function as for creating - it handles updates too
-        success = add_recovery_day(
-            date=payload.date,
+        result = upsert_date_override(
+            date=date,
+            mode=payload.mode,
             reason=payload.reason,
-            custom_periods=[period.dict() for period in payload.customPeriods] if payload.customPeriods else None,
-            replace_day=payload.replaceDay,
+            replace_weekday=payload.replaceWeekday,
+            periods=[p.model_dump() for p in payload.periods],
             group_id=payload.groupId,
             group_name=payload.groupName,
-            is_active=payload.isActive
+            is_active=payload.isActive,
+            source=payload.source,
+            updated_by=username,
         )
-        
-        if success:
-            # Explicitly force cache invalidation to ensure API returns fresh data
-            _invalidate_file_cache()
-            _invalidate_all_week_caches()
-            
-            # Clear in-memory cache by setting timestamp to 0
-            _recovery_days_cache["timestamp"] = 0
-            _recovery_days_cache["data"] = None
-            _recovery_days_cache["week_data"] = {}
-            
-            return {"message": "Recovery day updated successfully"}
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail="Failed to update recovery day. Verify input data format."
-            )
-    except ValueError as e:
-        # Date parsing error
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid date format: {str(e)}"
-        )
-    except Exception as e:
-        # Other errors
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error updating recovery day: {str(e)}"
-        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/admin/date-overrides/{date}")
+def admin_delete_date_override(
+    date: str,
+    group_id: str = Query(""),
+    _: str = Depends(admin_auth),
+    __: None = Depends(verify_admin_origin),
+    ___: None = Depends(verify_admin_csrf),
+):
+    try:
+        deleted = delete_date_override(date, group_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Date override not found")
+    return {"status": "success"}
+
+
+@app.post("/admin/date-overrides/bulk-delete")
+def admin_bulk_delete_overrides(
+    payload: BulkDatesPayload,
+    _: str = Depends(admin_auth),
+    __: None = Depends(verify_admin_origin),
+    ___: None = Depends(verify_admin_csrf),
+):
+    deleted = bulk_delete_date_overrides(payload.dates, payload.groupId)
+    return {"status": "success", "deleted": deleted}
+
+
+@app.post("/admin/date-overrides/bulk-active")
+def admin_bulk_active_overrides(
+    payload: BulkActivePayload,
+    _: str = Depends(admin_auth),
+    __: None = Depends(verify_admin_origin),
+    ___: None = Depends(verify_admin_csrf),
+):
+    changed = bulk_set_active(payload.dates, payload.isActive, payload.groupId)
+    return {"status": "success", "changed": changed}
+
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=5000)
