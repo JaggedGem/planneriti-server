@@ -225,6 +225,22 @@ uvicorn app:app --reload --host 0.0.0.0 --port 5000
     - `week_offset` (int, default 0)
     - `anchor_date` (YYYY-MM-DD, optional)
     - `group_id` (optional, falls back to global override when no group-specific override exists)
+- `GET /api/schedule/exams`
+  - Live exam document resolver and parser
+  - Query params:
+    - `group` (optional, format similar to `P-2422`)
+  - Behavior:
+    - when `group` is omitted: returns only resolved live PDF metadata
+    - when `group` is provided: returns parsed events for that group
+    - stale semester/year, missing links, or group/year mismatch return `available=false`
+- `GET /api/schedule/theses`
+  - Live thesis document resolver and parser
+  - Query params:
+    - `group` (optional, format similar to `P-2422`)
+  - Behavior:
+    - when `group` is omitted: returns only resolved live PDF metadata
+    - when `group` is provided: returns parsed thesis events for that group
+    - NOTE column and in-cell date values override default column date logic
 
 ### Admin Login Flow
 - `GET /admin`

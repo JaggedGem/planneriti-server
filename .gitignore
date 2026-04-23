@@ -31,6 +31,9 @@ server.key
 test_schedule_validation.py
 test_integration.py
 schedule_data.json
+orar_Exam_sem2_an4_2025_2026.pdf
+orar_Teze_sem2_2025_2026_1.pdf
+orar.html
 
 # SQLite database file
 dev.db

@@ -19,6 +19,7 @@ from auth.encrypted_data import router as encrypted_data_router
 from auth.login import router as login_router
 from auth.signup import router as signup_router
 from auth.admin_auth import admin_auth
+from utils.exam_thesis_utils import resolve_document_for_request
 from utils.auth_utils import security
 from utils.schedule_utils import (
     DEFAULT_SCHEDULE,
@@ -83,6 +84,8 @@ async def validate_token(request: Request, call_next):
         "/api/keepalive",
         "/api/schedule",
         "/api/schedule/default",
+        "/api/schedule/exams",
+        "/api/schedule/theses",
         "/admin",
         "/admin/login",
         "/admin/verify-credentials",
@@ -249,6 +252,40 @@ def get_schedule_for_week_endpoint(
             raise HTTPException(status_code=400, detail="Invalid anchor_date format. Use YYYY-MM-DD.")
 
     return get_effective_schedule_for_week(week_offset=week_offset, anchor_date=anchor_date, group_id=group_id)
+
+
+@app.get("/api/schedule/exams")
+def get_exam_schedule_endpoint(group: str = Query("")):
+    try:
+        return resolve_document_for_request("exam", group=group)
+    except Exception:
+        return {
+            "available": False,
+            "type": "exam",
+            "group": group or None,
+            "document": None,
+            "events": [],
+            "reasonCode": "source_unreachable",
+            "reason": "Could not reach live schedule source",
+            "warnings": [],
+        }
+
+
+@app.get("/api/schedule/theses")
+def get_thesis_schedule_endpoint(group: str = Query("")):
+    try:
+        return resolve_document_for_request("thesis", group=group)
+    except Exception:
+        return {
+            "available": False,
+            "type": "thesis",
+            "group": group or None,
+            "document": None,
+            "events": [],
+            "reasonCode": "source_unreachable",
+            "reason": "Could not reach live schedule source",
+            "warnings": [],
+        }
 
 
 @app.get("/admin")

@@ -1,0 +1,932 @@
+import io
+import re
+import time
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlparse
+from urllib.request import Request, urlopen
+
+import pdfplumber
+
+LIVE_ORAR_URL = "https://ceiti.md/orar/"
+
+# Fallback used only if schedule template is unavailable.
+FALLBACK_THESIS_PERIOD_TIMES: Dict[int, Tuple[str, str]] = {
+    1: ("08:00", "09:20"),
+    2: ("09:30", "10:50"),
+    3: ("11:30", "12:50"),
+    4: ("13:00", "14:20"),
+    5: ("14:30", "15:50"),
+}
+
+_CACHE: Dict[str, Tuple[float, Any]] = {}
+
+
+@dataclass
+class GroupInfo:
+    raw: str
+    normalized: str
+    enrollment_year: int
+    study_year: int
+
+
+def _strip_accents(value: str) -> str:
+    normalized = unicodedata.normalize("NFD", value)
+    return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
+
+
+def _normalize_group(group: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", (group or "").upper())
+    return cleaned
+
+
+def _normalize_text(value: str) -> str:
+    text = _strip_accents(value or "")
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def parse_group_info(group: str) -> GroupInfo:
+    raw = (group or "").strip()
+    normalized = _normalize_group(raw)
+    if not raw:
+        raise ValueError("Group is required")
+
+    match = re.match(r"^[A-Za-z]+-(\d{2})(\d)[A-Za-z0-9]*$", raw)
+    if not match:
+        raise ValueError("Invalid group format. Expected X-YYZK style")
+
+    enrollment_year = 2000 + int(match.group(1))
+    study_year = int(match.group(2))
+    return GroupInfo(
+        raw=raw,
+        normalized=normalized,
+        enrollment_year=enrollment_year,
+        study_year=study_year,
+    )
+
+
+def _current_semester(now: Optional[datetime] = None) -> str:
+    date_now = now or datetime.now()
+    return "sem1" if date_now.month in {9, 10, 11, 12, 1} else "sem2"
+
+
+def _current_academic_year(now: Optional[datetime] = None) -> Tuple[int, int]:
+    date_now = now or datetime.now()
+    start_year = date_now.year if date_now.month >= 9 else date_now.year - 1
+    return start_year, start_year + 1
+
+
+def _normalize_url(url: str) -> str:
+    value = (url or "").strip()
+    if value.startswith("//"):
+        return f"https:{value}"
+    if value.startswith("/"):
+        return urljoin(LIVE_ORAR_URL, value)
+    if not urlparse(value).scheme:
+        return urljoin(LIVE_ORAR_URL, value)
+    return value
+
+
+def _cache_get(key: str) -> Optional[Any]:
+    cached = _CACHE.get(key)
+    if not cached:
+        return None
+    expires_at, payload = cached
+    if time.time() >= expires_at:
+        _CACHE.pop(key, None)
+        return None
+    return payload
+
+
+def _cache_set(key: str, value: Any, ttl_seconds: int) -> None:
+    _CACHE[key] = (time.time() + ttl_seconds, value)
+
+
+def _http_get_bytes(url: str, timeout_seconds: int = 10) -> bytes:
+    request = Request(
+        url,
+        headers={
+            "User-Agent": "PlannerITI/2.0 (+schedule-endpoints)",
+            "Accept": "text/html,application/pdf,*/*",
+        },
+    )
+    with urlopen(request, timeout=timeout_seconds) as response:
+        return response.read()
+
+
+def fetch_live_orar_html() -> str:
+    cache_key = "live_orar_html"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    html = _http_get_bytes(LIVE_ORAR_URL, timeout_seconds=10).decode("utf-8", errors="replace")
+    _cache_set(cache_key, html, ttl_seconds=300)
+    return html
+
+
+def _extract_anchor_links(html: str) -> List[Tuple[str, str]]:
+    links: List[Tuple[str, str]] = []
+    for match in re.finditer(
+        r"<a\s+[^>]*href=[\"'](?P<href>[^\"']+)[\"'][^>]*>(?P<label>.*?)</a>",
+        html,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        href = _normalize_url(match.group("href"))
+        label = re.sub(r"<[^>]+>", " ", match.group("label"))
+        label = re.sub(r"\s+", " ", label).strip()
+        links.append((href, label))
+    return links
+
+
+def _extract_version_number(path: str) -> int:
+    match = re.search(r"_(\d+)\.pdf$", path, flags=re.IGNORECASE)
+    if not match:
+        return 0
+    return int(match.group(1))
+
+
+def _parse_document_metadata(url: str, document_type: str) -> Dict[str, Any]:
+    normalized_url = _normalize_url(url)
+    path = urlparse(normalized_url).path
+    filename = path.rsplit("/", 1)[-1]
+
+    semester_match = re.search(r"_sem(\d)_", filename, flags=re.IGNORECASE)
+    semester = f"sem{semester_match.group(1)}" if semester_match else None
+
+    file_year_match = re.search(r"_(20\d{2})_(20\d{2})", filename)
+    folder_year_match = re.search(r"/(20\d{2})-(20\d{2})/", path)
+
+    academic_start = int(file_year_match.group(1)) if file_year_match else None
+    academic_end = int(file_year_match.group(2)) if file_year_match else None
+
+    if folder_year_match:
+        folder_start = int(folder_year_match.group(1))
+        folder_end = int(folder_year_match.group(2))
+    else:
+        folder_start = None
+        folder_end = None
+
+    exam_study_year = None
+    if document_type == "exam":
+        exam_year_match = re.search(r"_an(\d+)_", filename, flags=re.IGNORECASE)
+        if exam_year_match:
+            exam_study_year = int(exam_year_match.group(1))
+
+    return {
+        "url": normalized_url,
+        "filename": filename,
+        "path": path,
+        "semester": semester,
+        "academicStart": academic_start,
+        "academicEnd": academic_end,
+        "folderAcademicStart": folder_start,
+        "folderAcademicEnd": folder_end,
+        "examStudyYear": exam_study_year,
+        "version": _extract_version_number(path),
+    }
+
+
+def _is_exam_candidate(href: str, label: str) -> bool:
+    href_l = href.lower()
+    label_l = _normalize_text(label)
+    return "orar_exam_" in href_l or "oraru" in label_l and "examen" in label_l
+
+
+def _is_thesis_candidate(href: str, label: str) -> bool:
+    href_l = href.lower()
+    label_l = _normalize_text(label)
+    return "orar_teze_" in href_l or "oraru" in label_l and "teze" in label_l
+
+
+def discover_document_candidates(document_type: str) -> List[Dict[str, Any]]:
+    html = fetch_live_orar_html()
+    anchors = _extract_anchor_links(html)
+    candidates: List[Dict[str, Any]] = []
+    for href, label in anchors:
+        if document_type == "exam" and not _is_exam_candidate(href, label):
+            continue
+        if document_type == "thesis" and not _is_thesis_candidate(href, label):
+            continue
+        metadata = _parse_document_metadata(href, document_type)
+        metadata["label"] = label
+        candidates.append(metadata)
+    return candidates
+
+
+def _choose_document(
+    candidates: List[Dict[str, Any]],
+    document_type: str,
+    group_info: Optional[GroupInfo],
+    now: Optional[datetime] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    if not candidates:
+        return None, "link_missing"
+
+    current_semester = _current_semester(now)
+    year_start, year_end = _current_academic_year(now)
+
+    stale_semester = False
+    stale_year = False
+    study_year_mismatch = False
+
+    valid: List[Dict[str, Any]] = []
+    for candidate in candidates:
+        if candidate.get("semester") and candidate["semester"].lower() != current_semester:
+            stale_semester = True
+            continue
+
+        file_year_ok = (
+            candidate.get("academicStart") == year_start
+            and candidate.get("academicEnd") == year_end
+        )
+        folder_year_ok = True
+        if candidate.get("folderAcademicStart") is not None:
+            folder_year_ok = (
+                candidate.get("folderAcademicStart") == year_start
+                and candidate.get("folderAcademicEnd") == year_end
+            )
+        if not file_year_ok or not folder_year_ok:
+            stale_year = True
+            continue
+
+        if document_type == "exam" and group_info and candidate.get("examStudyYear") is not None:
+            if candidate["examStudyYear"] != group_info.study_year:
+                study_year_mismatch = True
+                continue
+
+        valid.append(candidate)
+
+    if not valid:
+        if study_year_mismatch:
+            return None, "study_year_mismatch"
+        if stale_semester:
+            return None, "stale_semester"
+        if stale_year:
+            return None, "stale_academic_year"
+        return None, "link_missing"
+
+    valid.sort(key=lambda item: item.get("version", 0), reverse=True)
+    return valid[0], None
+
+
+def resolve_document_for_request(
+    document_type: str,
+    group: str = "",
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    group = (group or "").strip()
+    group_info: Optional[GroupInfo] = None
+    if group:
+        try:
+            group_info = parse_group_info(group)
+        except ValueError as exc:
+            return {
+                "available": False,
+                "type": document_type,
+                "group": group,
+                "document": None,
+                "events": [],
+                "reasonCode": "invalid_group_format",
+                "reason": str(exc),
+                "warnings": [],
+            }
+
+    candidates = discover_document_candidates(document_type)
+    document, reason_code = _choose_document(candidates, document_type, group_info, now=now)
+    if not document:
+        return {
+            "available": False,
+            "type": document_type,
+            "group": group or None,
+            "document": None,
+            "events": [],
+            "reasonCode": reason_code,
+            "reason": "Document unavailable for current context",
+            "warnings": [],
+        }
+
+    payload = {
+        "available": True,
+        "type": document_type,
+        "group": group or None,
+        "document": {
+            "url": document["url"],
+            "filename": document["filename"],
+            "semester": document.get("semester"),
+            "academicYear": f"{document.get('academicStart')}-{document.get('academicEnd')}",
+            "examStudyYear": document.get("examStudyYear"),
+            "source": "live_ceiti",
+        },
+        "events": [],
+        "reasonCode": None,
+        "reason": None,
+        "warnings": [],
+    }
+
+    if not group:
+        return payload
+
+    try:
+        if document_type == "exam":
+            events = parse_exam_events_from_pdf(document["url"], group_info)
+        else:
+            events = parse_thesis_events_from_pdf(document["url"], group_info)
+    except Exception:
+        return {
+            "available": False,
+            "type": document_type,
+            "group": group,
+            "document": payload["document"],
+            "events": [],
+            "reasonCode": "parse_error",
+            "reason": "Failed to parse schedule document",
+            "warnings": [],
+        }
+
+    if not events:
+        return {
+            "available": False,
+            "type": document_type,
+            "group": group,
+            "document": payload["document"],
+            "events": [],
+            "reasonCode": "group_not_found",
+            "reason": "Group not found in the current document",
+            "warnings": [],
+        }
+
+    payload["events"] = events
+    return payload
+
+
+def _parse_date_token(value: str, default_year: Optional[int] = None) -> Optional[str]:
+    if not value:
+        return None
+
+    match = re.search(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b", value)
+    if not match:
+        return None
+
+    day = int(match.group(1))
+    month = int(match.group(2))
+    raw_year = int(match.group(3))
+    if raw_year < 100:
+        year = 2000 + raw_year
+    else:
+        year = raw_year
+    if default_year and raw_year < 100:
+        year = default_year
+
+    try:
+        return datetime(year, month, day).strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def _parse_time_token(value: str) -> Optional[str]:
+    tokens = _extract_time_tokens(value)
+    return tokens[0] if tokens else None
+
+
+def _extract_time_tokens(value: str) -> List[str]:
+    times: List[str] = []
+    for match in re.finditer(r"(?<!\d)([0-2]?\d)[.: ]([0-5]\d)(?!\d)", value or ""):
+        hh = int(match.group(1))
+        mm = int(match.group(2))
+        if hh > 23:
+            continue
+        token = f"{hh:02d}:{mm:02d}"
+        if token not in times:
+            times.append(token)
+    return times
+
+
+def _get_thesis_period_times() -> Dict[int, Tuple[str, str]]:
+    cache_key = "thesis_period_times"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    period_times: Dict[int, Tuple[str, str]] = {}
+    try:
+        # Reuse schedule source used by /api/schedule.
+        from utils.schedule_utils import get_weekly_template
+
+        weekly = get_weekly_template()
+        monday_periods = weekly.get("monday", [])
+        for index, period in enumerate(monday_periods, start=1):
+            start = (period.get("starttime") or period.get("start") or "").strip()
+            end = (period.get("endtime") or period.get("end") or "").strip()
+            if start and end:
+                period_times[index] = (start, end)
+    except Exception:
+        period_times = {}
+
+    if not period_times:
+        period_times = dict(FALLBACK_THESIS_PERIOD_TIMES)
+
+    _cache_set(cache_key, period_times, ttl_seconds=300)
+    return period_times
+
+
+def _extract_room_fragment(value: str) -> str:
+    rooms = _extract_rooms(value)
+    if rooms:
+        return "/".join(rooms)
+    return ""
+
+
+def _roman_to_int(token: str) -> Optional[int]:
+    roman = token.upper()
+    mapping = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+    if not roman or any(ch not in mapping for ch in roman):
+        return None
+    total = 0
+    prev = 0
+    for char in reversed(roman):
+        value = mapping[char]
+        if value < prev:
+            total -= value
+        else:
+            total += value
+        prev = value
+    return total
+
+
+def _extract_periods(value: str) -> List[int]:
+    text = value or ""
+    if not re.search(r"(?i)\bp\.?", text):
+        return []
+
+    cleaned = re.sub(
+        r"(?i)(?:cab\.?|c\.?)\s*[0-9]+(?:\s*[/,]\s*[0-9]+|\s+[0-9]+)*",
+        " ",
+        text,
+    )
+    cleaned = re.sub(r"(?i)\bS\.?\s*([ivxlcdm]+|\d+)\b", " ", cleaned)
+    segment = re.sub(r"(?i)\bp\.?", " ", cleaned)
+    tokens = re.findall(r"\b([ivxlcdm]+|\d+)\b", segment, flags=re.IGNORECASE)
+
+    periods: List[int] = []
+    for token in tokens:
+        if token.isdigit():
+            periods.append(int(token))
+        else:
+            converted = _roman_to_int(token)
+            if converted is not None:
+                periods.append(converted)
+    return [p for p in periods if p > 0]
+
+
+def _extract_subgroup_markers(value: str) -> List[str]:
+    markers: List[str] = []
+    for token in re.findall(r"(?i)\bS\.?\s*([ivxlcdm]+|\d+)\b", value or ""):
+        if token.isdigit():
+            subgroup = int(token)
+        else:
+            converted = _roman_to_int(token)
+            subgroup = converted if converted is not None else 0
+        if subgroup > 0:
+            markers.append(str(subgroup))
+    return markers
+
+
+def _split_subgroup_variants(
+    periods: List[int],
+    rooms: List[str],
+    subgroup_markers: Optional[List[str]] = None,
+    preferred_count: int = 0,
+) -> List[Dict[str, Any]]:
+    subgroup_markers = subgroup_markers or []
+    variant_count = max(len(periods), len(rooms), len(subgroup_markers), preferred_count, 1)
+
+    if variant_count == 1:
+        return [{
+            "period": periods[0] if periods else None,
+            "subgroup": subgroup_markers[0] if subgroup_markers else None,
+            "room": rooms[0] if rooms else "",
+        }]
+
+    variants: List[Dict[str, Any]] = []
+    for index in range(variant_count):
+        period = periods[index] if index < len(periods) else (periods[0] if periods else None)
+        room = rooms[index] if index < len(rooms) else (rooms[0] if rooms else "")
+        subgroup = subgroup_markers[index] if index < len(subgroup_markers) else None
+        if subgroup is None and not subgroup_markers:
+            subgroup = str(index + 1)
+        variants.append({
+            "period": period,
+            "subgroup": subgroup,
+            "room": room,
+        })
+    return variants
+
+
+def _split_teacher_tokens(value: str, allow_space_pair: bool = False) -> List[str]:
+    teacher = (value or "").strip()
+    if not teacher:
+        return []
+
+    if "/" in teacher:
+        return [token.strip() for token in teacher.split("/") if token.strip()]
+
+    if allow_space_pair:
+        tokens = [token.strip() for token in teacher.split() if token.strip()]
+        if len(tokens) == 2 and all("." not in token for token in tokens):
+            return tokens
+
+    return [teacher]
+
+
+def _extract_rooms(value: str) -> List[str]:
+    text = value or ""
+    matches = re.findall(r"(?i)(?:cab\.?|c\.?)\s*([0-9]+(?:\s*[/,]\s*[0-9]+|\s+[0-9]+)*)", text)
+    if not matches:
+        return []
+
+    rooms: List[str] = []
+    for raw in matches:
+        rooms.extend([token for token in re.split(r"[\s/,]+", raw.strip()) if token])
+    return rooms
+
+
+def _get_pdf_tables(url: str) -> List[List[List[Optional[str]]]]:
+    cache_key = f"pdf_tables::{url}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    pdf_bytes = _http_get_bytes(url, timeout_seconds=15)
+    tables_by_page: List[List[List[Optional[str]]]] = []
+    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        for page in pdf.pages:
+            tables = page.extract_tables() or []
+            tables_by_page.extend(tables)
+
+    _cache_set(cache_key, tables_by_page, ttl_seconds=300)
+    return tables_by_page
+
+
+def _is_header_row(row: List[str]) -> bool:
+    first = _normalize_text(row[0] if row else "")
+    return first == "grupa"
+
+
+def _row_has_group(row: List[str]) -> bool:
+    value = (row[0] if row else "") or ""
+    return bool(re.match(r"^[A-Za-z]+-\d{3,}[A-Za-z0-9]*$", value.strip()))
+
+
+def _clean_row(row: List[Optional[str]]) -> List[str]:
+    return [(cell or "").strip() for cell in row]
+
+
+def _build_date_map(date_row: List[str]) -> Dict[int, str]:
+    mapping: Dict[int, str] = {}
+    for index, cell in enumerate(date_row):
+        parsed = _parse_date_token(cell)
+        if parsed:
+            mapping[index] = parsed
+    return mapping
+
+
+def _parse_exam_cell(subject: str, teacher: str, time_room: str) -> List[Dict[str, Any]]:
+    subject_val = (subject or "").strip()
+    teacher_val = (teacher or "").strip()
+    time_room_val = (time_room or "").strip()
+    if not subject_val or not teacher_val or not time_room_val:
+        return []
+
+    parsed_times = _extract_time_tokens(time_room_val)
+    if not parsed_times:
+        return []
+
+    rooms = _extract_rooms(time_room_val)
+    subgroup_markers = _extract_subgroup_markers(f"{subject_val} {teacher_val} {time_room_val}")
+    teacher_tokens = _split_teacher_tokens(teacher_val, allow_space_pair=True)
+    preferred_count = len(teacher_tokens) if len(teacher_tokens) > 1 else 0
+    variant_count = max(len(parsed_times), len(rooms), len(subgroup_markers), preferred_count, 1)
+
+    parsed_cells: List[Dict[str, Any]] = []
+    for index in range(variant_count):
+        subgroup = subgroup_markers[index] if index < len(subgroup_markers) else None
+        if subgroup is None and not subgroup_markers and variant_count > 1:
+            subgroup = str(index + 1)
+
+        teacher_variant = teacher_tokens[index] if index < len(teacher_tokens) else (
+            teacher_tokens[0] if teacher_tokens else teacher_val
+        )
+        time_variant = parsed_times[index] if index < len(parsed_times) else parsed_times[0]
+        room_variant = rooms[index] if index < len(rooms) else (rooms[0] if rooms else "")
+
+        parsed_cells.append(
+            {
+                "subject": subject_val,
+                "teacher": teacher_variant,
+                "time": time_variant,
+                "room": room_variant,
+                "rawTimeRoom": time_room_val,
+                "subgroup": subgroup,
+            }
+        )
+
+    return parsed_cells
+
+
+def _parse_thesis_compound_cell(cell: str, default_date: str) -> List[Dict[str, Any]]:
+    if not cell or not cell.strip():
+        return []
+
+    if "|" in cell:
+        parts = [part.strip() for part in cell.split("|") if part.strip()]
+    else:
+        parts = [part.strip() for part in cell.split("\n") if part.strip()]
+
+    # Some NOTE cells place date on the last line and combine teacher+period on the second line.
+    date_override = _parse_date_token(parts[-1]) if parts else None
+    if date_override:
+        parts = parts[:-1]
+
+    if len(parts) >= 3:
+        subject = parts[0]
+        teacher = parts[1]
+        period_room = " ".join(parts[2:]).strip()
+    elif len(parts) == 2:
+        subject = parts[0]
+        teacher_period = parts[1]
+        period_match = re.search(r"(?i)\bp\.?\s*(?:[ivxlcdm]+|\d+)", teacher_period)
+        if not period_match:
+            return []
+        teacher = teacher_period[:period_match.start()].strip()
+        period_room = teacher_period[period_match.start():].strip()
+        if not teacher or not period_room:
+            return []
+    else:
+        return []
+
+    if not date_override:
+        date_override = _parse_date_token(subject)
+        if date_override:
+            subject = re.sub(r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b", "", subject).strip()
+
+    event_date = date_override or default_date
+    if not event_date:
+        return []
+    periods = _extract_periods(period_room)
+    rooms = _extract_rooms(period_room)
+    subgroup_markers = _extract_subgroup_markers(period_room)
+    teacher_tokens = _split_teacher_tokens(teacher)
+    preferred_count = len(teacher_tokens) if len(teacher_tokens) > 1 else 0
+    variants = _split_subgroup_variants(
+        periods,
+        rooms,
+        subgroup_markers=subgroup_markers,
+        preferred_count=preferred_count,
+    )
+    period_times = _get_thesis_period_times()
+
+    teacher_values: List[str] = []
+    if teacher_tokens and len(teacher_tokens) == len(variants):
+        teacher_values = teacher_tokens
+    elif len(teacher_tokens) == 1:
+        teacher_values = [teacher_tokens[0]] * len(variants)
+    else:
+        teacher_values = [teacher] * len(variants)
+
+    events: List[Dict[str, Any]] = []
+    for index, variant in enumerate(variants):
+        period_number = variant.get("period")
+        time_range = period_times.get(period_number)
+        events.append(
+            {
+                "date": event_date,
+                "subject": subject,
+                "teacher": teacher_values[index] if index < len(teacher_values) else teacher,
+                "room": variant.get("room") or _extract_room_fragment(period_room),
+                "period": period_number,
+                "subgroup": variant.get("subgroup"),
+                "startTime": time_range[0] if time_range else None,
+                "endTime": time_range[1] if time_range else None,
+            }
+        )
+    return events
+
+
+def _is_compact_group_row(row: List[str]) -> bool:
+    for cell in row[1:]:
+        if not (cell or "").strip():
+            continue
+        if "|" in cell:
+            return True
+        lines = [line.strip() for line in cell.splitlines() if line.strip()]
+        if len(lines) >= 2:
+            return True
+    return False
+
+
+def _with_note_priority(base_events: List[Dict[str, Any]], note_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not note_events:
+        return base_events
+
+    override_dates = {event.get("date") for event in note_events if event.get("date")}
+    filtered_base = [event for event in base_events if event.get("date") not in override_dates]
+    return filtered_base + note_events
+
+
+def parse_exam_events_from_pdf(url: str, group_info: GroupInfo) -> List[Dict[str, Any]]:
+    events: List[Dict[str, Any]] = []
+    target_group = group_info.normalized
+
+    for raw_table in _get_pdf_tables(url):
+        rows = [_clean_row(row) for row in raw_table]
+        index = 0
+        while index < len(rows):
+            row = rows[index]
+            if not _is_header_row(row):
+                index += 1
+                continue
+            if index + 1 >= len(rows):
+                break
+
+            date_map = _build_date_map(rows[index + 1])
+            index += 2
+
+            while index < len(rows):
+                current = rows[index]
+                if _is_header_row(current):
+                    break
+                if not _row_has_group(current):
+                    index += 1
+                    continue
+
+                group_label = current[0].strip()
+                group_normalized = _normalize_group(group_label)
+                teacher_row = rows[index + 1] if index + 1 < len(rows) else []
+                time_row = rows[index + 2] if index + 2 < len(rows) else []
+
+                if group_normalized == target_group:
+                    max_len = max(len(current), len(teacher_row), len(time_row))
+                    for col in range(1, max_len):
+                        schedule_date = date_map.get(col)
+                        if not schedule_date:
+                            continue
+                        parsed_variants = _parse_exam_cell(
+                            current[col] if col < len(current) else "",
+                            teacher_row[col] if col < len(teacher_row) else "",
+                            time_row[col] if col < len(time_row) else "",
+                        )
+                        if not parsed_variants:
+                            continue
+                        for parsed in parsed_variants:
+                            events.append(
+                                {
+                                    "group": group_label,
+                                    "date": schedule_date,
+                                    "subject": parsed["subject"],
+                                    "teacher": parsed["teacher"],
+                                    "room": parsed["room"],
+                                    "time": parsed["time"],
+                                    "subgroup": parsed.get("subgroup"),
+                                    "type": "exam",
+                                }
+                            )
+
+                index += 3
+
+    return events
+
+
+def _parse_note_column_index(header_row: List[str]) -> Optional[int]:
+    for idx, value in enumerate(header_row):
+        if "note" in _normalize_text(value):
+            return idx
+    return None
+
+
+def parse_thesis_events_from_pdf(url: str, group_info: GroupInfo) -> List[Dict[str, Any]]:
+    events: List[Dict[str, Any]] = []
+    target_group = group_info.normalized
+
+    for raw_table in _get_pdf_tables(url):
+        rows = [_clean_row(row) for row in raw_table]
+        index = 0
+        while index < len(rows):
+            header_row = rows[index]
+            if not _is_header_row(header_row):
+                index += 1
+                continue
+            if index + 1 >= len(rows):
+                break
+
+            date_row = rows[index + 1]
+            date_map = _build_date_map(date_row)
+            note_col = _parse_note_column_index(header_row)
+            index += 2
+
+            while index < len(rows):
+                row = rows[index]
+                if _is_header_row(row):
+                    break
+                if not _row_has_group(row):
+                    index += 1
+                    continue
+
+                group_label = row[0].strip()
+                group_normalized = _normalize_group(group_label)
+                if group_normalized != target_group:
+                    if _is_compact_group_row(row):
+                        index += 1
+                    elif index + 2 < len(rows) and not rows[index + 1][0] and not rows[index + 2][0]:
+                        index += 3
+                    else:
+                        index += 1
+                    continue
+
+                is_compact = _is_compact_group_row(row)
+
+                if is_compact:
+                    row_events: List[Dict[str, Any]] = []
+                    for col in range(1, len(row)):
+                        if note_col is not None and col == note_col:
+                            continue
+                        default_date = date_map.get(col)
+                        if not default_date:
+                            continue
+                        row_events.extend(_parse_thesis_compound_cell(row[col], default_date))
+
+                    note_events: List[Dict[str, Any]] = []
+                    if note_col is not None and note_col < len(row):
+                        note_default_date = date_map.get(note_col) or ""
+                        note_events = _parse_thesis_compound_cell(row[note_col], note_default_date)
+
+                    merged_events = _with_note_priority(row_events, note_events)
+                    for event in merged_events:
+                        events.append(
+                            {
+                                "group": group_label,
+                                "date": event["date"],
+                                "subject": event["subject"],
+                                "teacher": event["teacher"],
+                                "room": event["room"],
+                                "period": event["period"],
+                                "subgroup": event["subgroup"],
+                                "startTime": event["startTime"],
+                                "endTime": event["endTime"],
+                                "type": "thesis",
+                            }
+                        )
+                    index += 1
+                    continue
+
+                teacher_row = rows[index + 1] if index + 1 < len(rows) else []
+                period_row = rows[index + 2] if index + 2 < len(rows) else []
+
+                row_events: List[Dict[str, Any]] = []
+                max_len = max(len(row), len(teacher_row), len(period_row))
+                for col in range(1, max_len):
+                    if note_col is not None and col == note_col:
+                        continue
+                    default_date = date_map.get(col)
+                    if not default_date:
+                        continue
+                    subject = row[col] if col < len(row) else ""
+                    teacher = teacher_row[col] if col < len(teacher_row) else ""
+                    period_room = period_row[col] if col < len(period_row) else ""
+                    compound = " | ".join([subject, teacher, period_room])
+                    row_events.extend(_parse_thesis_compound_cell(compound, default_date))
+
+                note_events = []
+                if note_col is not None and note_col < len(row):
+                    note_default_date = date_map.get(note_col) or ""
+                    compound = " | ".join(
+                        [
+                            row[note_col] if note_col < len(row) else "",
+                            teacher_row[note_col] if note_col < len(teacher_row) else "",
+                            period_row[note_col] if note_col < len(period_row) else "",
+                        ]
+                    )
+                    note_events = _parse_thesis_compound_cell(compound, note_default_date)
+
+                merged_events = _with_note_priority(row_events, note_events)
+                for event in merged_events:
+                    events.append(
+                        {
+                            "group": group_label,
+                            "date": event["date"],
+                            "subject": event["subject"],
+                            "teacher": event["teacher"],
+                            "room": event["room"],
+                            "period": event["period"],
+                            "subgroup": event["subgroup"],
+                            "startTime": event["startTime"],
+                            "endTime": event["endTime"],
+                            "type": "thesis",
+                        }
+                    )
+
+                index += 3
+
+    return events
