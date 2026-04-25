@@ -152,9 +152,10 @@ class DateOverridePeriodInput(BaseModel):
 
 
 class DateOverrideUpsertPayload(BaseModel):
-    mode: str
+    mode: str = "auto"
     reason: str = ""
     replaceWeekday: Optional[str] = None
+    recoverFromDate: Optional[str] = None
     periods: List[DateOverridePeriodInput] = []
     groupId: str = ""
     groupName: str = ""
@@ -426,6 +427,7 @@ def admin_upsert_date_override(
             mode=payload.mode,
             reason=payload.reason,
             replace_weekday=payload.replaceWeekday,
+            recover_from_date=payload.recoverFromDate,
             periods=[p.model_dump() for p in payload.periods],
             group_id=payload.groupId,
             group_name=payload.groupName,

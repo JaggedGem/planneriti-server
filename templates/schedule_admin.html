@@ -291,22 +291,17 @@
                         <input type="date" id="selected-date">
                     </div>
                     <div class="field">
-                        <label>Mode</label>
-                        <select id="mode-select">
-                            <option value="times_override">Times Override</option>
-                            <option value="weekday_replace">Weekday Replace</option>
-                        </select>
+                        <label>Recover From Date</label>
+                        <input type="date" id="recover-from-date">
+                        <p class="muted" id="recover-meta"></p>
                     </div>
                 </div>
                 <div class="field-row">
-                    <div class="field" id="replace-weekday-field">
-                        <label>Replace With Weekday</label>
-                        <select id="replace-weekday">
-                            <option value="monday">Monday</option>
-                            <option value="tuesday">Tuesday</option>
-                            <option value="wednesday">Wednesday</option>
-                            <option value="thursday">Thursday</option>
-                            <option value="friday">Friday</option>
+                    <div class="field" id="custom-schedule-field">
+                        <label>Custom Schedule</label>
+                        <select id="use-custom-schedule">
+                            <option value="false">No (use recovered day as-is)</option>
+                            <option value="true">Yes (manual/OCR)</option>
                         </select>
                     </div>
                     <div class="field">
@@ -417,8 +412,8 @@
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
     <script>
         const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
-        const modeSelect = document.getElementById('mode-select');
-        const replaceWeekdayField = document.getElementById('replace-weekday-field');
+        const recoverFromDateInput = document.getElementById('recover-from-date');
+        const useCustomScheduleInput = document.getElementById('use-custom-schedule');
         const selectedDateInput = document.getElementById('selected-date');
         const periodsBody = document.getElementById('periods-body');
         const notification = document.getElementById('notification');
@@ -470,10 +465,44 @@
             return d.toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase();
         }
 
-        function setModeUi() {
-            const isTimes = modeSelect.value === 'times_override';
-            document.getElementById('times-editor').classList.toggle('hidden', !isTimes);
-            replaceWeekdayField.classList.toggle('hidden', isTimes);
+        function isoWeekNumber(d) {
+            const utc = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+            const dayNum = utc.getUTCDay() || 7;
+            utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+            const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+            return Math.ceil((((utc - yearStart) / 86400000) + 1) / 7);
+        }
+
+        function titleCase(v) {
+            if (!v) return '';
+            return `${v.charAt(0).toUpperCase()}${v.slice(1)}`;
+        }
+
+        function updateRecoverMeta() {
+            const target = document.getElementById('recover-meta');
+            const raw = recoverFromDateInput.value;
+            if (!raw) {
+                target.textContent = '';
+                return;
+            }
+
+            const d = new Date(`${raw}T00:00:00`);
+            if (Number.isNaN(d.getTime())) {
+                target.textContent = '';
+                return;
+            }
+
+            const weekday = weekdayName(d);
+            const weekType = isoWeekNumber(d) % 2 === 0 ? 'even' : 'odd';
+            target.textContent = `Source day: ${titleCase(weekday)} (${weekType} week)`;
+        }
+
+        function isCustomScheduleEnabled() {
+            return useCustomScheduleInput.value === 'true';
+        }
+
+        function setCustomScheduleUi() {
+            document.getElementById('times-editor').classList.toggle('hidden', !isCustomScheduleEnabled());
         }
 
         function addPeriodRow(index, start = '', end = '', enabled = true) {
@@ -542,31 +571,38 @@
             renderPeriods(data.schedule || []);
 
             if (!overridesIndexAll.has(dateStr)) {
-                modeSelect.value = 'times_override';
+                recoverFromDateInput.value = '';
+                useCustomScheduleInput.value = 'false';
                 document.getElementById('reason-input').value = '';
-                document.getElementById('replace-weekday').value = 'monday';
                 document.getElementById('source-select').value = 'manual';
-                setModeUi();
+                updateRecoverMeta();
+                setCustomScheduleUi();
                 return;
             }
 
             const adminRes = await api(`/admin/date-overrides/${encodeURIComponent(dateStr)}?group_id=`);
             if (adminRes && adminRes.ok) {
                 const override = await adminRes.json();
-                modeSelect.value = override.mode;
+                const customRows = override.customSchedule || override.periods || [];
                 document.getElementById('reason-input').value = override.reason || '';
-                document.getElementById('replace-weekday').value = override.replaceWeekday || 'monday';
+                recoverFromDateInput.value = override.recoverFromDate || '';
+                useCustomScheduleInput.value = customRows.length ? 'true' : 'false';
                 document.getElementById('source-select').value = override.source || 'manual';
-                if (override.mode === 'times_override') {
-                    renderPeriods(override.periods || []);
+                updateRecoverMeta();
+                if (customRows.length) {
+                    renderPeriods(customRows);
+                } else {
+                    renderPeriods(data.schedule || []);
                 }
             } else {
-                modeSelect.value = 'times_override';
+                recoverFromDateInput.value = '';
+                useCustomScheduleInput.value = 'false';
                 document.getElementById('reason-input').value = '';
-                document.getElementById('replace-weekday').value = 'monday';
                 document.getElementById('source-select').value = 'manual';
+                updateRecoverMeta();
+                renderPeriods(data.schedule || []);
             }
-            setModeUi();
+            setCustomScheduleUi();
         }
 
         async function saveDateOverride() {
@@ -577,9 +613,10 @@
             }
 
             const payload = {
-                mode: modeSelect.value,
+                mode: 'auto',
                 reason: document.getElementById('reason-input').value.trim(),
-                replaceWeekday: document.getElementById('replace-weekday').value,
+                recoverFromDate: recoverFromDateInput.value || null,
+                replaceWeekday: null,
                 periods: [],
                 groupId: '',
                 groupName: '',
@@ -587,8 +624,13 @@
                 source: document.getElementById('source-select').value
             };
 
-            if (payload.mode === 'times_override') {
+            if (isCustomScheduleEnabled()) {
                 payload.periods = collectPeriodPayload();
+            }
+
+            if (!payload.recoverFromDate && payload.periods.length === 0) {
+                showNotification('Set a recovery date or enable custom schedule', 'error');
+                return;
             }
 
             const res = await api(`/admin/date-overrides/${encodeURIComponent(dateStr)}`, {
@@ -638,6 +680,8 @@
             const data = await res.json();
             const rows = (data.days && data.days[weekday]) || [];
             renderPeriods(rows);
+            useCustomScheduleInput.value = 'true';
+            setCustomScheduleUi();
         }
 
         async function duplicatePreviousDay() {
@@ -650,6 +694,8 @@
             if (!res.ok) return;
             const data = await res.json();
             renderPeriods(data.schedule || []);
+            useCustomScheduleInput.value = 'true';
+            setCustomScheduleUi();
         }
 
         async function refreshOverridesIndex(monthDate = currentMonth) {
@@ -864,7 +910,12 @@
             preview.classList.remove('hidden');
             selectedDateInput.value = date;
 
-            const currentRows = collectPeriodPayload().concat([]);
+            let currentRows = [];
+            try {
+                currentRows = collectPeriodPayload().concat([]);
+            } catch (_err) {
+                currentRows = [];
+            }
             ocrDetectedRows = periods;
             renderOcrDiff(currentRows, periods);
         }
@@ -874,6 +925,8 @@
             const selected = Array.from(document.querySelectorAll('.ocr-use:checked')).map((c) => Number(c.dataset.index));
             const finalRows = ocrDetectedRows.filter((_, idx) => selected.includes(idx));
             renderPeriods(finalRows);
+            useCustomScheduleInput.value = 'true';
+            setCustomScheduleUi();
             document.getElementById('source-select').value = 'ocr';
             showNotification('Applied OCR rows to editor', 'success');
         }
@@ -966,7 +1019,7 @@
             const today = new Date();
             const todayIso = isoDate(today);
             selectedDateInput.value = todayIso;
-            setModeUi();
+            setCustomScheduleUi();
             await refreshOverridesIndex();
             renderCalendar(currentMonth);
             await loadDate(todayIso);
@@ -979,10 +1032,15 @@
             window.location.href = '/admin/login';
         };
 
-        modeSelect.onchange = setModeUi;
+        useCustomScheduleInput.onchange = setCustomScheduleUi;
+        recoverFromDateInput.onchange = updateRecoverMeta;
         document.getElementById('save-btn').onclick = saveDateOverride;
         document.getElementById('delete-btn').onclick = deleteDateOverride;
-        document.getElementById('add-row').onclick = () => addPeriodRow(periodsBody.querySelectorAll('tr').length);
+        document.getElementById('add-row').onclick = () => {
+            useCustomScheduleInput.value = 'true';
+            setCustomScheduleUi();
+            addPeriodRow(periodsBody.querySelectorAll('tr').length);
+        };
         document.getElementById('copy-weekday-default').onclick = loadDefaultForSelectedWeekday;
         document.getElementById('duplicate-prev').onclick = duplicatePreviousDay;
         document.getElementById('ocr-run').onclick = runOcr;

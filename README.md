@@ -15,9 +15,9 @@ The schedule system was fully reworked into a canonical date-override model.
 
 Key changes:
 - Replaced legacy recovery-day flow with date overrides as the single source of truth
-- Introduced two explicit override modes:
-  - `times_override`: direct period times for a specific date
-  - `weekday_replace`: use a selected weekday template for a specific date
+- Unified override behavior around two optional parts that can be used together:
+  - `recoverFromDate`: copy schedule from a concrete source date
+  - `customSchedule`/`periods`: manual or OCR custom time rows
 - Added canonical public schedule endpoints:
   - `GET /api/schedule/default`
   - `GET /api/schedule`
@@ -62,8 +62,8 @@ JWT-protected secure endpoints under `/secure`:
 ### 4. Date Override Domain Model
 
 Overrides are keyed by `date + group_id` and support:
-- `times_override` with explicit periods
-- `weekday_replace` with a `replaceWeekday` pointer
+- recovery from a concrete source date (`recoverFromDate`)
+- optional custom rows (`customSchedule`, alias `periods`) that can be combined with source-date recovery
 - activation toggling (`isActive`)
 - source tracking (`manual`, `ocr`, `import`, etc.)
 - audit metadata (`updatedBy`, timestamps)
@@ -77,7 +77,7 @@ Overrides are keyed by `date + group_id` and support:
 
 The `/admin/schedule-panel` now provides:
 - Calendar navigation and day selection
-- Date editor for both override modes
+- Date editor with source-date recovery plus optional custom schedule in the same override
 - Time-row editor with validation
 - Copy weekday defaults
 - Duplicate previous day schedule
@@ -290,8 +290,9 @@ These require:
 
 ```json
 {
-  "mode": "times_override",
+  "mode": "auto",
   "reason": "optional",
+  "recoverFromDate": "2026-03-25",
   "replaceWeekday": null,
   "periods": [
     { "index": 0, "start": "08:00", "end": "09:20" }
@@ -357,27 +358,26 @@ When `groupId` is empty in bulk active, matching rows for all groups are updated
   ],
   "override": {
     "id": 12,
-    "date": "2026-03-26",
-    "mode": "times_override",
+    "mode": "recover_with_custom",
     "reason": "Exam day",
-    "replaceWeekday": null,
-    "groupId": "",
-    "groupName": "",
-    "isActive": true,
     "source": "ocr",
-    "updatedBy": "admin",
-    "createdAt": "2026-03-20 10:30:00",
-    "updatedAt": "2026-03-25 14:12:09",
-    "periods": [
-      { "index": 0, "start": "08:00", "end": "09:20" }
-    ]
+    "isActive": true,
+    "hasRecoverySource": true,
+    "hasCustomSchedule": true,
+    "customPeriodCount": 1,
+    "recoverySource": {
+      "date": "2026-03-25",
+      "weekday": "wednesday",
+      "weekType": "odd"
+    },
+    "updatedAt": "2026-03-25 14:12:09"
   }
 }
 ```
 
 ## Validation Rules
 
-For `times_override`:
+For custom rows (`periods` / `customSchedule`):
 - At least one period required
 - Each period must have non-empty `start` and `end`
 - 24h format (`HH:MM`) required
@@ -385,8 +385,14 @@ For `times_override`:
 - No duplicate indexes
 - No overlapping time windows
 
-For `weekday_replace`:
-- `replaceWeekday` must be one of `monday` to `friday`
+For recovery source:
+- `recoverFromDate` must be a valid `YYYY-MM-DD` date
+- `recoverFromDate` cannot be the same as target override date
+- legacy `replaceWeekday` remains accepted for backward compatibility (`monday` to `friday`)
+
+At least one of these must be provided:
+- a recovery source (`recoverFromDate` or legacy `replaceWeekday`)
+- custom rows (`periods`)
 
 ## Persistence And Migration
 
