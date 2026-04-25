@@ -63,6 +63,7 @@ LEGACY_OVERRIDE_MODES = {"times_override", "weekday_replace"}
 CURRENT_OVERRIDE_MODES = {"recover_day", "custom_schedule", "recover_with_custom"}
 OVERRIDE_MODES = LEGACY_OVERRIDE_MODES | CURRENT_OVERRIDE_MODES
 CUSTOM_SCHEDULE_MODES = {"times_override", "custom_schedule", "recover_with_custom"}
+REMOVAL_OVERRIDE_MODE = "remove_periods"
 
 
 def _normalize_date_value(value: Any) -> str:
@@ -153,6 +154,23 @@ def _normalize_periods(periods: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return normalized
 
 
+def _normalize_removed_periods(periods: List[Any]) -> List[int]:
+    if not periods:
+        raise ValueError("remove_periods mode requires at least one period index")
+
+    normalized = []
+    seen_indexes = set()
+    for raw_index in periods:
+        if not isinstance(raw_index, int) or raw_index < 0:
+            raise ValueError("Removed period indexes must be non-negative integers")
+        if raw_index in seen_indexes:
+            raise ValueError("Duplicate removed period index is not allowed")
+        seen_indexes.add(raw_index)
+        normalized.append(raw_index)
+
+    return sorted(normalized)
+
+
 def _get_table_columns(cursor, table_name: str) -> Set[str]:
     if is_sqlite():
         cursor.execute(f"PRAGMA table_info({table_name})")
@@ -182,10 +200,13 @@ def _serialize_override_row(cursor, row: Dict[str, Any]) -> Dict[str, Any]:
     replace_weekday = (row.get("replace_weekday") or "").strip().lower() or None
 
     periods: List[Dict[str, Any]] = []
+    removed_periods: List[int] = []
     if stored_mode in CUSTOM_SCHEDULE_MODES:
         periods = _fetch_override_periods(cursor, row["id"])
+    removed_periods = _fetch_removed_periods(cursor, row["id"])
 
     has_custom_schedule = bool(periods)
+    has_removed_periods = bool(removed_periods)
     recover_from_weekday = None
     if recover_from_date:
         recover_from_weekday = _validate_date(recover_from_date).strftime("%A").lower()
@@ -206,6 +227,9 @@ def _serialize_override_row(cursor, row: Dict[str, Any]) -> Dict[str, Any]:
         "recoverFromWeekType": _week_type_for_date(recover_from_date),
         "hasRecoverySource": has_recovery_source,
         "hasCustomSchedule": has_custom_schedule,
+        "hasRemovedPeriods": has_removed_periods,
+        "removedPeriods": removed_periods,
+        "removedPeriodCount": len(removed_periods),
         "groupId": row.get("group_id") or "",
         "groupName": row.get("group_name") or "",
         "isActive": bool(row.get("is_active")),
@@ -277,6 +301,18 @@ def ensure_override_tables() -> bool:
                     start_time VARCHAR(5) NOT NULL,
                     end_time VARCHAR(5) NOT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+
+            cursor.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS date_override_removed_periods (
+                    id {id_column},
+                    override_id INTEGER REFERENCES date_overrides(id) ON DELETE CASCADE,
+                    period_index INTEGER NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(override_id, period_index)
                 );
                 """
             )
@@ -455,6 +491,20 @@ def _fetch_override_periods(cursor, override_id: int) -> List[Dict[str, Any]]:
     ]
 
 
+def _fetch_removed_periods(cursor, override_id: int) -> List[int]:
+    cursor.execute(
+        """
+        SELECT period_index
+        FROM date_override_removed_periods
+        WHERE override_id = %s
+        ORDER BY period_index ASC
+        """,
+        [override_id],
+    )
+    rows = cursor.fetchall() or []
+    return [int(row["period_index"]) for row in rows]
+
+
 def get_date_override(date: str, group_id: str = "") -> Optional[Dict[str, Any]]:
     _validate_date(date)
     requested_group_id = (group_id or "").strip()
@@ -502,6 +552,7 @@ def upsert_date_override(
     mode: str = "auto",
     reason: str = "",
     periods: Optional[List[Dict[str, Any]]] = None,
+    removed_periods: Optional[List[int]] = None,
     replace_weekday: Optional[str] = None,
     recover_from_date: Optional[str] = None,
     group_id: str = "",
@@ -531,12 +582,19 @@ def upsert_date_override(
     if periods:
         normalized_periods = _normalize_periods(periods)
 
+    normalized_removed_periods: List[int] = []
+    if removed_periods:
+        normalized_removed_periods = _normalize_removed_periods(removed_periods)
+
     has_recovery_source = bool(recover_from_date or replace_weekday)
     has_custom_schedule = bool(normalized_periods)
-    if not has_recovery_source and not has_custom_schedule:
-        raise ValueError("Provide recover_from_date (or replace_weekday) and/or custom periods")
+    has_removed_periods = bool(normalized_removed_periods)
+    if not has_recovery_source and not has_custom_schedule and not has_removed_periods:
+        raise ValueError("Provide recover_from_date (or replace_weekday), custom periods, and/or removed periods")
 
     persisted_mode = _derive_override_mode(has_recovery_source, has_custom_schedule, normalized_mode)
+    if has_removed_periods and not has_recovery_source and not has_custom_schedule:
+        persisted_mode = REMOVAL_OVERRIDE_MODE
 
     conn = get_db_connection()
     if not conn:
@@ -580,6 +638,7 @@ def upsert_date_override(
                     ],
                 )
                 cursor.execute("DELETE FROM date_override_periods WHERE override_id = %s", [override_id])
+                cursor.execute("DELETE FROM date_override_removed_periods WHERE override_id = %s", [override_id])
             else:
                 if is_sqlite():
                     cursor.execute(
@@ -635,6 +694,16 @@ def upsert_date_override(
                         VALUES (%s, %s, %s, %s)
                         """,
                         [override_id, p["index"], p["start"], p["end"]],
+                    )
+
+            if has_removed_periods:
+                for period_index in normalized_removed_periods:
+                    cursor.execute(
+                        """
+                        INSERT INTO date_override_removed_periods (override_id, period_index)
+                        VALUES (%s, %s)
+                        """,
+                        [override_id, period_index],
                     )
 
         conn.commit()
@@ -862,12 +931,25 @@ def _merge_custom_schedule(base_periods: List[Dict[str, Any]], custom_periods: L
     return [merged[idx] for idx in sorted(merged.keys())]
 
 
+def _apply_removed_periods(
+    periods: List[Dict[str, Any]],
+    removed_periods: List[int],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    if not removed_periods:
+        return periods, []
+
+    removed_set = set(removed_periods)
+    effective = [period for period in periods if period.get("period") not in removed_set and period.get("index") not in removed_set]
+    removed_rows = [period for period in periods if period.get("period") in removed_set or period.get("index") in removed_set]
+    return effective, removed_rows
+
+
 def _resolve_effective_period_rows(
     date: str,
     group_id: str,
     *,
     visited: Optional[Set[str]] = None,
-) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
     dt = _validate_date(date)
     weekday = dt.strftime("%A").lower()
 
@@ -877,18 +959,18 @@ def _resolve_effective_period_rows(
     if visited is None:
         visited = set()
     if date in visited:
-        return base_periods, None
+        return base_periods, base_periods, None
     visited.add(date)
 
     override = get_date_override(date, group_id)
     if not override or not override["isActive"]:
-        return base_periods, None
+        return base_periods, base_periods, None
 
     recover_from_date = override.get("recoverFromDate")
     replace_weekday = override.get("replaceWeekday")
 
     if recover_from_date and recover_from_date not in visited:
-        recovered_periods, _ = _resolve_effective_period_rows(recover_from_date, group_id, visited=visited)
+        recovered_periods, _, _ = _resolve_effective_period_rows(recover_from_date, group_id, visited=visited)
         if recovered_periods:
             base_periods = recovered_periods
     elif replace_weekday:
@@ -901,7 +983,10 @@ def _resolve_effective_period_rows(
         else:
             base_periods = _custom_periods_to_period_rows(custom_periods)
 
-    return base_periods, override
+    removed_periods = override.get("removedPeriods") or []
+    effective_periods, _ = _apply_removed_periods(base_periods, removed_periods)
+
+    return base_periods, effective_periods, override
 
 
 def _compact_override_for_effective_response(override: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -912,6 +997,7 @@ def _compact_override_for_effective_response(override: Optional[Dict[str, Any]])
     recovery_date = override.get("recoverFromDate")
     recovery_weekday = override.get("recoverFromWeekday") or override.get("replaceWeekday")
     recovery_week_type = override.get("recoverFromWeekType")
+    removed_periods = override.get("removedPeriods") or []
 
     compact: Dict[str, Any] = {
         "id": override.get("id"),
@@ -921,7 +1007,9 @@ def _compact_override_for_effective_response(override: Optional[Dict[str, Any]])
         "isActive": bool(override.get("isActive", True)),
         "hasRecoverySource": bool(recovery_date or recovery_weekday),
         "hasCustomSchedule": bool(custom_schedule),
+        "hasRemovedPeriods": bool(removed_periods),
         "customPeriodCount": len(custom_schedule),
+        "removedPeriodCount": len(removed_periods),
         "updatedAt": override.get("updatedAt"),
     }
 
@@ -932,6 +1020,9 @@ def _compact_override_for_effective_response(override: Optional[Dict[str, Any]])
             "weekType": recovery_week_type,
         }
 
+    if removed_periods:
+        compact["removedPeriods"] = removed_periods
+
     return compact
 
 
@@ -939,14 +1030,19 @@ def get_effective_schedule_for_date(date: str, group_id: str = "") -> Dict[str, 
     dt = _validate_date(date)
     weekday = dt.strftime("%A").lower()
 
-    base_periods, applied_override = _resolve_effective_period_rows(date, group_id)
+    resolved_periods, effective_periods, applied_override = _resolve_effective_period_rows(date, group_id)
+    removed_periods = (applied_override or {}).get("removedPeriods") or []
 
     result = {
         "date": date,
         "weekday": weekday,
         "isWeekend": weekday in {"saturday", "sunday"},
         "isOverride": applied_override is not None,
-        "schedule": _normalize_schedule_items(base_periods),
+        "dayState": "empty" if not effective_periods else ("partial" if len(effective_periods) < len(resolved_periods) else "normal"),
+        "schedule": _normalize_schedule_items(effective_periods),
+        "baseSchedule": _normalize_schedule_items(resolved_periods),
+        "removedPeriods": removed_periods,
+        "removedPeriodCount": len(removed_periods),
         "override": _compact_override_for_effective_response(applied_override),
     }
     return result

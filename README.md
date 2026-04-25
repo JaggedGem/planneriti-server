@@ -56,7 +56,7 @@ JWT-protected secure endpoints under `/secure`:
 
 - Weekly template schedule endpoint
 - Date-resolved schedule endpoint with override application
-- Week-resolved endpoint with offset-based navigation
+- Week-resolved endpoint with offset-based navigation and explicit day-state metadata for partial/empty days
 - Consistent schedule item shape in API responses: `index/start/end`
 
 ### 4. Date Override Domain Model
@@ -64,6 +64,7 @@ JWT-protected secure endpoints under `/secure`:
 Overrides are keyed by `date + group_id` and support:
 - recovery from a concrete source date (`recoverFromDate`)
 - optional custom rows (`customSchedule`, alias `periods`) that can be combined with source-date recovery
+- optional removed periods (`removedPeriods`) to hide specific periods or blank a day entirely
 - activation toggling (`isActive`)
 - source tracking (`manual`, `ocr`, `import`, etc.)
 - audit metadata (`updatedBy`, timestamps)

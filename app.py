@@ -157,6 +157,7 @@ class DateOverrideUpsertPayload(BaseModel):
     replaceWeekday: Optional[str] = None
     recoverFromDate: Optional[str] = None
     periods: List[DateOverridePeriodInput] = []
+    removedPeriods: List[int] = []
     groupId: str = ""
     groupName: str = ""
     isActive: bool = True
@@ -429,6 +430,7 @@ def admin_upsert_date_override(
             replace_weekday=payload.replaceWeekday,
             recover_from_date=payload.recoverFromDate,
             periods=[p.model_dump() for p in payload.periods],
+            removed_periods=payload.removedPeriods,
             group_id=payload.groupId,
             group_name=payload.groupName,
             is_active=payload.isActive,

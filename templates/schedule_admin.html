@@ -164,6 +164,7 @@
         }
 
         .dot.override { background: var(--good); }
+        .dot.removal { background: var(--warn); }
         .dot.weekend { background: var(--warn); }
 
         .field-row {
@@ -337,6 +338,28 @@
                     </div>
                 </div>
 
+                <div class="field" style="margin-top: 0.4rem;">
+                    <label>Removed Periods</label>
+                    <p class="muted">Select the periods you want to hide from this date. Saving keeps the current schedule source and removes only the checked rows.</p>
+                </div>
+                <div class="toolbar">
+                    <button class="btn btn-ghost" id="remove-all-periods">Remove All Periods</button>
+                    <button class="btn btn-ghost" id="clear-removed-periods">Clear Removed Periods</button>
+                </div>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Hide</th>
+                            <th>#</th>
+                            <th>Start</th>
+                            <th>End</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="removed-periods-body"></tbody>
+                </table>
+                <p class="muted" id="removed-periods-summary"></p>
+
                 <div class="toolbar">
                     <button class="btn btn-accent" id="save-btn">Save</button>
                     <button class="btn btn-bad" id="delete-btn">Delete Override</button>
@@ -416,6 +439,8 @@
         const useCustomScheduleInput = document.getElementById('use-custom-schedule');
         const selectedDateInput = document.getElementById('selected-date');
         const periodsBody = document.getElementById('periods-body');
+        const removedPeriodsBody = document.getElementById('removed-periods-body');
+        const removedPeriodsSummary = document.getElementById('removed-periods-summary');
         const notification = document.getElementById('notification');
         const monthLabel = document.getElementById('month-label');
         const calendarGrid = document.getElementById('calendar-grid');
@@ -423,6 +448,7 @@
         let currentMonth = new Date();
         let overridesIndex = new Set();
         let overridesIndexAll = new Set();
+        let overrideMetaByDate = new Map();
         let listPage = 1;
         let listTotalPages = 1;
         let ocrDetectedRows = [];
@@ -525,6 +551,42 @@
             rows.forEach((r, idx) => addPeriodRow(idx, r.start || '', r.end || '', true));
         }
 
+        function renderRemovedPeriods(rows, removedIndexes = []) {
+            removedPeriodsBody.innerHTML = '';
+            const selected = new Set((removedIndexes || []).map((value) => Number(value)));
+            const sourceRows = rows && rows.length ? rows : [];
+
+            if (!sourceRows.length) {
+                removedPeriodsSummary.textContent = 'No periods available for this date.';
+                return;
+            }
+
+            sourceRows.forEach((row, idx) => {
+                const periodIndex = Number.isFinite(Number(row.index)) ? Number(row.index) : idx;
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td><input type="checkbox" class="remove-period-check" data-index="${periodIndex}" ${selected.has(periodIndex) ? 'checked' : ''}></td>
+                    <td>${periodIndex + 1}</td>
+                    <td>${row.start || ''}</td>
+                    <td>${row.end || ''}</td>
+                    <td>${selected.has(periodIndex) ? 'Hidden' : 'Visible'}</td>
+                `;
+                removedPeriodsBody.appendChild(tr);
+            });
+
+            const removedCount = selected.size;
+            removedPeriodsSummary.textContent = removedCount
+                ? `${removedCount} period${removedCount === 1 ? '' : 's'} marked for removal.`
+                : 'No periods are hidden on this date.';
+        }
+
+        function collectRemovedPeriodsPayload() {
+            return Array.from(document.querySelectorAll('.remove-period-check:checked'))
+                .map((checkbox) => Number(checkbox.dataset.index))
+                .filter((index) => Number.isInteger(index) && index >= 0)
+                .sort((left, right) => left - right);
+        }
+
         function collectPeriodPayload() {
             const rows = Array.from(periodsBody.querySelectorAll('tr'));
             const payload = [];
@@ -568,7 +630,8 @@
                 return;
             }
             const data = await pub.json();
-            renderPeriods(data.schedule || []);
+            const sourceRows = data.baseSchedule || data.schedule || [];
+            renderPeriods(sourceRows);
 
             if (!overridesIndexAll.has(dateStr)) {
                 recoverFromDateInput.value = '';
@@ -577,6 +640,7 @@
                 document.getElementById('source-select').value = 'manual';
                 updateRecoverMeta();
                 setCustomScheduleUi();
+                renderRemovedPeriods(sourceRows, []);
                 return;
             }
 
@@ -584,6 +648,7 @@
             if (adminRes && adminRes.ok) {
                 const override = await adminRes.json();
                 const customRows = override.customSchedule || override.periods || [];
+                const removedPeriods = override.removedPeriods || [];
                 document.getElementById('reason-input').value = override.reason || '';
                 recoverFromDateInput.value = override.recoverFromDate || '';
                 useCustomScheduleInput.value = customRows.length ? 'true' : 'false';
@@ -592,15 +657,17 @@
                 if (customRows.length) {
                     renderPeriods(customRows);
                 } else {
-                    renderPeriods(data.schedule || []);
+                    renderPeriods(sourceRows);
                 }
+                renderRemovedPeriods(customRows.length ? customRows : sourceRows, removedPeriods);
             } else {
                 recoverFromDateInput.value = '';
                 useCustomScheduleInput.value = 'false';
                 document.getElementById('reason-input').value = '';
                 document.getElementById('source-select').value = 'manual';
                 updateRecoverMeta();
-                renderPeriods(data.schedule || []);
+                renderPeriods(sourceRows);
+                renderRemovedPeriods(sourceRows, []);
             }
             setCustomScheduleUi();
         }
@@ -628,8 +695,10 @@
                 payload.periods = collectPeriodPayload();
             }
 
-            if (!payload.recoverFromDate && payload.periods.length === 0) {
-                showNotification('Set a recovery date or enable custom schedule', 'error');
+            payload.removedPeriods = collectRemovedPeriodsPayload();
+
+            if (!payload.recoverFromDate && payload.periods.length === 0 && payload.removedPeriods.length === 0) {
+                showNotification('Set a recovery date, enable custom schedule, or mark periods to remove', 'error');
                 return;
             }
 
@@ -680,6 +749,7 @@
             const data = await res.json();
             const rows = (data.days && data.days[weekday]) || [];
             renderPeriods(rows);
+            renderRemovedPeriods(rows, []);
             useCustomScheduleInput.value = 'true';
             setCustomScheduleUi();
         }
@@ -693,7 +763,9 @@
             const res = await fetch(`/api/schedule/date/${encodeURIComponent(prev)}`);
             if (!res.ok) return;
             const data = await res.json();
-            renderPeriods(data.schedule || []);
+            const rows = data.baseSchedule || data.schedule || [];
+            renderPeriods(rows);
+            renderRemovedPeriods(rows, []);
             useCustomScheduleInput.value = 'true';
             setCustomScheduleUi();
         }
@@ -706,9 +778,11 @@
             if (!res || !res.ok) {
                 overridesIndex = new Set();
                 overridesIndexAll = new Set();
+                overrideMetaByDate = new Map();
                 return;
             }
             const data = await res.json();
+            overrideMetaByDate = new Map((data.items || []).map((item) => [item.date, item]));
             overridesIndexAll = new Set((data.items || []).map(i => i.date));
             overridesIndex = new Set((data.items || []).filter(i => i.isActive).map(i => i.date));
         }
@@ -745,7 +819,8 @@
 
                 if (overridesIndex.has(ds)) {
                     const dot = document.createElement('span');
-                    dot.className = 'dot override';
+                    const meta = overrideMetaByDate.get(ds);
+                    dot.className = meta && meta.removedPeriodCount ? 'dot removal' : 'dot override';
                     dayEl.appendChild(dot);
                 } else if (d.getDay() === 0 || d.getDay() === 6) {
                     const dot = document.createElement('span');
@@ -925,6 +1000,7 @@
             const selected = Array.from(document.querySelectorAll('.ocr-use:checked')).map((c) => Number(c.dataset.index));
             const finalRows = ocrDetectedRows.filter((_, idx) => selected.includes(idx));
             renderPeriods(finalRows);
+            renderRemovedPeriods(finalRows, []);
             useCustomScheduleInput.value = 'true';
             setCustomScheduleUi();
             document.getElementById('source-select').value = 'ocr';
@@ -956,10 +1032,11 @@
             body.innerHTML = '';
             (data.items || []).forEach((item) => {
                 const tr = document.createElement('tr');
+                const removedNote = item.removedPeriodCount ? ` · ${item.removedPeriodCount} removed` : '';
                 tr.innerHTML = `
                     <td><input type="checkbox" class="row-check" data-date="${item.date}"></td>
                     <td><button class="btn btn-ghost open-date" data-date="${item.date}">${item.date}</button></td>
-                    <td>${item.mode}</td>
+                    <td>${item.mode}${removedNote}</td>
                     <td>${item.reason || ''}</td>
                     <td>${item.isActive ? 'Yes' : 'No'}</td>
                     <td>${item.updatedAt || '-'}</td>
@@ -1045,6 +1122,19 @@
         document.getElementById('duplicate-prev').onclick = duplicatePreviousDay;
         document.getElementById('ocr-run').onclick = runOcr;
         document.getElementById('ocr-apply').onclick = applyOcrAcceptedRows;
+
+        document.getElementById('remove-all-periods').onclick = () => {
+            document.querySelectorAll('.remove-period-check').forEach((checkbox) => {
+                checkbox.checked = true;
+            });
+            removedPeriodsSummary.textContent = 'All periods marked for removal.';
+        };
+        document.getElementById('clear-removed-periods').onclick = () => {
+            document.querySelectorAll('.remove-period-check').forEach((checkbox) => {
+                checkbox.checked = false;
+            });
+            removedPeriodsSummary.textContent = 'No periods are hidden on this date.';
+        };
 
         document.getElementById('apply-filters').onclick = async () => { listPage = 1; await loadOverridesList(); };
         document.getElementById('page-prev').onclick = async () => { if (listPage > 1) { listPage--; await loadOverridesList(); } };
