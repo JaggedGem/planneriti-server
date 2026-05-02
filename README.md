@@ -123,6 +123,8 @@ Notable public exceptions include:
 - `/api/schedule/default`
 - `/api/schedule/date/{date}`
 - `/api/schedule/week`
+- `/api/schedule/exams/historic`
+- `/api/schedule/theses/historic`
 - admin login/verification routes
 - email/password/account confirmation routes that are token-link driven
 
@@ -243,6 +245,19 @@ uvicorn app:app --reload --host 0.0.0.0 --port 5000
     - when `group` is provided: returns parsed thesis events for that group
     - NOTE column and in-cell date values override default column date logic
     - non-NOTE entries with multiple variants and no explicit subgroup markers include `subgroupDependent=true` and omit `subgroup`
+- `GET /api/schedule/exams/historic`
+  - Historic exam document resolver and parser
+  - Query params:
+    - `group` (optional, format similar to `P-2422`)
+    - `academic_year` (optional, `YYYY-YYYY`)
+    - `semester` (optional, `sem1` or `sem2`)
+    - `study_year` (required if `group` is missing, 1-6)
+- `GET /api/schedule/theses/historic`
+  - Historic thesis document resolver and parser
+  - Query params:
+    - `group` (optional, format similar to `P-2422`)
+    - `academic_year` (optional, `YYYY-YYYY`)
+    - `semester` (optional, `sem1` or `sem2`)
 
 ### Admin Login Flow
 - `GET /admin`
@@ -375,6 +390,50 @@ When `groupId` is empty in bulk active, matching rows for all groups are updated
     "updatedAt": "2026-03-25 14:12:09"
   }
 }
+```
+
+## Exam/Thesis Caching And Historic Data
+
+To minimize PDF downloads and parsing on slow servers, exam/thesis documents are cached in two layers:
+- In-memory cache keyed by document type + academic year + semester (+ study year for exams)
+- Database persistence for historic data (used by historic endpoints and as a cold-start fallback)
+
+Validation sequence on each request:
+1. ETag check (preferred)
+2. Last-Modified check (fallback)
+
+If neither validator is available, the cached copy is reused for a limited TTL. When the remote PDF changes, the document is re-downloaded, fully re-parsed, cached in memory, and the historic DB record for that same academic year/semester (and exam study year) is overwritten.
+
+### Examples
+
+Live exam data for a group:
+
+```bash
+curl "http://localhost:5000/api/schedule/exams?group=P-2422"
+```
+
+Live thesis metadata only (no group):
+
+```bash
+curl "http://localhost:5000/api/schedule/theses"
+```
+
+Historic exam data with explicit academic year/semester:
+
+```bash
+curl "http://localhost:5000/api/schedule/exams/historic?group=P-2422&academic_year=2025-2026&semester=sem2"
+```
+
+Historic exam data without group (study_year required):
+
+```bash
+curl "http://localhost:5000/api/schedule/exams/historic?academic_year=2025-2026&semester=sem2&study_year=4"
+```
+
+Historic thesis data:
+
+```bash
+curl "http://localhost:5000/api/schedule/theses/historic?group=O-2421&academic_year=2025-2026&semester=sem2"
 ```
 
 ## Validation Rules

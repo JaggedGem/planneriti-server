@@ -19,7 +19,7 @@ from auth.encrypted_data import router as encrypted_data_router
 from auth.login import router as login_router
 from auth.signup import router as signup_router
 from auth.admin_auth import admin_auth
-from utils.exam_thesis_utils import resolve_document_for_request
+from utils.exam_thesis_utils import resolve_document_for_request, resolve_historic_document_for_request
 from utils.auth_utils import security
 from utils.schedule_utils import (
     DEFAULT_SCHEDULE,
@@ -85,7 +85,9 @@ async def validate_token(request: Request, call_next):
         "/api/schedule",
         "/api/schedule/default",
         "/api/schedule/exams",
+        "/api/schedule/exams/historic",
         "/api/schedule/theses",
+        "/api/schedule/theses/historic",
         "/admin",
         "/admin/login",
         "/admin/verify-credentials",
@@ -286,6 +288,60 @@ def get_thesis_schedule_endpoint(group: str = Query("")):
             "events": [],
             "reasonCode": "source_unreachable",
             "reason": "Could not reach live schedule source",
+            "warnings": [],
+        }
+
+
+@app.get("/api/schedule/exams/historic")
+def get_exam_schedule_historic_endpoint(
+    group: str = Query(""),
+    academic_year: Optional[str] = Query(None),
+    semester: Optional[str] = Query(None),
+    study_year: Optional[int] = Query(None, ge=1, le=6),
+):
+    try:
+        return resolve_historic_document_for_request(
+            "exam",
+            group=group,
+            academic_year=academic_year,
+            semester=semester,
+            study_year=study_year,
+        )
+    except Exception:
+        return {
+            "available": False,
+            "type": "exam",
+            "group": group or None,
+            "document": None,
+            "events": [],
+            "reasonCode": "source_unreachable",
+            "reason": "Could not reach historic schedule source",
+            "warnings": [],
+        }
+
+
+@app.get("/api/schedule/theses/historic")
+def get_thesis_schedule_historic_endpoint(
+    group: str = Query(""),
+    academic_year: Optional[str] = Query(None),
+    semester: Optional[str] = Query(None),
+):
+    try:
+        return resolve_historic_document_for_request(
+            "thesis",
+            group=group,
+            academic_year=academic_year,
+            semester=semester,
+        )
+    except Exception:
+        return {
+            "available": False,
+            "type": "thesis",
+            "group": group or None,
+            "document": None,
+            "events": [],
+            "reasonCode": "source_unreachable",
+            "reason": "Could not reach historic schedule source",
             "warnings": [],
         }
 
