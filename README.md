@@ -242,6 +242,7 @@ uvicorn app:app --reload --host 0.0.0.0 --port 5000
     - when `group` is omitted: returns only resolved live PDF metadata
     - when `group` is provided: returns parsed thesis events for that group
     - NOTE column and in-cell date values override default column date logic
+    - non-NOTE entries with multiple variants and no explicit subgroup markers include `subgroupDependent=true` and omit `subgroup`
 
 ### Admin Login Flow
 - `GET /admin`

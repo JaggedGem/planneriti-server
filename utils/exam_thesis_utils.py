@@ -499,6 +499,7 @@ def _split_subgroup_variants(
     rooms: List[str],
     subgroup_markers: Optional[List[str]] = None,
     preferred_count: int = 0,
+    allow_implicit_subgroup: bool = True,
 ) -> List[Dict[str, Any]]:
     subgroup_markers = subgroup_markers or []
     variant_count = max(len(periods), len(rooms), len(subgroup_markers), preferred_count, 1)
@@ -515,7 +516,7 @@ def _split_subgroup_variants(
         period = periods[index] if index < len(periods) else (periods[0] if periods else None)
         room = rooms[index] if index < len(rooms) else (rooms[0] if rooms else "")
         subgroup = subgroup_markers[index] if index < len(subgroup_markers) else None
-        if subgroup is None and not subgroup_markers:
+        if subgroup is None and not subgroup_markers and allow_implicit_subgroup:
             subgroup = str(index + 1)
         variants.append({
             "period": period,
@@ -636,7 +637,11 @@ def _parse_exam_cell(subject: str, teacher: str, time_room: str) -> List[Dict[st
     return parsed_cells
 
 
-def _parse_thesis_compound_cell(cell: str, default_date: str) -> List[Dict[str, Any]]:
+def _parse_thesis_compound_cell(
+    cell: str,
+    default_date: str,
+    mark_subgroup_dependency: bool = False,
+) -> List[Dict[str, Any]]:
     if not cell or not cell.strip():
         return []
 
@@ -680,11 +685,14 @@ def _parse_thesis_compound_cell(cell: str, default_date: str) -> List[Dict[str, 
     subgroup_markers = _extract_subgroup_markers(period_room)
     teacher_tokens = _split_teacher_tokens(teacher)
     preferred_count = len(teacher_tokens) if len(teacher_tokens) > 1 else 0
+    variant_count = max(len(periods), len(rooms), len(subgroup_markers), preferred_count, 1)
+    subgroup_dependent = mark_subgroup_dependency and variant_count > 1 and not subgroup_markers
     variants = _split_subgroup_variants(
         periods,
         rooms,
         subgroup_markers=subgroup_markers,
         preferred_count=preferred_count,
+        allow_implicit_subgroup=not subgroup_dependent,
     )
     period_times = _get_thesis_period_times()
 
@@ -700,18 +708,19 @@ def _parse_thesis_compound_cell(cell: str, default_date: str) -> List[Dict[str, 
     for index, variant in enumerate(variants):
         period_number = variant.get("period")
         time_range = period_times.get(period_number)
-        events.append(
-            {
-                "date": event_date,
-                "subject": subject,
-                "teacher": teacher_values[index] if index < len(teacher_values) else teacher,
-                "room": variant.get("room") or _extract_room_fragment(period_room),
-                "period": period_number,
-                "subgroup": variant.get("subgroup"),
-                "startTime": time_range[0] if time_range else None,
-                "endTime": time_range[1] if time_range else None,
-            }
-        )
+        payload = {
+            "date": event_date,
+            "subject": subject,
+            "teacher": teacher_values[index] if index < len(teacher_values) else teacher,
+            "room": variant.get("room") or _extract_room_fragment(period_room),
+            "period": period_number,
+            "subgroup": variant.get("subgroup"),
+            "startTime": time_range[0] if time_range else None,
+            "endTime": time_range[1] if time_range else None,
+        }
+        if subgroup_dependent:
+            payload["subgroupDependent"] = True
+        events.append(payload)
     return events
 
 
@@ -855,7 +864,13 @@ def parse_thesis_events_from_pdf(url: str, group_info: GroupInfo) -> List[Dict[s
                         default_date = date_map.get(col)
                         if not default_date:
                             continue
-                        row_events.extend(_parse_thesis_compound_cell(row[col], default_date))
+                        row_events.extend(
+                            _parse_thesis_compound_cell(
+                                row[col],
+                                default_date,
+                                mark_subgroup_dependency=True,
+                            )
+                        )
 
                     note_events: List[Dict[str, Any]] = []
                     if note_col is not None and note_col < len(row):
@@ -896,7 +911,13 @@ def parse_thesis_events_from_pdf(url: str, group_info: GroupInfo) -> List[Dict[s
                     teacher = teacher_row[col] if col < len(teacher_row) else ""
                     period_room = period_row[col] if col < len(period_row) else ""
                     compound = " | ".join([subject, teacher, period_room])
-                    row_events.extend(_parse_thesis_compound_cell(compound, default_date))
+                    row_events.extend(
+                        _parse_thesis_compound_cell(
+                            compound,
+                            default_date,
+                            mark_subgroup_dependency=True,
+                        )
+                    )
 
                 note_events = []
                 if note_col is not None and note_col < len(row):

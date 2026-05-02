@@ -41,9 +41,9 @@ def test_thesis_parser_returns_subgroup_variants_for_split_periods():
     events = etu.parse_thesis_events_from_pdf(_local_pdf_uri("orar_Teze_sem2_2025_2026_1.pdf"), group_info)
 
     assert events
-    subgroups = {event.get("subgroup") for event in events if event.get("subgroup")}
-    assert "1" in subgroups
-    assert "2" in subgroups
+    subgroup_dependent = [event for event in events if event.get("subgroupDependent")]
+    assert subgroup_dependent
+    assert all(event.get("subgroup") is None for event in subgroup_dependent)
 
 
 def test_thesis_parser_splits_teacher_and_room_for_subgroups():
@@ -57,7 +57,8 @@ def test_thesis_parser_splits_teacher_and_room_for_subgroups():
     ]
 
     assert len(target) == 2
-    assert {event.get("subgroup") for event in target} == {"1", "2"}
+    assert all(event.get("subgroup") is None for event in target)
+    assert all(event.get("subgroupDependent") for event in target)
 
     by_period = {event["period"]: event for event in target}
     assert by_period[3]["teacher"] == "Chinișciuc M."
@@ -106,7 +107,8 @@ def test_thesis_parser_handles_single_period_split_subgroups_in_normal_cells():
     ]
 
     assert len(target) == 2
-    assert {event.get("subgroup") for event in target} == {"1", "2"}
+    assert all(event.get("subgroup") is None for event in target)
+    assert all(event.get("subgroupDependent") for event in target)
     assert {event["teacher"] for event in target} == {"Manea", "Vodă"}
     assert {event["room"] for event in target} == {"302", "313"}
     assert {event["period"] for event in target} == {1}
@@ -124,6 +126,7 @@ def test_thesis_parser_handles_note_single_period_split_subgroups():
 
     assert len(target) == 2
     assert {event.get("subgroup") for event in target} == {"1", "2"}
+    assert not any(event.get("subgroupDependent") for event in target)
     assert {event["teacher"] for event in target} == {"Chinișciuc", "Tomulescu"}
     assert {event["room"] for event in target} == {"315", "313"}
     assert {event["period"] for event in target} == {3}
