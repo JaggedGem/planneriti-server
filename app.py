@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
 from fastapi.security import HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -81,6 +81,7 @@ async def validate_token(request: Request, call_next):
     unprotected_paths = {
         "/",
         "/favicon.ico",
+        "/privacy",
         "/api/keepalive",
         "/api/schedule",
         "/api/schedule/default",
@@ -203,6 +204,12 @@ async def verify_admin_origin(request: Request):
 @app.get("/")
 def read_root():
     return {"message": "PlannerITI API v2.0.0"}
+
+
+@app.get("/privacy")
+def privacy():
+    # Serve the privacy HTML page from the project root
+    return FileResponse("privacy.html", media_type="text/html")
 
 
 @app.head("/api/keepalive")
