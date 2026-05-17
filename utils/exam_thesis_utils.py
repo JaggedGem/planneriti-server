@@ -1,15 +1,20 @@
 import io
 import re
+import subprocess
+import tempfile
 import threading
 import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urljoin, urlparse
-from urllib.request import Request, urlopen
+from urllib.parse import unquote, urljoin, urlparse
+from urllib.request import Request, url2pathname, urlopen
 
-import pdfplumber
+try:
+    import pdfplumber
+except Exception:  # pragma: no cover - optional fallback at runtime
+    pdfplumber = None
 
 from utils.exam_thesis_storage import load_historic_document, upsert_historic_document
 
@@ -29,6 +34,10 @@ _CACHE: Dict[str, Tuple[float, Any]] = {}
 DOCUMENT_CACHE_TTL_SECONDS = 60 * 60
 DOCUMENT_VALIDATE_SECONDS = 180
 DOCUMENT_NO_VALIDATOR_TTL_SECONDS = 60 * 60
+PARSER_VERSION_BY_DOCUMENT: Dict[str, int] = {
+    "exam": 2,
+    "thesis": 1,
+}
 
 _DOC_CACHE: Dict[str, Dict[str, Any]] = {}
 _DOC_LOCKS: Dict[str, threading.Lock] = {}
@@ -279,6 +288,60 @@ def _extract_version_number(path: str) -> int:
     return int(match.group(1))
 
 
+def _parse_exam_study_years(filename: str) -> List[int]:
+    match = re.search(
+        r"_an(?P<years>\d+(?:[_,-]\d+)*)(?=_20\d{2}_20\d{2})",
+        filename,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        match = re.search(r"_an(?P<years>\d+(?:[_,-]\d+)*)_", filename, flags=re.IGNORECASE)
+    if not match:
+        return []
+
+    years: List[int] = []
+    for token in re.split(r"[_,-]+", match.group("years")):
+        if not token.isdigit():
+            continue
+        value = int(token)
+        if value > 0 and value not in years:
+            years.append(value)
+    return years
+
+
+def _candidate_study_years(candidate: Dict[str, Any]) -> List[int]:
+    raw_years = candidate.get("examStudyYears")
+    if isinstance(raw_years, list):
+        years: List[int] = []
+        for token in raw_years:
+            if isinstance(token, int):
+                value = token
+            elif isinstance(token, str) and token.isdigit():
+                value = int(token)
+            else:
+                continue
+            if value > 0 and value not in years:
+                years.append(value)
+        if years:
+            return years
+
+    legacy_year = candidate.get("examStudyYear")
+    if isinstance(legacy_year, int) and legacy_year > 0:
+        return [legacy_year]
+    if isinstance(legacy_year, str) and legacy_year.isdigit():
+        value = int(legacy_year)
+        return [value] if value > 0 else []
+    return []
+
+
+def _candidate_matches_exam_study_year(candidate: Dict[str, Any], study_year: int) -> bool:
+    years = _candidate_study_years(candidate)
+    if not years:
+        # Unknown study year in filename; keep candidate eligible.
+        return True
+    return study_year in years
+
+
 def _parse_document_metadata(url: str, document_type: str) -> Dict[str, Any]:
     normalized_url = _normalize_url(url)
     path = urlparse(normalized_url).path
@@ -301,10 +364,11 @@ def _parse_document_metadata(url: str, document_type: str) -> Dict[str, Any]:
         folder_end = None
 
     exam_study_year = None
+    exam_study_years: List[int] = []
     if document_type == "exam":
-        exam_year_match = re.search(r"_an(\d+)_", filename, flags=re.IGNORECASE)
-        if exam_year_match:
-            exam_study_year = int(exam_year_match.group(1))
+        exam_study_years = _parse_exam_study_years(filename)
+        if exam_study_years:
+            exam_study_year = exam_study_years[0]
 
     return {
         "url": normalized_url,
@@ -316,6 +380,7 @@ def _parse_document_metadata(url: str, document_type: str) -> Dict[str, Any]:
         "folderAcademicStart": folder_start,
         "folderAcademicEnd": folder_end,
         "examStudyYear": exam_study_year,
+        "examStudyYears": exam_study_years,
         "version": _extract_version_number(path),
     }
 
@@ -328,12 +393,14 @@ def _build_document_descriptor(
 ) -> Dict[str, Any]:
     academic_start, academic_end = _document_academic_year(document, now)
     semester = _document_semester(document, now)
+    exam_study_years = _candidate_study_years(document)
     return {
         "url": document["url"],
         "filename": document["filename"],
         "semester": semester,
         "academicYear": _format_academic_year(academic_start, academic_end),
         "examStudyYear": document.get("examStudyYear"),
+        "examStudyYears": exam_study_years if exam_study_years else None,
         "source": source,
     }
 
@@ -365,15 +432,80 @@ def discover_document_candidates(document_type: str) -> List[Dict[str, Any]]:
     html = fetch_live_orar_html()
     anchors = _extract_anchor_links(html)
     candidates: List[Dict[str, Any]] = []
+    seen_urls = set()
     for href, label in anchors:
         if document_type == "exam" and not _is_exam_candidate(href, label):
             continue
         if document_type == "thesis" and not _is_thesis_candidate(href, label):
             continue
         metadata = _parse_document_metadata(href, document_type)
+        if metadata["url"] in seen_urls:
+            continue
+        seen_urls.add(metadata["url"])
         metadata["label"] = label
         candidates.append(metadata)
     return candidates
+
+
+def _candidate_matches_context(
+    candidate: Dict[str, Any],
+    *,
+    document_type: str,
+    semester: str,
+    academic_start: int,
+    academic_end: int,
+    study_year: Optional[int] = None,
+) -> bool:
+    candidate_semester = (candidate.get("semester") or "").lower()
+    if candidate_semester and candidate_semester != semester:
+        return False
+
+    file_start = candidate.get("academicStart")
+    file_end = candidate.get("academicEnd")
+    folder_start = candidate.get("folderAcademicStart")
+    folder_end = candidate.get("folderAcademicEnd")
+
+    if file_start is not None and file_end is not None:
+        if int(file_start) != academic_start or int(file_end) != academic_end:
+            return False
+    elif folder_start is None or folder_end is None:
+        return False
+
+    if folder_start is not None and folder_end is not None:
+        if int(folder_start) != academic_start or int(folder_end) != academic_end:
+            return False
+
+    if document_type == "exam" and study_year is not None:
+        return _candidate_matches_exam_study_year(candidate, study_year)
+
+    return True
+
+
+def _build_related_candidates(
+    candidates: List[Dict[str, Any]],
+    document_type: str,
+    group_info: Optional[GroupInfo],
+    now: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    current_semester = _current_semester(now)
+    year_start, year_end = _current_academic_year(now)
+    study_year = group_info.study_year if group_info else None
+
+    related: List[Dict[str, Any]] = []
+    sorted_candidates = sorted(candidates, key=lambda item: item.get("version", 0), reverse=True)
+    for candidate in sorted_candidates:
+        if not _candidate_matches_context(
+            candidate,
+            document_type=document_type,
+            semester=current_semester,
+            academic_start=year_start,
+            academic_end=year_end,
+            study_year=study_year,
+        ):
+            continue
+        related.append(candidate)
+
+    return related
 
 
 def _choose_document(
@@ -398,22 +530,25 @@ def _choose_document(
             stale_semester = True
             continue
 
-        file_year_ok = (
-            candidate.get("academicStart") == year_start
-            and candidate.get("academicEnd") == year_end
-        )
+        file_start = candidate.get("academicStart")
+        file_end = candidate.get("academicEnd")
+        file_year_ok = True
+        if file_start is not None and file_end is not None:
+            file_year_ok = int(file_start) == year_start and int(file_end) == year_end
+
         folder_year_ok = True
-        if candidate.get("folderAcademicStart") is not None:
+        if candidate.get("folderAcademicStart") is not None and candidate.get("folderAcademicEnd") is not None:
             folder_year_ok = (
-                candidate.get("folderAcademicStart") == year_start
-                and candidate.get("folderAcademicEnd") == year_end
+                int(candidate.get("folderAcademicStart")) == year_start
+                and int(candidate.get("folderAcademicEnd")) == year_end
             )
+
         if not file_year_ok or not folder_year_ok:
             stale_year = True
             continue
 
-        if document_type == "exam" and group_info and candidate.get("examStudyYear") is not None:
-            if candidate["examStudyYear"] != group_info.study_year:
+        if document_type == "exam" and group_info:
+            if not _candidate_matches_exam_study_year(candidate, group_info.study_year):
                 study_year_mismatch = True
                 continue
 
@@ -459,7 +594,7 @@ def _choose_document_for_historic(
             continue
 
         if document_type == "exam" and exam_study_year is not None:
-            if candidate.get("examStudyYear") is not None and candidate.get("examStudyYear") != exam_study_year:
+            if not _candidate_matches_exam_study_year(candidate, exam_study_year):
                 continue
 
         filtered.append(candidate)
@@ -519,15 +654,24 @@ def _cache_tag_for_validators(validators: Dict[str, Optional[str]]) -> str:
     return f"ts:{int(time.time())}"
 
 
+def _parser_version_for(document_type: str) -> int:
+    return PARSER_VERSION_BY_DOCUMENT.get(document_type, 1)
+
+
 def _get_or_refresh_document_entry(
     document_type: str,
     document: Dict[str, Any],
     now: Optional[datetime] = None,
+    exam_study_year_override: Optional[int] = None,
 ) -> Tuple[Optional[Dict[str, Any]], List[str]]:
     warnings: List[str] = []
     academic_start, academic_end = _document_academic_year(document, now)
     semester = _document_semester(document, now)
-    exam_study_year = document.get("examStudyYear")
+    exam_study_year = (
+        exam_study_year_override
+        if exam_study_year_override is not None
+        else document.get("examStudyYear")
+    )
     cache_key = _document_cache_key(document_type, academic_start, academic_end, semester, exam_study_year)
 
     entry = _get_cached_document_entry(cache_key)
@@ -562,8 +706,17 @@ def _get_or_refresh_document_entry(
         cached_etag = entry.get("etag") if entry else None
         cached_last_modified = entry.get("lastModified") if entry else None
         cached_source_url = entry.get("sourceUrl") if entry else None
+        cached_payload = entry.get("payload") if entry else {}
+        cached_parser_version = (
+            int(cached_payload.get("parserVersion"))
+            if isinstance(cached_payload, dict) and cached_payload.get("parserVersion") is not None
+            else None
+        )
+        parser_version = _parser_version_for(document_type)
 
-        force_refresh = cached_source_url and cached_source_url != document["url"]
+        force_refresh = bool(cached_source_url and cached_source_url != document["url"])
+        if entry and cached_parser_version != parser_version:
+            force_refresh = True
 
         validators = _fetch_remote_validators(document["url"])
         if validators.get("error"):
@@ -609,6 +762,7 @@ def _get_or_refresh_document_entry(
         payload = {
             "document": _build_document_descriptor(document, document_type, now=now, source="live_ceiti"),
             "events": events,
+            "parserVersion": parser_version,
         }
         entry = _build_cache_entry(
             document,
@@ -654,6 +808,7 @@ def resolve_document_for_request(
                 "type": document_type,
                 "group": group,
                 "document": None,
+                "availableDocuments": [],
                 "events": [],
                 "reasonCode": "invalid_group_format",
                 "reason": str(exc),
@@ -661,6 +816,18 @@ def resolve_document_for_request(
             }
 
     candidates = discover_document_candidates(document_type)
+    related_candidates = _build_related_candidates(candidates, document_type, group_info, now=now)
+    available_documents = [
+        _build_document_descriptor(candidate, document_type, now=now, source="live_ceiti")
+        for candidate in related_candidates
+    ]
+    available_documents.sort(
+        key=lambda doc: (
+            doc.get("examStudyYear") is None,
+            doc.get("examStudyYear") or 0,
+            doc.get("filename") or "",
+        ),
+    )
     document, reason_code = _choose_document(candidates, document_type, group_info, now=now)
     if not document:
         return {
@@ -668,6 +835,7 @@ def resolve_document_for_request(
             "type": document_type,
             "group": group or None,
             "document": None,
+            "availableDocuments": available_documents,
             "events": [],
             "reasonCode": reason_code,
             "reason": "Document unavailable for current context",
@@ -680,6 +848,7 @@ def resolve_document_for_request(
         "type": document_type,
         "group": group or None,
         "document": base_document,
+        "availableDocuments": available_documents,
         "events": [],
         "reasonCode": None,
         "reason": None,
@@ -687,16 +856,81 @@ def resolve_document_for_request(
     }
 
     if not group:
+        merged_events: List[Dict[str, Any]] = []
+        merged_warnings: List[str] = []
+        had_parse_error = False
+
+        candidates_to_parse = related_candidates or ([document] if document else [])
+        for candidate in candidates_to_parse:
+            try:
+                entry, warnings = _get_or_refresh_document_entry(
+                    document_type,
+                    candidate,
+                    now=now,
+                )
+            except Exception:
+                had_parse_error = True
+                continue
+
+            for warning in warnings:
+                if warning not in merged_warnings:
+                    merged_warnings.append(warning)
+
+            if not entry:
+                continue
+
+            descriptor = entry.get("payload", {}).get("document") or _build_document_descriptor(
+                candidate,
+                document_type,
+                now=now,
+                source="live_ceiti",
+            )
+            source_info = {
+                "url": descriptor.get("url") or candidate.get("url"),
+                "filename": descriptor.get("filename") or candidate.get("filename"),
+            }
+
+            for event in entry.get("payload", {}).get("events") or []:
+                event_payload = dict(event)
+                if "sourceDocument" not in event_payload:
+                    event_payload["sourceDocument"] = source_info
+                merged_events.append(event_payload)
+
+        payload["warnings"] = merged_warnings
+        payload["events"] = merged_events
+
+        if merged_events:
+            return payload
+
+        if had_parse_error:
+            return {
+                "available": False,
+                "type": document_type,
+                "group": None,
+                "document": payload["document"],
+                "availableDocuments": payload["availableDocuments"],
+                "events": [],
+                "reasonCode": "parse_error",
+                "reason": "Failed to parse schedule document",
+                "warnings": merged_warnings,
+            }
+
         return payload
 
     try:
-        entry, warnings = _get_or_refresh_document_entry(document_type, document, now=now)
+        entry, warnings = _get_or_refresh_document_entry(
+            document_type,
+            document,
+            now=now,
+            exam_study_year_override=group_info.study_year if document_type == "exam" else None,
+        )
     except Exception:
         return {
             "available": False,
             "type": document_type,
             "group": group,
             "document": payload["document"],
+            "availableDocuments": payload["availableDocuments"],
             "events": [],
             "reasonCode": "parse_error",
             "reason": "Failed to parse schedule document",
@@ -709,6 +943,7 @@ def resolve_document_for_request(
             "type": document_type,
             "group": group,
             "document": payload["document"],
+            "availableDocuments": payload["availableDocuments"],
             "events": [],
             "reasonCode": "parse_error",
             "reason": "Failed to parse schedule document",
@@ -726,6 +961,7 @@ def resolve_document_for_request(
             "type": document_type,
             "group": group,
             "document": payload["document"],
+            "availableDocuments": payload["availableDocuments"],
             "events": [],
             "reasonCode": "group_not_found",
             "reason": "Group not found in the current document",
@@ -895,7 +1131,12 @@ def resolve_historic_document_for_request(
         }
 
     try:
-        entry, warnings = _get_or_refresh_document_entry(document_type, document, now=now)
+        entry, warnings = _get_or_refresh_document_entry(
+            document_type,
+            document,
+            now=now,
+            exam_study_year_override=exam_study_year if document_type == "exam" else None,
+        )
     except Exception:
         return {
             "available": False,
@@ -1072,7 +1313,8 @@ def _extract_periods(value: str) -> List[int]:
 
 def _extract_subgroup_markers(value: str) -> List[str]:
     markers: List[str] = []
-    for token in re.findall(r"(?i)\bS\.?\s*([ivxlcdm]+|\d+)\b", value or ""):
+    for match in re.finditer(r"(?i)(?:^|[\s,/;(])S\.?\s*([ivxlcdm]+|\d+)\b", value or ""):
+        token = match.group(1)
         if token.isdigit():
             subgroup = int(token)
         else:
@@ -1143,12 +1385,26 @@ def _extract_rooms(value: str) -> List[str]:
     return rooms
 
 
+def _url_to_local_pdf_path(url: str) -> Optional[str]:
+    parsed = urlparse(url or "")
+    if parsed.scheme != "file":
+        return None
+    path = url2pathname(unquote(parsed.path))
+    if parsed.netloc and not path.startswith("/"):
+        path = f"/{path}"
+    return path
+
+
 def _get_pdf_tables(url: str, cache_tag: Optional[str] = None) -> List[List[List[Optional[str]]]]:
     tag = cache_tag or "default"
     cache_key = f"pdf_tables::{url}::{tag}"
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
+
+    if pdfplumber is None:
+        _cache_set(cache_key, [], ttl_seconds=300)
+        return []
 
     pdf_bytes = _http_get_bytes(url, timeout_seconds=15)
     tables_by_page: List[List[List[Optional[str]]]] = []
@@ -1159,6 +1415,41 @@ def _get_pdf_tables(url: str, cache_tag: Optional[str] = None) -> List[List[List
 
     _cache_set(cache_key, tables_by_page, ttl_seconds=300)
     return tables_by_page
+
+
+def _get_pdf_layout_text(url: str, cache_tag: Optional[str] = None) -> str:
+    tag = cache_tag or "default"
+    cache_key = f"pdf_layout::{url}::{tag}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    local_path = _url_to_local_pdf_path(url)
+    if local_path:
+        result = subprocess.run(
+            ["pdftotext", "-layout", local_path, "-"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    else:
+        pdf_bytes = _http_get_bytes(url, timeout_seconds=15)
+        with tempfile.NamedTemporaryFile(suffix=".pdf") as temp_pdf:
+            temp_pdf.write(pdf_bytes)
+            temp_pdf.flush()
+            result = subprocess.run(
+                ["pdftotext", "-layout", temp_pdf.name, "-"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    if result.returncode != 0:
+        raise RuntimeError(f"pdftotext failed for {url}")
+
+    output = result.stdout or ""
+    _cache_set(cache_key, output, ttl_seconds=300)
+    return output
 
 
 def _is_header_row(row: List[str]) -> bool:
@@ -1225,6 +1516,237 @@ def _parse_exam_cell(subject: str, teacher: str, time_room: str) -> List[Dict[st
         )
 
     return parsed_cells
+
+
+def _extract_line_fragments(line: str, max_join_gap: int = 1) -> List[Tuple[int, int, str]]:
+    runs = list(re.finditer(r"\S+", line or ""))
+    if not runs:
+        return []
+
+    fragments: List[Tuple[int, int, str]] = []
+    start = runs[0].start()
+    end = runs[0].end()
+    text = runs[0].group(0)
+    for run in runs[1:]:
+        gap = run.start() - end
+        token = run.group(0)
+        if gap <= max_join_gap:
+            text += (" " if gap > 0 else "") + token
+            end = run.end()
+            continue
+        fragments.append((start, end, text))
+        start = run.start()
+        end = run.end()
+        text = token
+
+    fragments.append((start, end, text))
+    return fragments
+
+
+def _assign_line_to_date_columns(line: str, centers: List[int]) -> List[str]:
+    if not centers:
+        return []
+
+    columns: List[List[Tuple[int, str]]] = [[] for _ in centers]
+    for start, end, fragment in _extract_line_fragments(line):
+        fragment_center = (start + end) // 2
+        index = min(range(len(centers)), key=lambda idx: abs(centers[idx] - fragment_center))
+        columns[index].append((start, fragment))
+
+    return [
+        " ".join(token for _, token in sorted(parts, key=lambda item: item[0])).strip()
+        for parts in columns
+    ]
+
+
+def _find_exam_date_columns(lines: List[str]) -> Tuple[Optional[int], List[int], List[Optional[str]]]:
+    for row_index, line in enumerate(lines):
+        matches = list(re.finditer(r"\b\d{2}[./-]\d{2}[./-]\d{4}\b", line))
+        if len(matches) < 3:
+            continue
+        centers = [(match.start() + match.end()) // 2 for match in matches]
+        dates = [_parse_date_token(match.group(0)) for match in matches]
+        return row_index, centers, dates
+    return None, [], []
+
+
+def _group_label_match_from_line(line: str) -> Optional[re.Match]:
+    return re.match(r"^\s*([A-Za-z]+-\d{4}[A-Za-z0-9]*)\b", line or "")
+
+
+def _parse_exam_events_by_group_from_tables(
+    url: str,
+    cache_tag: Optional[str] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+
+    for raw_table in _get_pdf_tables(url, cache_tag=cache_tag):
+        rows = [_clean_row(row) for row in raw_table]
+        index = 0
+        while index < len(rows):
+            row = rows[index]
+            if not _is_header_row(row):
+                index += 1
+                continue
+            if index + 1 >= len(rows):
+                break
+
+            date_map = _build_date_map(rows[index + 1])
+            index += 2
+
+            while index < len(rows):
+                current = rows[index]
+                if _is_header_row(current):
+                    break
+                if not _row_has_group(current):
+                    index += 1
+                    continue
+
+                group_label = current[0].strip()
+                if not group_label:
+                    index += 1
+                    continue
+
+                teacher_row = rows[index + 1] if index + 1 < len(rows) else []
+                time_row = rows[index + 2] if index + 2 < len(rows) else []
+                max_len = max(len(current), len(teacher_row), len(time_row))
+
+                for col in range(1, max_len):
+                    schedule_date = date_map.get(col)
+                    if not schedule_date:
+                        continue
+                    parsed_variants = _parse_exam_cell(
+                        current[col] if col < len(current) else "",
+                        teacher_row[col] if col < len(teacher_row) else "",
+                        time_row[col] if col < len(time_row) else "",
+                    )
+                    if not parsed_variants:
+                        continue
+                    for parsed in parsed_variants:
+                        event = {
+                            "group": group_label,
+                            "date": schedule_date,
+                            "subject": parsed["subject"],
+                            "teacher": parsed["teacher"],
+                            "room": parsed["room"],
+                            "time": parsed["time"],
+                            "subgroup": parsed.get("subgroup"),
+                            "type": "exam",
+                        }
+                        normalized = _normalize_group(group_label)
+                        grouped.setdefault(normalized, []).append(event)
+
+                index += 3
+
+    return grouped
+
+
+def _parse_exam_events_by_group_from_text_layout(
+    url: str,
+    cache_tag: Optional[str] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    raw_text = _get_pdf_layout_text(url, cache_tag=cache_tag)
+
+    for page in raw_text.split("\f"):
+        lines = page.splitlines()
+        date_row_index, centers, dates = _find_exam_date_columns(lines)
+        if date_row_index is None or not centers:
+            continue
+
+        previous_non_empty = ""
+        index = date_row_index + 1
+        while index < len(lines):
+            current_line = lines[index]
+            group_match = _group_label_match_from_line(current_line)
+            if not group_match:
+                if current_line.strip():
+                    previous_non_empty = current_line
+                index += 1
+                continue
+
+            group_label = group_match.group(1)
+            subject_line = previous_non_empty
+            teacher_line = (
+                current_line[:group_match.start(1)]
+                + (" " * (group_match.end(1) - group_match.start(1)))
+                + current_line[group_match.end(1):]
+            )
+            time_line = lines[index + 1] if index + 1 < len(lines) else ""
+
+            subjects_by_date = _assign_line_to_date_columns(subject_line, centers)
+            teachers_by_date = _assign_line_to_date_columns(teacher_line, centers)
+            time_rooms_by_date = _assign_line_to_date_columns(time_line, centers)
+
+            for col, schedule_date in enumerate(dates):
+                if not schedule_date:
+                    continue
+                parsed_variants = _parse_exam_cell(
+                    subjects_by_date[col],
+                    teachers_by_date[col],
+                    time_rooms_by_date[col],
+                )
+                for parsed in parsed_variants:
+                    event = {
+                        "group": group_label,
+                        "date": schedule_date,
+                        "subject": parsed["subject"],
+                        "teacher": parsed["teacher"],
+                        "room": parsed["room"],
+                        "time": parsed["time"],
+                        "subgroup": parsed.get("subgroup"),
+                        "type": "exam",
+                    }
+                    normalized = _normalize_group(group_label)
+                    grouped.setdefault(normalized, []).append(event)
+
+            previous_non_empty = ""
+            index += 2
+
+    return grouped
+
+
+def _flatten_grouped_events(grouped: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    return [event for items in grouped.values() for event in items]
+
+
+def _is_suspicious_exam_event(event: Dict[str, Any]) -> bool:
+    subject = (event.get("subject") or "").strip()
+    teacher = (event.get("teacher") or "").strip()
+    time_value = (event.get("time") or "").strip()
+
+    if not subject or not teacher or not time_value:
+        return True
+    if "\n" in subject or "\n" in teacher:
+        return True
+    if _extract_time_tokens(subject) or _extract_time_tokens(teacher):
+        return True
+    if _extract_rooms(subject) or _extract_rooms(teacher):
+        return True
+    return False
+
+
+def _exam_grouped_quality_score(grouped: Dict[str, List[Dict[str, Any]]]) -> Tuple[int, int, int, int]:
+    events = _flatten_grouped_events(grouped)
+    total_events = len(events)
+    if total_events == 0:
+        return (0, 0, 0, 0)
+
+    suspicious_events = 0
+    complete_events = 0
+    for event in events:
+        if (event.get("subject") or "").strip() and (event.get("teacher") or "").strip() and (event.get("time") or "").strip():
+            complete_events += 1
+        if _is_suspicious_exam_event(event):
+            suspicious_events += 1
+
+    clean_events = total_events - suspicious_events
+    return (
+        clean_events,
+        complete_events,
+        total_events,
+        -suspicious_events,
+    )
 
 
 def _parse_thesis_compound_cell(
@@ -1339,67 +1861,26 @@ def _parse_exam_events_by_group(
     url: str,
     cache_tag: Optional[str] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
-    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    table_grouped: Dict[str, List[Dict[str, Any]]] = {}
+    text_grouped: Dict[str, List[Dict[str, Any]]] = {}
 
-    for raw_table in _get_pdf_tables(url, cache_tag=cache_tag):
-        rows = [_clean_row(row) for row in raw_table]
-        index = 0
-        while index < len(rows):
-            row = rows[index]
-            if not _is_header_row(row):
-                index += 1
-                continue
-            if index + 1 >= len(rows):
-                break
+    try:
+        table_grouped = _parse_exam_events_by_group_from_tables(url, cache_tag=cache_tag)
+    except Exception:
+        table_grouped = {}
 
-            date_map = _build_date_map(rows[index + 1])
-            index += 2
+    try:
+        text_grouped = _parse_exam_events_by_group_from_text_layout(url, cache_tag=cache_tag)
+    except Exception:
+        text_grouped = {}
 
-            while index < len(rows):
-                current = rows[index]
-                if _is_header_row(current):
-                    break
-                if not _row_has_group(current):
-                    index += 1
-                    continue
-
-                group_label = current[0].strip()
-                if not group_label:
-                    index += 1
-                    continue
-
-                teacher_row = rows[index + 1] if index + 1 < len(rows) else []
-                time_row = rows[index + 2] if index + 2 < len(rows) else []
-                max_len = max(len(current), len(teacher_row), len(time_row))
-
-                for col in range(1, max_len):
-                    schedule_date = date_map.get(col)
-                    if not schedule_date:
-                        continue
-                    parsed_variants = _parse_exam_cell(
-                        current[col] if col < len(current) else "",
-                        teacher_row[col] if col < len(teacher_row) else "",
-                        time_row[col] if col < len(time_row) else "",
-                    )
-                    if not parsed_variants:
-                        continue
-                    for parsed in parsed_variants:
-                        event = {
-                            "group": group_label,
-                            "date": schedule_date,
-                            "subject": parsed["subject"],
-                            "teacher": parsed["teacher"],
-                            "room": parsed["room"],
-                            "time": parsed["time"],
-                            "subgroup": parsed.get("subgroup"),
-                            "type": "exam",
-                        }
-                        normalized = _normalize_group(group_label)
-                        grouped.setdefault(normalized, []).append(event)
-
-                index += 3
-
-    return grouped
+    if table_grouped and text_grouped:
+        table_score = _exam_grouped_quality_score(table_grouped)
+        text_score = _exam_grouped_quality_score(text_grouped)
+        return text_grouped if text_score > table_score else table_grouped
+    if text_grouped:
+        return text_grouped
+    return table_grouped
 
 
 def parse_exam_events_from_pdf(

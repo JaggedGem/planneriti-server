@@ -233,7 +233,8 @@ uvicorn app:app --reload --host 0.0.0.0 --port 5000
   - Query params:
     - `group` (optional, format similar to `P-2422`)
   - Behavior:
-    - when `group` is omitted: returns only resolved live PDF metadata
+    - always returns `document` (selected for context) plus `availableDocuments` (all related current-semester/current-year exam PDFs found on CEITI)
+    - when `group` is omitted: returns merged events from all `availableDocuments`
     - when `group` is provided: returns parsed events for that group
     - stale semester/year, missing links, or group/year mismatch return `available=false`
 - `GET /api/schedule/theses`

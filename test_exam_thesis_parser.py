@@ -241,3 +241,161 @@ def test_study_year_mismatch_marks_document_unavailable(monkeypatch):
     payload = etu.resolve_document_for_request("exam", group="P-2422", now=datetime(2026, 4, 22))
     assert payload["available"] is False
     assert payload["reasonCode"] == "study_year_mismatch"
+
+
+def test_parse_document_metadata_extracts_exam_study_year_ranges():
+    metadata = etu._parse_document_metadata(
+        "https://ceiti.md/files/2025-2026/orar_Exam_sem2_an1_2_2025_2026.pdf",
+        "exam",
+    )
+
+    assert metadata["examStudyYear"] == 1
+    assert metadata["examStudyYears"] == [1, 2]
+
+
+def test_resolve_document_exposes_related_current_documents(monkeypatch):
+    candidates = [
+        {
+            "url": "https://ceiti.md/files/2025-2026/orar_Exam_sem2_an1_2_2025_2026.pdf",
+            "filename": "orar_Exam_sem2_an1_2_2025_2026.pdf",
+            "path": "/files/2025-2026/orar_Exam_sem2_an1_2_2025_2026.pdf",
+            "semester": "sem2",
+            "academicStart": 2025,
+            "academicEnd": 2026,
+            "folderAcademicStart": 2025,
+            "folderAcademicEnd": 2026,
+            "examStudyYear": 1,
+            "examStudyYears": [1, 2],
+            "version": 0,
+            "label": "ORARUL EXAMENELOR ANUL I, II",
+        },
+        {
+            "url": "https://ceiti.md/files/2025-2026/orar_Exam_sem2_an3_2025_2026.pdf",
+            "filename": "orar_Exam_sem2_an3_2025_2026.pdf",
+            "path": "/files/2025-2026/orar_Exam_sem2_an3_2025_2026.pdf",
+            "semester": "sem2",
+            "academicStart": 2025,
+            "academicEnd": 2026,
+            "folderAcademicStart": 2025,
+            "folderAcademicEnd": 2026,
+            "examStudyYear": 3,
+            "examStudyYears": [3],
+            "version": 0,
+            "label": "ORARUL EXAMENELOR ANUL III",
+        },
+    ]
+
+    monkeypatch.setattr(etu, "discover_document_candidates", lambda _document_type: candidates)
+    mock_events = {
+        "orar_Exam_sem2_an1_2_2025_2026.pdf": [{"group": "P-2422", "date": "2026-05-26", "subject": "A"}],
+        "orar_Exam_sem2_an3_2025_2026.pdf": [{"group": "W-2331", "date": "2026-06-02", "subject": "B"}],
+    }
+
+    def _mock_entry(_document_type, candidate, now=None, exam_study_year_override=None):
+        filename = candidate["filename"]
+        document_payload = etu._build_document_descriptor(candidate, "exam", now=now, source="live_ceiti")
+        return (
+            {
+                "payload": {"document": document_payload, "events": list(mock_events.get(filename, []))},
+                "eventsByGroup": {},
+            },
+            [],
+        )
+
+    monkeypatch.setattr(etu, "_get_or_refresh_document_entry", _mock_entry)
+
+    payload = etu.resolve_document_for_request("exam", now=datetime(2026, 5, 20))
+    assert payload["available"] is True
+    filenames = [doc["filename"] for doc in payload["availableDocuments"]]
+    assert "orar_Exam_sem2_an1_2_2025_2026.pdf" in filenames
+    assert "orar_Exam_sem2_an3_2025_2026.pdf" in filenames
+    assert len(payload["events"]) == 2
+    assert any(event["subject"] == "A" for event in payload["events"])
+    assert any(event["subject"] == "B" for event in payload["events"])
+
+
+def test_choose_document_allows_group_from_exam_multi_year_range():
+    candidates = [
+        {
+            "url": "https://ceiti.md/files/2025-2026/orar_Exam_sem2_an1_2_2025_2026.pdf",
+            "filename": "orar_Exam_sem2_an1_2_2025_2026.pdf",
+            "path": "/files/2025-2026/orar_Exam_sem2_an1_2_2025_2026.pdf",
+            "semester": "sem2",
+            "academicStart": 2025,
+            "academicEnd": 2026,
+            "folderAcademicStart": 2025,
+            "folderAcademicEnd": 2026,
+            "examStudyYear": 1,
+            "examStudyYears": [1, 2],
+            "version": 0,
+            "label": "ORARUL EXAMENELOR ANUL I, II",
+        },
+        {
+            "url": "https://ceiti.md/files/2025-2026/orar_Exam_sem2_an3_2025_2026.pdf",
+            "filename": "orar_Exam_sem2_an3_2025_2026.pdf",
+            "path": "/files/2025-2026/orar_Exam_sem2_an3_2025_2026.pdf",
+            "semester": "sem2",
+            "academicStart": 2025,
+            "academicEnd": 2026,
+            "folderAcademicStart": 2025,
+            "folderAcademicEnd": 2026,
+            "examStudyYear": 3,
+            "examStudyYears": [3],
+            "version": 0,
+            "label": "ORARUL EXAMENELOR ANUL III",
+        },
+    ]
+
+    group_info = etu.parse_group_info("P-2422")
+    document, reason = etu._choose_document(candidates, "exam", group_info, now=datetime(2026, 5, 20))
+
+    assert reason is None
+    assert document is not None
+    assert document["filename"] == "orar_Exam_sem2_an1_2_2025_2026.pdf"
+
+
+def test_exam_parser_prefers_cleaner_text_layout_when_table_parse_is_noisy(monkeypatch):
+    noisy_table = {
+        "W2511": [
+            {
+                "group": "W-2511",
+                "date": "2026-05-26",
+                "subject": "Decizii.m.s.v\nCozirev D.\n8.00 c.306",
+                "teacher": "Decizii.m.s.v\nCozirev D.\n11.00 c.306",
+                "room": "306",
+                "time": "14:00",
+                "subgroup": None,
+                "type": "exam",
+            }
+        ]
+    }
+    clean_text = {
+        "W2511": [
+            {
+                "group": "W-2511",
+                "date": "2026-05-26",
+                "subject": "Decizii.m.s.v",
+                "teacher": "Cozirev D.",
+                "room": "306",
+                "time": "08:00",
+                "subgroup": None,
+                "type": "exam",
+            },
+            {
+                "group": "W-2511",
+                "date": "2026-06-02",
+                "subject": "Str.funcț.calc.",
+                "teacher": "Gîrlea E.",
+                "room": "214",
+                "time": "14:00",
+                "subgroup": None,
+                "type": "exam",
+            },
+        ]
+    }
+
+    monkeypatch.setattr(etu, "_parse_exam_events_by_group_from_tables", lambda _u, cache_tag=None: noisy_table)
+    monkeypatch.setattr(etu, "_parse_exam_events_by_group_from_text_layout", lambda _u, cache_tag=None: clean_text)
+
+    grouped = etu._parse_exam_events_by_group("https://example.com/orar.pdf")
+    assert grouped == clean_text
