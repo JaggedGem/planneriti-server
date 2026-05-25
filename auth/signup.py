@@ -18,6 +18,7 @@ from utils.email_utils import send_verification_email
 from utils.password_utils import hash_password, derive_encryption_key
 from utils.encryption_utils import encrypt_data
 from utils.db_utils import get_db_connection, is_sqlite
+from utils.user_cache import invalidate_user_cache
 
 # Load environment variables
 load_dotenv()
@@ -172,6 +173,7 @@ async def signup(user_data: UserCreate, request: Request):
         else:
             new_user = cursor.fetchone()
         conn.commit()
+        invalidate_user_cache(user_data.email)
 
         # Generate verification URL
         verification_url = f"{request.base_url}auth/verify-email?token={verification_token}"
@@ -255,6 +257,7 @@ async def verify_email(request: Request, token: str = Query(...)):
         """, (user["id"],))
         
         conn.commit()
+        invalidate_user_cache(user["email"])
         
         # Return success template
         return templates.TemplateResponse(

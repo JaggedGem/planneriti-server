@@ -15,6 +15,7 @@ from auth.signup import SECRET_KEY, ALGORITHM
 from utils.email_utils import send_password_reset_email
 from utils.password_utils import verify_password, hash_password
 from utils.db_utils import get_db_connection
+from utils.user_cache import get_cached_user, invalidate_user_cache
 
 # Load environment variables
 load_dotenv()
@@ -65,26 +66,28 @@ async def get_current_user(request: Request):
     except JWTError:
         raise credentials_exception
     
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    try:
-        cursor.execute("SELECT id, email, is_active, is_verified FROM users WHERE email = %s", (token_data.email,))
-        user = cursor.fetchone()
-        if user is None:
-            raise credentials_exception
-        
-        # Ensure the user is active
-        if not user["is_active"]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="User account is inactive"
-            )
-            
-        return user
-    finally:
-        cursor.close()
-        conn.close()
+    def _load_user():
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("SELECT id, email, is_active, is_verified FROM users WHERE email = %s", (token_data.email,))
+            return cursor.fetchone()
+        finally:
+            cursor.close()
+            conn.close()
+
+    user = get_cached_user(token_data.email, _load_user, ttl_seconds=30)
+    if user is None:
+        raise credentials_exception
+
+    # Ensure the user is active
+    if not user["is_active"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is inactive"
+        )
+
+    return user
 
 
 # Login models
@@ -347,6 +350,7 @@ async def reset_password(reset_data: ResetPasswordRequest, token: str = Query(..
         """, (password_hash, user["id"]))
         
         conn.commit()
+        invalidate_user_cache(user["email"])
         
         return {
             "message": "Password has been successfully reset. You can now log in with your new password."
@@ -484,6 +488,7 @@ async def confirm_account_deletion(
         # Delete the user (GDPR compliant)
         cursor.execute("DELETE FROM users WHERE id = %s", (user["id"],))
         conn.commit()
+        invalidate_user_cache(user["email"])
         
         # Return deletion confirmation page that will auto-close
         return templates.TemplateResponse(

@@ -1,4 +1,5 @@
 from datetime import datetime
+import hashlib
 import base64
 import os
 import secrets
@@ -12,6 +13,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
 from fastapi.security import HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 load_dotenv()
 
@@ -45,6 +48,10 @@ templates = Jinja2Templates(directory="templates")
 ADMIN_COOKIE_NAME = "admin_auth"
 ADMIN_CSRF_COOKIE_NAME = "admin_csrf"
 
+CACHE_CONTROL_STATIC = "public, max-age=86400, stale-while-revalidate=604800"
+CACHE_CONTROL_SCHEDULE = "public, max-age=120, stale-while-revalidate=300"
+CACHE_CONTROL_DOCUMENTS = "public, max-age=300, stale-while-revalidate=600"
+
 
 def _is_secure_request(request: Request) -> bool:
     forwarded = request.headers.get("x-forwarded-proto", "")
@@ -58,6 +65,15 @@ def _parse_allowed_origins() -> List[str]:
     if not raw:
         return []
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+def _parse_allowed_hosts() -> List[str]:
+    raw = (os.getenv("ALLOWED_HOSTS") or "").strip()
+    if not raw:
+        return []
+    return [host.strip() for host in raw.split(",") if host.strip()]
+
+
 
 
 def _is_valid_admin_credentials(username: str, password: str) -> bool:
@@ -133,7 +149,74 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
+@app.middleware("http")
+async def add_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    cache_control = response.headers.get("Cache-Control")
+
+    current_path = request.url.path.rstrip("/") or "/"
+
+    if not cache_control:
+        if request.method not in {"GET", "HEAD"}:
+            cache_control = "no-store"
+        elif current_path.startswith("/auth") or current_path.startswith("/secure") or current_path.startswith("/admin"):
+            cache_control = "no-store"
+        elif current_path == "/privacy":
+            cache_control = CACHE_CONTROL_STATIC
+        elif current_path == "/":
+            cache_control = "public, max-age=300"
+        elif current_path == "/api/keepalive":
+            cache_control = "no-store"
+        elif current_path.startswith("/api/schedule/exams") or current_path.startswith("/api/schedule/theses"):
+            cache_control = CACHE_CONTROL_DOCUMENTS
+        elif current_path.startswith("/api/schedule"):
+            cache_control = CACHE_CONTROL_SCHEDULE
+        else:
+            cache_control = "no-store"
+
+        response.headers["Cache-Control"] = cache_control
+
+    cache_control = cache_control.lower()
+    if "no-store" in cache_control:
+        return response
+
+    if response.status_code in {204, 304}:
+        return response
+
+    if "etag" in response.headers:
+        return response
+
+    body = getattr(response, "body", None)
+    if body is None:
+        return response
+
+    if len(body) > 512 * 1024:
+        return response
+
+    content_type = response.headers.get("content-type", "").lower()
+    if not (content_type.startswith("application/json") or content_type.startswith("text/")):
+        return response
+
+    etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+    response.headers["ETag"] = etag
+
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match and if_none_match == etag:
+        headers = dict(response.headers)
+        headers.pop("content-length", None)
+        headers.pop("content-type", None)
+        return Response(status_code=304, headers=headers)
+
+    return response
+
+
 allowed_origins = _parse_allowed_origins()
+allowed_hosts = _parse_allowed_hosts()
+
+if allowed_hosts:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 app.add_middleware(
     CORSMiddleware,

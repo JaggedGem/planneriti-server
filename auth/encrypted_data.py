@@ -12,6 +12,7 @@ from jose import JWTError, jwt
 from utils.password_utils import derive_encryption_key, verify_password
 from utils.encryption_utils import encrypt_data, decrypt_data
 from utils.db_utils import get_db_connection, is_sqlite
+from utils.user_cache import get_cached_user
 
 # Create router for encrypted data endpoints
 router = APIRouter(prefix="/secure", tags=["encrypted-data"])
@@ -95,20 +96,23 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
         raise credentials_exception
         
     # Get user from database
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    try:
-        cursor.execute(
-            "SELECT id, email, password_hash FROM users WHERE email = %s",
-            (email,)
-        )
-        user = cursor.fetchone()
-        if user is None:
-            raise credentials_exception
-    finally:
-        cursor.close()
-        conn.close()
-        
+    def _load_user():
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT id, email, password_hash FROM users WHERE email = %s",
+                (email,)
+            )
+            return cursor.fetchone()
+        finally:
+            cursor.close()
+            conn.close()
+
+    user = get_cached_user(email, _load_user, ttl_seconds=30)
+    if user is None:
+        raise credentials_exception
+
     return user
 
 # Endpoint to encrypt and store sensitive data

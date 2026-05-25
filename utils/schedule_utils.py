@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from dotenv import load_dotenv
 
+from utils.cache_utils import TTLCache
 from utils.db_utils import get_db_connection, is_sqlite
 
 load_dotenv()
@@ -64,6 +65,55 @@ CURRENT_OVERRIDE_MODES = {"recover_day", "custom_schedule", "recover_with_custom
 OVERRIDE_MODES = LEGACY_OVERRIDE_MODES | CURRENT_OVERRIDE_MODES
 CUSTOM_SCHEDULE_MODES = {"times_override", "custom_schedule", "recover_with_custom"}
 REMOVAL_OVERRIDE_MODE = "remove_periods"
+
+TEMPLATE_CACHE_TTL_SECONDS = 300
+OVERRIDE_CACHE_TTL_SECONDS = 30
+EFFECTIVE_DATE_CACHE_TTL_SECONDS = 60
+EFFECTIVE_WEEK_CACHE_TTL_SECONDS = 60
+LIST_OVERRIDES_CACHE_TTL_SECONDS = 30
+
+_SCHEDULE_CACHE = TTLCache(default_ttl=60, max_items=4096)
+_OVERRIDE_CACHE_EPOCH = 0
+CACHE_BUSTER_DIR = os.path.join(os.getcwd(), ".cache_busters")
+OVERRIDE_CACHE_BUSTER_FILE = os.path.join(CACHE_BUSTER_DIR, "date_overrides")
+
+
+def _weekly_template_signature() -> str:
+    if os.path.exists(SCHEDULE_FILE):
+        try:
+            return str(os.path.getmtime(SCHEDULE_FILE))
+        except OSError:
+            return "default"
+    return "default"
+
+
+def _override_cache_signature() -> str:
+    try:
+        return str(os.path.getmtime(OVERRIDE_CACHE_BUSTER_FILE))
+    except OSError:
+        return "0"
+
+
+def _bump_override_epoch() -> None:
+    global _OVERRIDE_CACHE_EPOCH
+    _OVERRIDE_CACHE_EPOCH += 1
+
+
+def _invalidate_override_caches() -> None:
+    _SCHEDULE_CACHE.invalidate("override::")
+    _SCHEDULE_CACHE.invalidate("effective::")
+    _SCHEDULE_CACHE.invalidate("date_overrides::")
+    _touch_override_buster()
+
+
+def _touch_override_buster() -> None:
+    try:
+        os.makedirs(CACHE_BUSTER_DIR, exist_ok=True)
+        with open(OVERRIDE_CACHE_BUSTER_FILE, "a") as handle:
+            handle.write("")
+        os.utime(OVERRIDE_CACHE_BUSTER_FILE, None)
+    except OSError:
+        pass
 
 
 def _normalize_date_value(value: Any) -> str:
@@ -250,16 +300,22 @@ def calculate_week_bounds(date_str: Optional[str] = None) -> Tuple[str, str]:
 
 
 def get_weekly_template() -> Dict[str, List[Dict[str, Any]]]:
-    if os.path.exists(SCHEDULE_FILE):
-        try:
-            with open(SCHEDULE_FILE, "r") as fh:
-                saved = json.load(fh)
-            required = ["monday", "tuesday", "wednesday", "thursday", "friday"]
-            if isinstance(saved, dict) and all(day in saved for day in required):
-                return saved
-        except Exception:
-            pass
-    return DEFAULT_SCHEDULE
+    signature = _weekly_template_signature()
+    cache_key = f"weekly_template::{signature}"
+
+    def _load_template() -> Dict[str, List[Dict[str, Any]]]:
+        if os.path.exists(SCHEDULE_FILE):
+            try:
+                with open(SCHEDULE_FILE, "r") as fh:
+                    saved = json.load(fh)
+                required = ["monday", "tuesday", "wednesday", "thursday", "friday"]
+                if isinstance(saved, dict) and all(day in saved for day in required):
+                    return saved
+            except Exception:
+                pass
+        return DEFAULT_SCHEDULE
+
+    return _SCHEDULE_CACHE.get_or_set(cache_key, _load_template, ttl=TEMPLATE_CACHE_TTL_SECONDS)
 
 
 def ensure_override_tables() -> bool:
@@ -508,42 +564,48 @@ def _fetch_removed_periods(cursor, override_id: int) -> List[int]:
 def get_date_override(date: str, group_id: str = "") -> Optional[Dict[str, Any]]:
     _validate_date(date)
     requested_group_id = (group_id or "").strip()
-    conn = get_db_connection()
-    if not conn:
-        return None
+    signature = _override_cache_signature()
+    cache_key = f"override::{date}::{requested_group_id}::{signature}::{_OVERRIDE_CACHE_EPOCH}"
 
-    try:
-        with conn.cursor() as cursor:
-            if requested_group_id:
-                cursor.execute(
-                    """
-                    SELECT id, date, mode, reason, replace_weekday, recover_from_date, group_id, group_name,
-                           is_active, source, updated_by, created_at, updated_at
-                    FROM date_overrides
-                    WHERE date = %s AND group_id IN (%s, '')
-                    ORDER BY CASE WHEN group_id = %s THEN 0 ELSE 1 END
-                    LIMIT 1
-                    """,
-                    [date, requested_group_id, requested_group_id],
-                )
-            else:
-                cursor.execute(
-                    """
-                    SELECT id, date, mode, reason, replace_weekday, recover_from_date, group_id, group_name,
-                           is_active, source, updated_by, created_at, updated_at
-                    FROM date_overrides
-                    WHERE date = %s AND group_id = ''
-                    LIMIT 1
-                    """,
-                    [date],
-                )
-            row = cursor.fetchone()
-            if not row:
-                return None
+    def _load_override() -> Optional[Dict[str, Any]]:
+        conn = get_db_connection()
+        if not conn:
+            return None
 
-            return _serialize_override_row(cursor, row)
-    finally:
-        conn.close()
+        try:
+            with conn.cursor() as cursor:
+                if requested_group_id:
+                    cursor.execute(
+                        """
+                        SELECT id, date, mode, reason, replace_weekday, recover_from_date, group_id, group_name,
+                               is_active, source, updated_by, created_at, updated_at
+                        FROM date_overrides
+                        WHERE date = %s AND group_id IN (%s, '')
+                        ORDER BY CASE WHEN group_id = %s THEN 0 ELSE 1 END
+                        LIMIT 1
+                        """,
+                        [date, requested_group_id, requested_group_id],
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        SELECT id, date, mode, reason, replace_weekday, recover_from_date, group_id, group_name,
+                               is_active, source, updated_by, created_at, updated_at
+                        FROM date_overrides
+                        WHERE date = %s AND group_id = ''
+                        LIMIT 1
+                        """,
+                        [date],
+                    )
+                row = cursor.fetchone()
+                if not row:
+                    return None
+
+                return _serialize_override_row(cursor, row)
+        finally:
+            conn.close()
+
+    return _SCHEDULE_CACHE.get_or_set(cache_key, _load_override, ttl=OVERRIDE_CACHE_TTL_SECONDS)
 
 
 def upsert_date_override(
@@ -707,6 +769,8 @@ def upsert_date_override(
                     )
 
         conn.commit()
+        _bump_override_epoch()
+        _invalidate_override_caches()
     except Exception:
         conn.rollback()
         raise
@@ -733,6 +797,9 @@ def delete_date_override(date: str, group_id: str = "") -> bool:
                 cursor.execute("DELETE FROM date_overrides WHERE date = %s", [date])
             deleted = cursor.rowcount
         conn.commit()
+        if deleted > 0:
+            _bump_override_epoch()
+            _invalidate_override_caches()
         return deleted > 0
     except Exception:
         conn.rollback()
@@ -761,6 +828,9 @@ def bulk_delete_date_overrides(dates: List[str], group_id: str = "") -> int:
                     cursor.execute("DELETE FROM date_overrides WHERE date = %s", [d])
                 deleted += max(cursor.rowcount, 0)
         conn.commit()
+        if deleted > 0:
+            _bump_override_epoch()
+            _invalidate_override_caches()
         return deleted
     except Exception:
         conn.rollback()
@@ -795,6 +865,9 @@ def bulk_set_active(dates: List[str], is_active: bool, group_id: str = "") -> in
                     )
                 changed += max(cursor.rowcount, 0)
         conn.commit()
+        if changed > 0:
+            _bump_override_epoch()
+            _invalidate_override_caches()
         return changed
     except Exception:
         conn.rollback()
@@ -822,68 +895,77 @@ def list_date_overrides(
     if page_size < 1:
         page_size = 1
 
-    conn = get_db_connection()
-    if not conn:
-        return {"items": [], "total": 0, "page": page, "pageSize": page_size}
+    signature = _override_cache_signature()
+    cache_key = (
+        f"date_overrides::{start_date}:{end_date}:{is_active}:{search}:"
+        f"{page}:{page_size}:{sort}:{signature}:{_OVERRIDE_CACHE_EPOCH}"
+    )
 
-    sort_clause = "date DESC" if sort == "date_desc" else "date ASC"
+    def _load_list() -> Dict[str, Any]:
+        conn = get_db_connection()
+        if not conn:
+            return {"items": [], "total": 0, "page": page, "pageSize": page_size}
 
-    filters = []
-    params: List[Any] = []
-    if start_date and end_date:
-        filters.append("date BETWEEN %s AND %s")
-        params.extend([start_date, end_date])
-    elif start_date:
-        filters.append("date >= %s")
-        params.append(start_date)
-    elif end_date:
-        filters.append("date <= %s")
-        params.append(end_date)
+        sort_clause = "date DESC" if sort == "date_desc" else "date ASC"
 
-    if is_active is not None:
-        filters.append("is_active = %s")
-        params.append(is_active)
+        filters = []
+        params: List[Any] = []
+        if start_date and end_date:
+            filters.append("date BETWEEN %s AND %s")
+            params.extend([start_date, end_date])
+        elif start_date:
+            filters.append("date >= %s")
+            params.append(start_date)
+        elif end_date:
+            filters.append("date <= %s")
+            params.append(end_date)
 
-    if search:
-        filters.append("(LOWER(reason) LIKE %s OR LOWER(group_name) LIKE %s)")
-        like = f"%{search.lower()}%"
-        params.extend([like, like])
+        if is_active is not None:
+            filters.append("is_active = %s")
+            params.append(is_active)
 
-    where_sql = f"WHERE {' AND '.join(filters)}" if filters else ""
-    offset = (page - 1) * page_size
+        if search:
+            filters.append("(LOWER(reason) LIKE %s OR LOWER(group_name) LIKE %s)")
+            like = f"%{search.lower()}%"
+            params.extend([like, like])
 
-    try:
-        with conn.cursor() as cursor:
-            cursor.execute(f"SELECT COUNT(*) AS count FROM date_overrides {where_sql}", params)
-            total = int(cursor.fetchone()["count"])
+        where_sql = f"WHERE {' AND '.join(filters)}" if filters else ""
+        offset = (page - 1) * page_size
 
-            query_params = params + [page_size, offset]
-            cursor.execute(
-                f"""
-                SELECT id, date, mode, reason, replace_weekday, recover_from_date, group_id, group_name,
-                       is_active, source, updated_by, created_at, updated_at
-                FROM date_overrides
-                {where_sql}
-                ORDER BY {sort_clause}
-                LIMIT %s OFFSET %s
-                """,
-                query_params,
-            )
-            rows = cursor.fetchall() or []
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(f"SELECT COUNT(*) AS count FROM date_overrides {where_sql}", params)
+                total = int(cursor.fetchone()["count"])
 
-            items = []
-            for row in rows:
-                items.append(_serialize_override_row(cursor, row))
+                query_params = params + [page_size, offset]
+                cursor.execute(
+                    f"""
+                    SELECT id, date, mode, reason, replace_weekday, recover_from_date, group_id, group_name,
+                           is_active, source, updated_by, created_at, updated_at
+                    FROM date_overrides
+                    {where_sql}
+                    ORDER BY {sort_clause}
+                    LIMIT %s OFFSET %s
+                    """,
+                    query_params,
+                )
+                rows = cursor.fetchall() or []
 
-            return {
-                "items": items,
-                "total": total,
-                "page": page,
-                "pageSize": page_size,
-                "totalPages": max(1, (total + page_size - 1) // page_size),
-            }
-    finally:
-        conn.close()
+                items = []
+                for row in rows:
+                    items.append(_serialize_override_row(cursor, row))
+
+                return {
+                    "items": items,
+                    "total": total,
+                    "page": page,
+                    "pageSize": page_size,
+                    "totalPages": max(1, (total + page_size - 1) // page_size),
+                }
+        finally:
+            conn.close()
+
+    return _SCHEDULE_CACHE.get_or_set(cache_key, _load_list, ttl=LIST_OVERRIDES_CACHE_TTL_SECONDS)
 
 
 def _normalize_schedule_items(periods: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1028,24 +1110,34 @@ def _compact_override_for_effective_response(override: Optional[Dict[str, Any]])
 
 def get_effective_schedule_for_date(date: str, group_id: str = "") -> Dict[str, Any]:
     dt = _validate_date(date)
-    weekday = dt.strftime("%A").lower()
+    signature = _weekly_template_signature()
+    override_signature = _override_cache_signature()
+    cache_key = (
+        f"effective::date::{date}::{(group_id or '').strip()}::"
+        f"{signature}:{override_signature}:{_OVERRIDE_CACHE_EPOCH}"
+    )
 
-    resolved_periods, effective_periods, applied_override = _resolve_effective_period_rows(date, group_id)
-    removed_periods = (applied_override or {}).get("removedPeriods") or []
+    def _load_effective() -> Dict[str, Any]:
+        weekday = dt.strftime("%A").lower()
+        resolved_periods, effective_periods, applied_override = _resolve_effective_period_rows(date, group_id)
+        removed_periods = (applied_override or {}).get("removedPeriods") or []
 
-    result = {
-        "date": date,
-        "weekday": weekday,
-        "isWeekend": weekday in {"saturday", "sunday"},
-        "isOverride": applied_override is not None,
-        "dayState": "empty" if not effective_periods else ("partial" if len(effective_periods) < len(resolved_periods) else "normal"),
-        "schedule": _normalize_schedule_items(effective_periods),
-        "baseSchedule": _normalize_schedule_items(resolved_periods),
-        "removedPeriods": removed_periods,
-        "removedPeriodCount": len(removed_periods),
-        "override": _compact_override_for_effective_response(applied_override),
-    }
-    return result
+        return {
+            "date": date,
+            "weekday": weekday,
+            "isWeekend": weekday in {"saturday", "sunday"},
+            "isOverride": applied_override is not None,
+            "dayState": "empty"
+            if not effective_periods
+            else ("partial" if len(effective_periods) < len(resolved_periods) else "normal"),
+            "schedule": _normalize_schedule_items(effective_periods),
+            "baseSchedule": _normalize_schedule_items(resolved_periods),
+            "removedPeriods": removed_periods,
+            "removedPeriodCount": len(removed_periods),
+            "override": _compact_override_for_effective_response(applied_override),
+        }
+
+    return _SCHEDULE_CACHE.get_or_set(cache_key, _load_effective, ttl=EFFECTIVE_DATE_CACHE_TTL_SECONDS)
 
 
 def get_effective_schedule_for_week(
@@ -1059,25 +1151,35 @@ def get_effective_schedule_for_week(
     else:
         base = datetime.now()
 
-    target = base + timedelta(weeks=week_offset)
-    start, end = calculate_week_bounds(target.strftime("%Y-%m-%d"))
-    start_dt = _validate_date(start)
+    signature = _weekly_template_signature()
+    override_signature = _override_cache_signature()
+    cache_key = (
+        f"effective::week::{week_offset}::{base.strftime('%Y-%m-%d')}::"
+        f"{(group_id or '').strip()}::{signature}:{override_signature}:{_OVERRIDE_CACHE_EPOCH}"
+    )
 
-    days = []
-    for i in range(7):
-        day_dt = start_dt + timedelta(days=i)
-        day_str = day_dt.strftime("%Y-%m-%d")
-        days.append(get_effective_schedule_for_date(day_str, group_id))
+    def _load_week() -> Dict[str, Any]:
+        target = base + timedelta(weeks=week_offset)
+        start, end = calculate_week_bounds(target.strftime("%Y-%m-%d"))
+        start_dt = _validate_date(start)
 
-    return {
-        "week": {
-            "offset": week_offset,
-            "anchorDate": base.strftime("%Y-%m-%d"),
-            "startDate": start,
-            "endDate": end,
-        },
-        "days": days,
-    }
+        days = []
+        for i in range(7):
+            day_dt = start_dt + timedelta(days=i)
+            day_str = day_dt.strftime("%Y-%m-%d")
+            days.append(get_effective_schedule_for_date(day_str, group_id))
+
+        return {
+            "week": {
+                "offset": week_offset,
+                "anchorDate": base.strftime("%Y-%m-%d"),
+                "startDate": start,
+                "endDate": end,
+            },
+            "days": days,
+        }
+
+    return _SCHEDULE_CACHE.get_or_set(cache_key, _load_week, ttl=EFFECTIVE_WEEK_CACHE_TTL_SECONDS)
 
 
 ensure_override_tables()
