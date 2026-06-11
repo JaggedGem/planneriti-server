@@ -9,12 +9,13 @@ from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.routing import Match
 
 load_dotenv()
 
@@ -96,6 +97,13 @@ def _decode_admin_basic_token(token: str) -> Optional[tuple[str, str]]:
         return None
 
 
+def _request_matches_route(request: Request) -> bool:
+    return any(
+        route.matches(request.scope)[0] != Match.NONE
+        for route in app.router.routes
+    )
+
+
 @app.middleware("http")
 async def validate_token(request: Request, call_next):
     unprotected_paths = {
@@ -128,9 +136,15 @@ async def validate_token(request: Request, call_next):
     if current_path in unprotected_paths:
         return await call_next(request)
 
+    if not _request_matches_route(request):
+        return await call_next(request)
+
     api_key = request.headers.get("api-key")
     if not api_key or api_key != os.getenv("API_KEY"):
-        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"detail": "Invalid or missing API key"},
+        )
 
     return await call_next(request)
 
