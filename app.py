@@ -22,7 +22,11 @@ from auth.encrypted_data import router as encrypted_data_router
 from auth.login import router as login_router
 from auth.signup import router as signup_router
 from auth.admin_auth import admin_auth
-from utils.exam_thesis_utils import resolve_document_for_request, resolve_historic_document_for_request
+from utils.exam_thesis_utils import (
+    get_historic_availability_for_request,
+    resolve_document_for_request,
+    resolve_historic_document_for_request,
+)
 from utils.auth_utils import security
 from utils.schedule_utils import (
     DEFAULT_SCHEDULE,
@@ -105,6 +109,8 @@ async def validate_token(request: Request, call_next):
         "/api/schedule/exams/historic",
         "/api/schedule/theses",
         "/api/schedule/theses/historic",
+        "/api/schedule/grafic-pe",
+        "/api/schedule/grafic-pe/historic",
         "/admin",
         "/admin/login",
         "/admin/verify-credentials",
@@ -167,7 +173,11 @@ async def add_cache_headers(request: Request, call_next):
             cache_control = "public, max-age=300"
         elif current_path == "/api/keepalive":
             cache_control = "no-store"
-        elif current_path.startswith("/api/schedule/exams") or current_path.startswith("/api/schedule/theses"):
+        elif (
+            current_path.startswith("/api/schedule/exams")
+            or current_path.startswith("/api/schedule/theses")
+            or current_path.startswith("/api/schedule/grafic-pe")
+        ):
             cache_control = CACHE_CONTROL_DOCUMENTS
         elif current_path.startswith("/api/schedule"):
             cache_control = CACHE_CONTROL_SCHEDULE
@@ -362,6 +372,10 @@ def get_exam_schedule_endpoint(group: str = Query("")):
             "reasonCode": "source_unreachable",
             "reason": "Could not reach live schedule source",
             "warnings": [],
+            "historicAvailability": get_historic_availability_for_request(
+                "exam",
+                group,
+            ),
         }
 
 
@@ -379,6 +393,32 @@ def get_thesis_schedule_endpoint(group: str = Query("")):
             "reasonCode": "source_unreachable",
             "reason": "Could not reach live schedule source",
             "warnings": [],
+            "historicAvailability": get_historic_availability_for_request(
+                "thesis",
+                group,
+            ),
+        }
+
+
+@app.get("/api/schedule/grafic-pe")
+def get_grafic_pe_schedule_endpoint(group: str = Query("")):
+    try:
+        return resolve_document_for_request("grafic_pe", group=group)
+    except Exception:
+        return {
+            "available": False,
+            "type": "grafic_pe",
+            "group": group or None,
+            "document": None,
+            "availableDocuments": [],
+            "events": [],
+            "reasonCode": "source_unreachable",
+            "reason": "Could not reach live academic calendar source",
+            "warnings": [],
+            "historicAvailability": get_historic_availability_for_request(
+                "grafic_pe",
+                group,
+            ),
         }
 
 
@@ -432,6 +472,30 @@ def get_thesis_schedule_historic_endpoint(
             "events": [],
             "reasonCode": "source_unreachable",
             "reason": "Could not reach historic schedule source",
+            "warnings": [],
+        }
+
+
+@app.get("/api/schedule/grafic-pe/historic")
+def get_grafic_pe_schedule_historic_endpoint(
+    group: str = Query(""),
+    academic_year: Optional[str] = Query(None),
+):
+    try:
+        return resolve_historic_document_for_request(
+            "grafic_pe",
+            group=group,
+            academic_year=academic_year,
+        )
+    except Exception:
+        return {
+            "available": False,
+            "type": "grafic_pe",
+            "group": group or None,
+            "document": None,
+            "events": [],
+            "reasonCode": "source_unreachable",
+            "reason": "Could not reach historic academic calendar source",
             "warnings": [],
         }
 

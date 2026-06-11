@@ -23,6 +23,8 @@ Key changes:
   - `GET /api/schedule`
   - `GET /api/schedule/date/{date}`
   - `GET /api/schedule/week`
+- Added CEITI document-backed endpoints for exams, theses, and the annual
+  Grafic PE academic calendar
 - Replaced old admin recovery management with:
   - `GET/PUT/DELETE /admin/date-overrides/{date}`
   - `GET /admin/date-overrides`
@@ -58,6 +60,7 @@ JWT-protected secure endpoints under `/secure`:
 - Date-resolved schedule endpoint with override application
 - Week-resolved endpoint with offset-based navigation and explicit day-state metadata for partial/empty days
 - Consistent schedule item shape in API responses: `index/start/end`
+- Live and historic Grafic PE periods by group, encoded as compact date ranges
 
 ### 4. Date Override Domain Model
 
@@ -123,8 +126,12 @@ Notable public exceptions include:
 - `/api/schedule/default`
 - `/api/schedule/date/{date}`
 - `/api/schedule/week`
+- `/api/schedule/exams`
 - `/api/schedule/exams/historic`
+- `/api/schedule/theses`
 - `/api/schedule/theses/historic`
+- `/api/schedule/grafic-pe`
+- `/api/schedule/grafic-pe/historic`
 - admin login/verification routes
 - email/password/account confirmation routes that are token-link driven
 
@@ -237,6 +244,8 @@ uvicorn app:app --reload --host 0.0.0.0 --port 5000
     - when `group` is omitted: returns merged events from all `availableDocuments`
     - when `group` is provided: returns parsed events for that group
     - stale semester/year, missing links, or group/year mismatch return `available=false`
+    - unavailable responses include `historicAvailability`, with historic
+      matches that preserve the requested group and inferred study year
 - `GET /api/schedule/theses`
   - Live thesis document resolver and parser
   - Query params:
@@ -246,6 +255,19 @@ uvicorn app:app --reload --host 0.0.0.0 --port 5000
     - when `group` is provided: returns parsed thesis events for that group
     - NOTE column and in-cell date values override default column date logic
     - non-NOTE entries with multiple variants and no explicit subgroup markers include `subgroupDependent=true` and omit `subgroup`
+    - unavailable responses include `historicAvailability`
+- `GET /api/schedule/grafic-pe`
+  - Live annual Grafic PE academic-calendar resolver and parser
+  - Query params:
+    - `group` (optional, canonical format such as `W-2511`)
+  - Behavior:
+    - when `group` is provided, `events` contains one group wrapper with
+      `trackType`, `academicYear`, and run-length-encoded `periods`
+    - when `group` is omitted, `events` contains wrappers for all groups
+    - the document descriptor uses `semester: "annual"`
+    - clients must inspect `available` and `reasonCode`; an unavailable
+      document is normally represented by HTTP 200 with `available=false`
+    - unavailable responses include `historicAvailability`
 - `GET /api/schedule/exams/historic`
   - Historic exam document resolver and parser
   - Query params:
@@ -259,6 +281,57 @@ uvicorn app:app --reload --host 0.0.0.0 --port 5000
     - `group` (optional, format similar to `P-2422`)
     - `academic_year` (optional, `YYYY-YYYY`)
     - `semester` (optional, `sem1` or `sem2`)
+- `GET /api/schedule/grafic-pe/historic`
+  - Historic annual Grafic PE resolver
+  - Query params:
+    - `group` (optional, canonical format such as `W-2511`)
+    - `academic_year` (optional, `YYYY-YYYY`; defaults to the current
+      academic year)
+  - There is no semester parameter because one document covers the full year
+  - Older years are available when still discoverable on CEITI or previously
+    persisted in the historic document cache
+
+### Historic Availability Hint
+
+When a live exam, thesis, or Grafic PE response has `available=false`, it also
+contains:
+
+```json
+{
+  "historicAvailability": {
+    "checked": true,
+    "available": true,
+    "matches": [
+      {
+        "academicYear": "2025-2026",
+        "semester": "sem2",
+        "studyYear": 2,
+        "filename": "Orar_exam_an2_2025_2026_sem2.pdf",
+        "endpoint": "/api/schedule/exams/historic",
+        "query": {
+          "academic_year": "2025-2026",
+          "group": "P-2422",
+          "semester": "sem2",
+          "study_year": "2"
+        },
+        "href": "/api/schedule/exams/historic?academic_year=2025-2026&group=P-2422&semester=sem2&study_year=2"
+      }
+    ]
+  }
+}
+```
+
+- `checked=true` means the historic DB lookup succeeded.
+- `available=true` means at least one historic document contains the requested
+  group. For requests without `group`, it means matching document contexts
+  exist.
+- `matches` contains at most eight newest distinct contexts. Use `href`
+  directly, or combine `endpoint` and `query`.
+- `checked=false` means the hint could not be determined, usually because the
+  historic DB was unavailable. It does not prove that historic data is absent.
+- The lookup runs only after a live request is unavailable. It never downloads
+  or parses a PDF, uses metadata-only queries when no group is supplied, and
+  is cached in memory for 60 seconds.
 
 ### Admin Login Flow
 - `GET /admin`
@@ -393,17 +466,147 @@ When `groupId` is empty in bulk active, matching rows for all groups are updated
 }
 ```
 
-## Exam/Thesis Caching And Historic Data
+### Grafic PE Response
 
-To minimize PDF downloads and parsing on slow servers, exam/thesis documents are cached in two layers:
-- In-memory cache keyed by document type + academic year + semester (+ study year for exams)
+```json
+{
+  "available": true,
+  "type": "grafic_pe",
+  "group": "P-2422",
+  "document": {
+    "url": "https://ceiti.md/files/2025-2026/Grafic_PE_2025_1.pdf",
+    "filename": "Grafic_PE_2025_1.pdf",
+    "semester": "annual",
+    "academicYear": "2025-2026",
+    "source": "live_ceiti"
+  },
+  "availableDocuments": [
+    {
+      "url": "https://ceiti.md/files/2025-2026/Grafic_PE_2025_1.pdf",
+      "filename": "Grafic_PE_2025_1.pdf",
+      "semester": "annual",
+      "academicYear": "2025-2026",
+      "source": "live_ceiti"
+    }
+  ],
+  "events": [
+    {
+      "group": "P2422",
+      "trackType": "regular",
+      "academicYear": "2025-2026",
+      "periods": [
+        {
+          "type": "teaching",
+          "code": null,
+          "startDate": "2025-09-01",
+          "endDate": "2025-12-14",
+          "weekNumbers": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+          "confidence": "explicit"
+        },
+        {
+          "type": "exam",
+          "code": "EX",
+          "startDate": "2025-12-15",
+          "endDate": "2025-12-28",
+          "weekNumbers": [16, 17],
+          "confidence": "explicit"
+        },
+        {
+          "type": "inter_semester_break",
+          "code": "V",
+          "startDate": "2025-12-29",
+          "endDate": "2026-01-11",
+          "weekNumbers": [18, 19],
+          "confidence": "explicit"
+        },
+        {
+          "type": "teaching",
+          "code": null,
+          "startDate": "2026-01-12",
+          "endDate": "2026-04-12",
+          "weekNumbers": [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32],
+          "confidence": "explicit"
+        },
+        {
+          "type": "vacation",
+          "code": "V",
+          "startDate": "2026-04-13",
+          "endDate": "2026-04-19",
+          "weekNumbers": [33],
+          "confidence": "explicit"
+        },
+        {
+          "type": "teaching",
+          "code": null,
+          "startDate": "2026-04-20",
+          "endDate": "2026-05-03",
+          "weekNumbers": [34, 35],
+          "confidence": "explicit"
+        },
+        {
+          "type": "practice_instruire",
+          "code": "Pi",
+          "startDate": "2026-05-04",
+          "endDate": "2026-05-24",
+          "weekNumbers": [36, 37, 38],
+          "confidence": "explicit"
+        },
+        {
+          "type": "exam",
+          "code": "EX",
+          "startDate": "2026-05-25",
+          "endDate": "2026-06-14",
+          "weekNumbers": [39, 40, 41],
+          "confidence": "explicit"
+        },
+        {
+          "type": "summer_break",
+          "code": null,
+          "startDate": "2026-06-15",
+          "endDate": "2026-08-31",
+          "weekNumbers": [42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52],
+          "confidence": "inferred"
+        }
+      ]
+    }
+  ],
+  "reasonCode": null,
+  "reason": null,
+  "warnings": []
+}
+```
+
+Dates are inclusive. Normal week runs end on Sunday even though the PDF prints
+weekday ranges ending on Friday. The inferred `summer_break` extends through
+August 31, the day before the next academic year starts. Response group IDs
+are normalized (`P2422`); request group IDs should use the hyphenated format
+(`P-2422`).
+
+Period types are `teaching`, `exam`, `vacation`, `practice_intro`,
+`practice_instruire`, `practice_tehnologica`, `practice_specialitate_1`,
+`practice_specialitate_2`, `practice_specialitate_3`,
+`practice_productie`, `exam_calificare`, `dual_employer_training`,
+`inter_semester_break`, and `summer_break`.
+
+See [docs/grafic_pe_client_integration.md](docs/grafic_pe_client_integration.md)
+for the complete client implementation guide.
+
+## Document Caching And Historic Data
+
+To minimize PDF downloads and parsing on slow servers, exam, thesis, and
+Grafic PE documents are cached in two layers:
+- In-memory cache keyed by document type + academic year + context
+  (`annual` for Grafic PE, plus study year for exams)
 - Database persistence for historic data (used by historic endpoints and as a cold-start fallback)
 
 Validation sequence on each request:
 1. ETag check (preferred)
 2. Last-Modified check (fallback)
 
-If neither validator is available, the cached copy is reused for a limited TTL. When the remote PDF changes, the document is re-downloaded, fully re-parsed, cached in memory, and the historic DB record for that same academic year/semester (and exam study year) is overwritten.
+If neither validator is available, the cached copy is reused for a limited
+TTL. When the remote PDF changes, it is re-downloaded, parsed once, cached in
+memory, and persisted for its document context. Grafic PE uses one annual
+cache/DB entry rather than separate semester entries.
 
 ### Examples
 
@@ -435,6 +638,24 @@ Historic thesis data:
 
 ```bash
 curl "http://localhost:5000/api/schedule/theses/historic?group=O-2421&academic_year=2025-2026&semester=sem2"
+```
+
+Live Grafic PE periods for one group:
+
+```bash
+curl "http://localhost:5000/api/schedule/grafic-pe?group=W-2511"
+```
+
+Live Grafic PE periods for all groups:
+
+```bash
+curl "http://localhost:5000/api/schedule/grafic-pe"
+```
+
+Historic Grafic PE periods:
+
+```bash
+curl "http://localhost:5000/api/schedule/grafic-pe/historic?group=W-2511&academic_year=2025-2026"
 ```
 
 ## Validation Rules
@@ -510,10 +731,15 @@ Use `/admin/schedule-panel` UI for normal admin operations, or provide matching 
 
 - `app.py`: API app, middleware, route wiring, admin routes
 - `utils/schedule_utils.py`: schedule and date override domain logic, migration, effective schedule computation
+- `utils/orar_document_utils.py`: shared CEITI document discovery, validators,
+  locking, caching, persistence, and resolver logic
+- `utils/grafic_pe_utils.py`: annual Grafic PE parsing and period encoding
 - `utils/db_utils.py`: SQLite/Postgres connection abstraction
 - `auth/signup.py`, `auth/login.py`: auth and account flows
 - `auth/encrypted_data.py`: encrypted storage endpoints
 - `templates/schedule_admin.html`: unified admin schedule console with OCR flow
+- `docs/grafic_pe_client_integration.md`: app implementation context for the
+  academic-calendar feature
 
 ## Version
 

@@ -1,5 +1,5 @@
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from utils.db_utils import get_db_connection, is_sqlite
 
@@ -105,6 +105,70 @@ def load_historic_document(
             "created_at": row[11],
             "updated_at": row[12],
         }
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def list_historic_documents(
+    document_type: str,
+    exam_study_year: Optional[int] = None,
+    *,
+    include_payload: bool = False,
+    limit: int = 50,
+) -> List[Dict[str, Any]]:
+    """Return recent persisted document contexts without parsing any PDFs."""
+    ensure_exam_thesis_tables()
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        payload_column = ", payload_json" if include_payload else ""
+        variant_clause = ""
+        params: List[Any] = [document_type]
+        if exam_study_year is not None:
+            variant_clause = "AND exam_study_year = %s"
+            params.append(exam_study_year)
+        params.append(limit)
+
+        cursor.execute(
+            f"""
+            SELECT academic_start, academic_end, semester, exam_study_year,
+                   source_url, filename, updated_at
+                   {payload_column}
+            FROM exam_thesis_documents
+            WHERE document_type = %s
+              {variant_clause}
+            ORDER BY academic_start DESC, academic_end DESC, updated_at DESC
+            LIMIT %s
+            """,
+            params,
+        )
+        rows = cursor.fetchall()
+        results: List[Dict[str, Any]] = []
+        for row in rows:
+            if isinstance(row, dict):
+                result = dict(row)
+                payload_json = result.pop("payload_json", None)
+            else:
+                result = {
+                    "academic_start": row[0],
+                    "academic_end": row[1],
+                    "semester": row[2],
+                    "exam_study_year": row[3],
+                    "source_url": row[4],
+                    "filename": row[5],
+                    "updated_at": row[6],
+                }
+                payload_json = row[7] if include_payload else None
+
+            if include_payload:
+                try:
+                    result["payload"] = json.loads(payload_json) if payload_json else {}
+                except (TypeError, json.JSONDecodeError):
+                    result["payload"] = {}
+            results.append(result)
+        return results
     finally:
         cursor.close()
         conn.close()
