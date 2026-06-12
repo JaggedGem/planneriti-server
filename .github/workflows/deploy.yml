@@ -1,0 +1,93 @@
+name: Deploy to Oracle
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit SHA or ref to deploy (defaults to latest on main)"
+        required: false
+        type: string
+
+# Only one deploy at a time; never cancel one mid-flight.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # ----------------------------------------------------------------
+  # Build / check the code BEFORE it ever touches the server.
+  # This is intentionally minimal — extend it with real tests/lint
+  # as the project grows (pytest, ruff, mypy, etc).
+  # ----------------------------------------------------------------
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Syntax check
+        run: python -m compileall -q .
+
+      # Uncomment once a test suite exists:
+      # - name: Run tests
+      #   run: pytest -q
+
+      # Uncomment for linting:
+      # - name: Lint with ruff
+      #   run: |
+      #     pip install ruff
+      #     ruff check .
+
+  # ----------------------------------------------------------------
+  # SSH into the Oracle VM and let its own deploy.sh handle the
+  # actual update (git reset, deps, systemd restart, health checks,
+  # automatic rollback on failure).
+  # ----------------------------------------------------------------
+  deploy:
+    name: Deploy to Oracle
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.ORACLE_SSH_PRIVATE_KEY }}" > ~/.ssh/oracle_key
+          chmod 600 ~/.ssh/oracle_key
+          ssh-keyscan -H "${{ secrets.ORACLE_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Run deploy.sh on Oracle
+        run: |
+          TARGET="${{ github.event.inputs.ref || github.sha }}"
+          ssh -i ~/.ssh/oracle_key -o BatchMode=yes \
+            "${{ secrets.ORACLE_USER }}@${{ secrets.ORACLE_HOST }}" \
+            "FORCE_COLOR=1 /opt/planneriti/deploy.sh '$TARGET'" \
+            | tee deploy_output.log
+
+      - name: Write deployment summary
+        if: always()
+        run: |
+          {
+            echo "## Deploy to papi.jagged.site"
+            echo
+            echo '```'
+            sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' deploy_output.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
