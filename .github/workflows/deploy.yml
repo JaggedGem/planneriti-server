@@ -75,11 +75,12 @@ jobs:
 
       - name: Run deploy.sh on Oracle
         run: |
+          set -eo pipefail
           TARGET="${{ github.event.inputs.ref || github.sha }}"
           ssh -i ~/.ssh/oracle_key -o BatchMode=yes \
             "${{ secrets.ORACLE_USER }}@${{ secrets.ORACLE_HOST }}" \
             "FORCE_COLOR=1 /opt/planneriti/deploy.sh '$TARGET'" \
-            | tee deploy_output.log
+            2>&1 | tee deploy_output.log
 
       - name: Write deployment summary
         if: always()
