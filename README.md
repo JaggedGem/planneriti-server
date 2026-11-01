@@ -196,6 +196,13 @@ Notes:
 
 ## Installation
 
+### VS Code workspace
+
+Open `planneriti-server.code-workspace` to work with both implementations in one
+multi-root workspace. The workspace includes recommended Python/Rust tooling,
+format-on-save, Rust check/clippy/test tasks, Python test/compile tasks, and
+launch configurations for the FastAPI and Rust applications.
+
 1. Clone repository
 2. Create virtual environment
 3. Install requirements
