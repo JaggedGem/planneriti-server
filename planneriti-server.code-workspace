@@ -2,34 +2,35 @@
   "folders": [
     {
       "name": "Python implementation",
-      "path": "python-implementation"
+      "path": "python-implementation",
     },
     {
       "name": "Rust project",
-      "path": "planneriti-server-rust"
-    }
+      "path": "planneriti-server-rust",
+    },
+    {
+      "name": "Root folder",
+      "path": ".",
+    },
   ],
   "settings": {
     "files.exclude": {
       "**/__pycache__": true,
       "**/.pytest_cache": true,
-      "**/target": true
+      "**/target": true,
     },
     "search.exclude": {
       "**/.venv": true,
       "**/__pycache__": true,
       "**/.pytest_cache": true,
-      "**/target": true
+      "**/target": true,
     },
     "editor.formatOnSave": true,
     "editor.codeActionsOnSave": {
       "source.fixAll": "explicit",
-      "source.organizeImports": "explicit"
+      "source.organizeImports": "explicit",
     },
-    "editor.rulers": [
-      88,
-      100
-    ],
+    "editor.rulers": [88, 100],
     "python.defaultInterpreterPath": "${workspaceFolder:Python implementation}/../.venv/bin/python",
     "terminal.integrated.defaultProfile.linux": "bash",
     "rust-analyzer.check.command": "clippy",
@@ -45,31 +46,30 @@
       "editor.insertSpaces": true,
       "editor.codeActionsOnSave": {
         "source.fixAll.ruff": "explicit",
-        "source.organizeImports.ruff": "explicit"
-      }
+        "source.organizeImports.ruff": "explicit",
+      },
     },
     "[rust]": {
       "editor.defaultFormatter": "rust-lang.rust-analyzer",
-      "editor.tabSize": 4,
-      "editor.insertSpaces": true
+      "editor.tabSize": 2,
+      "editor.insertSpaces": true,
     },
     "[toml]": {
-      "editor.defaultFormatter": "tamasfe.even-better-toml"
+      "editor.defaultFormatter": "tamasfe.even-better-toml",
     },
     "[json]": {
-      "editor.defaultFormatter": "vscode.json-language-features"
+      "editor.defaultFormatter": "vscode.json-language-features",
     },
     "[markdown]": {
       "editor.wordWrap": "on",
-      "editor.defaultFormatter": "DavidAnson.vscode-markdownlint"
+      "editor.defaultFormatter": "DavidAnson.vscode-markdownlint",
     },
-    "python.analysis.extraPaths": [
-      "${workspaceFolder:Python implementation}"
-    ],
+    "python.analysis.extraPaths": ["${workspaceFolder:Python implementation}"],
     "python.testing.pytestEnabled": true,
     "python.testing.unittestEnabled": false,
     "python.testing.cwd": "${workspaceFolder:Python implementation}",
-    "python.analysis.typeCheckingMode": "basic"
+    "python.analysis.typeCheckingMode": "basic",
+    "cSpell.words": ["sendgrid"],
   },
   "extensions": {
     "recommendations": [
@@ -83,11 +83,9 @@
       "usernamehw.errorlens",
       "eamodio.gitlens",
       "DavidAnson.vscode-markdownlint",
-      "streetsidesoftware.code-spell-checker"
+      "streetsidesoftware.code-spell-checker",
     ],
-    "unwantedRecommendations": [
-      "rust-lang.rust"
-    ]
+    "unwantedRecommendations": ["rust-lang.rust"],
   },
   "tasks": {
     "version": "2.0.0",
@@ -97,89 +95,83 @@
         "type": "shell",
         "command": "python3 -m venv ${workspaceFolder:Python implementation}/../.venv",
         "options": {
-          "cwd": "${workspaceFolder:Python implementation}"
+          "cwd": "${workspaceFolder:Python implementation}",
         },
-        "problemMatcher": []
+        "problemMatcher": [],
       },
       {
         "label": "Python: install requirements",
         "type": "shell",
         "command": "${workspaceFolder:Python implementation}/../.venv/bin/python -m pip install -r requirements.txt",
         "options": {
-          "cwd": "${workspaceFolder:Python implementation}"
+          "cwd": "${workspaceFolder:Python implementation}",
         },
-        "problemMatcher": []
+        "problemMatcher": [],
       },
       {
         "label": "Python: test",
         "type": "shell",
         "command": "${workspaceFolder:Python implementation}/../.venv/bin/python -m pytest -q",
         "options": {
-          "cwd": "${workspaceFolder:Python implementation}"
+          "cwd": "${workspaceFolder:Python implementation}",
         },
         "group": {
           "kind": "test",
-          "isDefault": true
+          "isDefault": true,
         },
-        "problemMatcher": []
+        "problemMatcher": [],
       },
       {
         "label": "Python: compile",
         "type": "shell",
         "command": "${workspaceFolder:Python implementation}/../.venv/bin/python -m compileall -q .",
         "options": {
-          "cwd": "${workspaceFolder:Python implementation}"
+          "cwd": "${workspaceFolder:Python implementation}",
         },
-        "problemMatcher": []
+        "problemMatcher": [],
       },
       {
         "label": "Rust: check",
         "type": "shell",
         "command": "cargo check --all-targets --all-features",
         "options": {
-          "cwd": "${workspaceFolder:Rust project}"
+          "cwd": "${workspaceFolder:Rust project}",
         },
         "group": "build",
-        "problemMatcher": [
-          "$rustc"
-        ]
+        "problemMatcher": ["$rustc"],
       },
       {
         "label": "Rust: clippy",
         "type": "shell",
         "command": "cargo clippy --all-targets --all-features -- -D warnings",
         "options": {
-          "cwd": "${workspaceFolder:Rust project}"
+          "cwd": "${workspaceFolder:Rust project}",
         },
-        "problemMatcher": [
-          "$rustc"
-        ]
+        "problemMatcher": ["$rustc"],
       },
       {
         "label": "Rust: test",
         "type": "shell",
         "command": "cargo test --all-features",
         "options": {
-          "cwd": "${workspaceFolder:Rust project}"
+          "cwd": "${workspaceFolder:Rust project}",
         },
         "group": {
           "kind": "test",
-          "isDefault": true
+          "isDefault": true,
         },
-        "problemMatcher": [
-          "$rustc"
-        ]
+        "problemMatcher": ["$rustc"],
       },
       {
         "label": "Rust: format check",
         "type": "shell",
         "command": "cargo fmt --all -- --check",
         "options": {
-          "cwd": "${workspaceFolder:Rust project}"
+          "cwd": "${workspaceFolder:Rust project}",
         },
-        "problemMatcher": []
-      }
-    ]
+        "problemMatcher": [],
+      },
+    ],
   },
   "launch": {
     "version": "0.2.0",
@@ -189,37 +181,26 @@
         "type": "debugpy",
         "request": "launch",
         "module": "uvicorn",
-        "args": [
-          "app:app",
-          "--reload",
-          "--host",
-          "0.0.0.0",
-          "--port",
-          "5000"
-        ],
+        "args": ["app:app", "--reload", "--host", "0.0.0.0", "--port", "5000"],
         "cwd": "${workspaceFolder:Python implementation}",
         "envFile": "${workspaceFolder:Python implementation}/../.env",
         "jinja": true,
-        "justMyCode": true
+        "justMyCode": true,
       },
       {
         "name": "Rust: debug",
         "type": "lldb",
         "request": "launch",
         "cargo": {
-          "args": [
-            "build",
-            "--bin",
-            "planneriti-server-rust"
-          ],
+          "args": ["build", "--bin", "planneriti-server-rust"],
           "filter": {
             "name": "planneriti-server-rust",
-            "kind": "bin"
-          }
+            "kind": "bin",
+          },
         },
         "cwd": "${workspaceFolder:Rust project}",
-        "args": []
-      }
-    ]
-  }
+        "args": [],
+      },
+    ],
+  },
 }

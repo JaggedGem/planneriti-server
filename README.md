@@ -220,6 +220,11 @@ uvicorn app:app --reload --host 0.0.0.0 --port 5000
 
 ## API Reference
 
+The exhaustive implementation inventory is maintained in
+[`docs/api-inventory.md`](docs/api-inventory.md). Database tables, migration
+behavior, SQLite/PostgreSQL differences, the sanitized fixture, and backup
+procedure are documented in [`docs/database.md`](docs/database.md).
+
 ## Public Endpoints
 
 ### Health

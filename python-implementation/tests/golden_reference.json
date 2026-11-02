@@ -1,0 +1,25 @@
+{
+  "schedule_default_shape": {
+    "type": "weekly_template",
+    "days": {
+      "monday": [{"index": 0, "start": "08:00", "end": "09:20"}],
+      "tuesday": [],
+      "wednesday": [],
+      "thursday": [],
+      "friday": []
+    }
+  },
+  "invalid_date": {
+    "status_code": 400,
+    "detail": "Invalid date format. Use YYYY-MM-DD."
+  },
+  "historic_unavailable": {
+    "available": false,
+    "type": "thesis",
+    "group": null,
+    "events": [],
+    "reasonCode": "document_not_found",
+    "reason": "Historic document unavailable",
+    "warnings": []
+  }
+}

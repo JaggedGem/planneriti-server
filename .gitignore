@@ -34,4 +34,9 @@ schedule_data.json
 
 # SQLite database file
 dev.db
+
+# Rust
+**/target/
+*.rs.bk
+
 .aider*
