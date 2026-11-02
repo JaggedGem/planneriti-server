@@ -1,0 +1,33 @@
+use axum::{
+  Router,
+  extract::{Request, State},
+  middleware::{Next, from_fn_with_state},
+  response::Response,
+};
+use subtle::ConstantTimeEq;
+
+use crate::{error::AppResult, http::AppState};
+
+async fn require_api_key(
+  State(state): State<AppState>,
+  request: Request,
+  next: Next,
+) -> AppResult<Response> {
+  let provided = request
+    .headers()
+    .get("api-key")
+    .and_then(|val| val.to_str().ok())
+    .ok_or(crate::error::AppError::Unauthorized)?;
+
+  let expected = state.config.security.api_key.as_bytes();
+
+  if provided.len() == expected.len() && bool::from(provided.as_bytes().ct_eq(expected)) {
+    Ok(next.run(request).await)
+  } else {
+    Err(crate::error::AppError::Unauthorized)
+  }
+}
+
+pub fn apply_api_key_auth(router: Router<AppState>, state: AppState) -> Router<AppState> {
+  router.route_layer(from_fn_with_state(state, require_api_key))
+}

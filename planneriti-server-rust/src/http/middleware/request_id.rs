@@ -7,10 +7,9 @@ use tower_http::{
 };
 use tracing::Level;
 
-pub fn apply_observability<T>(router: Router<T>) -> Router<T>
-where
-  T: Clone + Send + Sync + 'static,
-{
+use crate::http::AppState;
+
+pub fn apply_observability(router: Router<AppState>) -> Router<AppState> {
   let mw = ServiceBuilder::new()
     .set_x_request_id(MakeRequestUuid)
     .layer(
