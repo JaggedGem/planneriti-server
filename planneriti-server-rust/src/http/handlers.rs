@@ -13,3 +13,7 @@ pub async fn root() -> (StatusCode, Json<MessageResponse>) {
 
   (StatusCode::OK, body)
 }
+
+pub async fn favicon() -> StatusCode {
+  StatusCode::NO_CONTENT
+}
