@@ -43,3 +43,14 @@ where
     None => Ok(default),
   }
 }
+
+pub fn parse_bool_or(name: &str, default: bool) -> Result<bool> {
+  match optional(name)? {
+    Some(value) => match value.trim().to_ascii_lowercase().as_str() {
+      "true" => Ok(true),
+      "false" => Ok(false),
+      _ => bail!("Invalid {name}: provided string was not `true` or `false`"),
+    },
+    None => Ok(default),
+  }
+}

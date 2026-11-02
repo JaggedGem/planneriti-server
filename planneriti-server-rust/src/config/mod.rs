@@ -1,7 +1,7 @@
 mod database;
 mod env;
 
-use std::{io::ErrorKind, path::Path};
+use std::{io::ErrorKind, net::IpAddr, path::Path};
 
 use anyhow::{Context, Result};
 use dotenvy::{dotenv, from_path};
@@ -14,6 +14,7 @@ pub struct Config {
   pub email: EmailConfig,
   pub security: SecurityConfig,
   pub debug: bool,
+  pub server: ServerConfig,
 }
 
 pub struct AdminConfig {
@@ -31,6 +32,11 @@ pub struct SecurityConfig {
   pub jwt_algorithm: String,
   pub pepper_secret: String,
   pub secret_key: String,
+}
+
+pub struct ServerConfig {
+  pub host: IpAddr,
+  pub port: u16,
 }
 
 impl Config {
@@ -53,8 +59,8 @@ impl Config {
   pub fn from_env() -> Result<Self> {
     Ok(Self {
       admin: AdminConfig {
-        username: env::required("ADMIN_USER")?,
-        password: env::required("ADMIN_PASS")?,
+        username: env::required("ADMIN_USERNAME")?,
+        password: env::required("ADMIN_PASSWORD")?,
       },
 
       database: DatabaseConfig::from_env()?,
@@ -71,7 +77,12 @@ impl Config {
         secret_key: env::required("SECRET_KEY")?,
       },
 
-      debug: env::parse_or("DEBUG", false)?,
+      server: ServerConfig {
+        host: env::parse("SERVER_HOST")?,
+        port: env::parse("SERVER_PORT")?,
+      },
+
+      debug: env::parse_bool_or("DEBUG", false)?,
     })
   }
 }
