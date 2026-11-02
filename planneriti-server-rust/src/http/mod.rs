@@ -13,7 +13,7 @@ use tracing::Level;
 
 use crate::{
   config::Config,
-  http::handlers::{favicon, root},
+  http::handlers::{favicon, not_found, root},
 };
 
 #[derive(Clone)]
@@ -47,6 +47,7 @@ pub fn build_router(state: AppState) -> Router {
   Router::new()
     .route("/", get(root))
     .route("/favicon.ico", get(favicon))
+    .fallback(not_found)
     .layer(middleware)
     .with_state(state)
 }

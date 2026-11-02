@@ -1,0 +1,244 @@
+use std::error::Error as StdError;
+
+use axum::{
+  Json,
+  http::StatusCode,
+  response::{IntoResponse, Response},
+};
+use serde::Serialize;
+use thiserror::Error;
+
+type BoxError = Box<dyn StdError + Send + Sync>;
+
+// Public error codes returned to API clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+  RouteNotFound,
+  UserNotFound,
+  ResourceNotFound,
+  BadRequest,
+  ValidationError,
+  InvalidCredentials,
+  Unauthorized,
+  Forbidden,
+  Conflict,
+  InternalError,
+}
+
+// Used to distinguish different 404 errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotFoundKind {
+  Route,
+  User,
+  Resource,
+}
+
+// Defines the public JSON error response.
+#[derive(Debug, Serialize)]
+struct ErrorBody {
+  code: ErrorCode,
+  message: String,
+}
+
+// Represents errors inside the application.
+#[derive(Debug, Error)]
+pub enum AppError {
+  #[error("Resource not found")]
+  NotFound {
+    kind: NotFoundKind,
+    message: Option<String>,
+  },
+
+  #[error("Bad request: {message}")]
+  BadRequest { message: String },
+
+  #[error("Validation failed: {message}")]
+  Validation { message: String },
+
+  #[error("Invalid credentials")]
+  InvalidCredentials,
+
+  #[error("Unauthorized")]
+  Unauthorized,
+
+  #[error("Forbidden")]
+  Forbidden,
+
+  #[error("Conflict: {message}")]
+  Conflict { message: String },
+
+  #[error("{context}: {source}")]
+  Internal {
+    context: &'static str,
+    #[source]
+    source: BoxError,
+  },
+}
+
+impl AppError {
+  // Constructors
+  pub fn not_found(kind: NotFoundKind, message: Option<String>) -> Self {
+    Self::NotFound { kind, message }
+  }
+
+  pub fn bad_request(message: impl Into<String>) -> Self {
+    Self::BadRequest {
+      message: message.into(),
+    }
+  }
+
+  pub fn validation(message: impl Into<String>) -> Self {
+    Self::Validation {
+      message: message.into(),
+    }
+  }
+
+  pub fn forbidden() -> Self {
+    Self::Forbidden
+  }
+
+  pub fn conflict(message: impl Into<String>) -> Self {
+    Self::Conflict {
+      message: message.into(),
+    }
+  }
+
+  pub fn internal(context: &'static str, source: impl StdError + Send + Sync + 'static) -> Self {
+    Self::Internal {
+      context,
+      source: Box::new(source),
+    }
+  }
+
+  // Convert an application error into its public
+  // HTTP status, error code, and message.
+  fn response_parts(self) -> (StatusCode, ErrorCode, String) {
+    match self {
+      Self::NotFound { kind, message } => {
+        let (code, default_message) = match kind {
+          NotFoundKind::Route => (
+            ErrorCode::RouteNotFound,
+            "The requested route does not exist",
+          ),
+          NotFoundKind::User => (ErrorCode::UserNotFound, "The requested user does not exist"),
+          NotFoundKind::Resource => (
+            ErrorCode::ResourceNotFound,
+            "The requested resource does not exist",
+          ),
+        };
+
+        (
+          StatusCode::NOT_FOUND,
+          code,
+          message.unwrap_or_else(|| default_message.to_owned()),
+        )
+      }
+
+      Self::BadRequest { message } => (StatusCode::BAD_REQUEST, ErrorCode::BadRequest, message),
+
+      Self::Validation { message } => (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorCode::ValidationError,
+        message,
+      ),
+
+      Self::InvalidCredentials => (
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::InvalidCredentials,
+        "Invalid credentials".to_owned(),
+      ),
+
+      Self::Unauthorized => (
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::Unauthorized,
+        "Authentication is required".to_owned(),
+      ),
+
+      Self::Forbidden => (
+        StatusCode::FORBIDDEN,
+        ErrorCode::Forbidden,
+        "You do not have permission to perform this action".to_owned(),
+      ),
+
+      Self::Conflict { message } => (StatusCode::CONFLICT, ErrorCode::Conflict, message),
+
+      Self::Internal { context, source } => {
+        tracing::error!(
+          error.context = context,
+          error.source = %source,
+          error.source_debug = ?source,
+          "Internal application error"
+        );
+
+        (
+          StatusCode::INTERNAL_SERVER_ERROR,
+          ErrorCode::InternalError,
+          "An unexpected error occurred".to_owned(),
+        )
+      }
+    }
+  }
+}
+
+// Axum automatically uses this implementation
+// when a handler returns an AppError.
+impl IntoResponse for AppError {
+  fn into_response(self) -> Response {
+    let (status, code, message) = self.response_parts();
+
+    let body = ErrorBody { code, message };
+
+    (status, Json(body)).into_response()
+  }
+}
+
+// Convenient return type for handlers and services.
+pub type AppResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn not_found_maps_to_404() {
+    let error = AppError::not_found(NotFoundKind::User, None);
+
+    let (status, code, message) = error.response_parts();
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(code, ErrorCode::UserNotFound);
+    assert_eq!(message, "The requested user does not exist");
+  }
+
+  #[test]
+  fn custom_not_found_message() {
+    let error = AppError::not_found(
+      NotFoundKind::Resource,
+      Some("Project was not found".to_owned()),
+    );
+
+    let (_, code, message) = error.response_parts();
+
+    assert_eq!(code, ErrorCode::ResourceNotFound);
+    assert_eq!(message, "Project was not found");
+  }
+
+  #[test]
+  fn internal_error_does_not_expose_source() {
+    let error = AppError::internal(
+      "Connecting to database",
+      std::io::Error::new(
+        std::io::ErrorKind::ConnectionRefused,
+        "Database connection refused at 10.0.0.5",
+      ),
+    );
+
+    let (status, code, message) = error.response_parts();
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(code, ErrorCode::InternalError);
+    assert_eq!(message, "An unexpected error occurred");
+    assert!(!message.contains("10.0.0.5"));
+  }
+}
