@@ -1,20 +1,13 @@
-mod handlers;
+mod middleware;
+mod routes;
 
 use std::sync::Arc;
 
-use axum::{Router, body::Body, http::Request, routing::get};
-use tower::ServiceBuilder;
-use tower_http::{
-  ServiceBuilderExt,
-  request_id::MakeRequestUuid,
-  trace::{DefaultOnResponse, TraceLayer},
-};
-use tracing::Level;
+use axum::Router;
 
-use crate::{
-  config::Config,
-  http::handlers::{favicon, not_found, root},
-};
+use crate::http::routes::{admin_router, protected_router, public_router};
+use crate::{config::Config, http::routes::not_found};
+use middleware::apply_observability;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -22,32 +15,11 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
-  let middleware = ServiceBuilder::new()
-    .set_x_request_id(MakeRequestUuid)
-    .layer(
-      TraceLayer::new_for_http()
-        .make_span_with(|request: &Request<Body>| {
-          let request_id = request
-            .headers()
-            .get("x-request-id")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("unknown");
+  let public_router = public_router();
+  let protected_router = protected_router();
+  let admin_router = admin_router();
 
-          tracing::info_span!(
-            "http_request",
-            method = %request.method(),
-            uri = %request.uri(),
-            request_id = %request_id,
-          )
-        })
-        .on_response(DefaultOnResponse::new().level(Level::INFO)),
-    )
-    .propagate_x_request_id();
+  let merged_router = public_router.merge(protected_router.merge(admin_router));
 
-  Router::new()
-    .route("/", get(root))
-    .route("/favicon.ico", get(favicon))
-    .fallback(not_found)
-    .layer(middleware)
-    .with_state(state)
+  apply_observability(merged_router.fallback(not_found).with_state(state))
 }
