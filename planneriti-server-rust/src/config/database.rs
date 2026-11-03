@@ -7,6 +7,7 @@ use super::env;
 pub enum DatabaseConfig {
   Sqlite {
     path: PathBuf,
+    pool: PoolConfig,
   },
   Postgres {
     host: String,
@@ -14,7 +15,28 @@ pub enum DatabaseConfig {
     name: String,
     user: String,
     password: String,
+    pool: PoolConfig,
   },
+}
+
+pub struct PoolConfig {
+  pub min_connections: u32,
+  pub max_connections: u32,
+  pub acquire_timeout_secs: u64,
+  pub idle_timeout_secs: u64,
+  pub max_lifetime_secs: u64,
+}
+
+impl PoolConfig {
+  pub fn from_env() -> Result<Self> {
+    Ok(Self {
+      min_connections: env::parse("DB_MIN_CONNECTIONS")?,
+      max_connections: env::parse("DB_MAX_CONNECTIONS")?,
+      acquire_timeout_secs: env::parse("DB_ACQUIRE_TIMEOUT")?,
+      idle_timeout_secs: env::parse("DB_IDLE_TIMEOUT")?,
+      max_lifetime_secs: env::parse("DB_MAX_LIFETIME")?,
+    })
+  }
 }
 
 impl DatabaseConfig {
@@ -24,6 +46,7 @@ impl DatabaseConfig {
     match engine.to_ascii_lowercase().as_str() {
       "sqlite" => Ok(Self::Sqlite {
         path: PathBuf::from(env::required("SQLITE_PATH")?),
+        pool: PoolConfig::from_env()?,
       }),
 
       "postgres" | "postgresql" => {
@@ -39,6 +62,7 @@ impl DatabaseConfig {
           name: env::required("DB_NAME")?,
           user: env::required("DB_USER")?,
           password: env::required("DB_PASSWORD")?,
+          pool: PoolConfig::from_env()?,
         })
       }
 
