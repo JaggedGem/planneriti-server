@@ -1,0 +1,61 @@
+use std::process::{Command, Output};
+
+fn command(directory: &std::path::Path) -> Command {
+  let mut command = Command::new(env!("CARGO_BIN_EXE_planneriti-server-rust"));
+  command
+    .current_dir(directory)
+    .env_clear()
+    .env("DB_ENGINE", "sqlite")
+    .env("SQLITE_PATH", directory.join("test.db"))
+    .env("API_KEY", "local-test-api-key-with-32-characters");
+  command
+}
+
+fn assert_redacted_failure(output: Output, expected: &str) {
+  assert!(!output.status.success());
+  let text = format!(
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert!(text.contains(expected), "{text}");
+  assert!(!text.contains("super-secret-value"), "{text}");
+}
+
+#[test]
+fn startup_rejects_invalid_config_before_opening_database() {
+  let directory = tempfile::tempdir().unwrap();
+  let output = command(directory.path())
+    .env("SERVER_PORT", "super-secret-value")
+    .output()
+    .unwrap();
+  assert_redacted_failure(output, "SERVER_PORT");
+  assert!(!directory.path().join("test.db").exists());
+}
+
+#[test]
+fn malformed_dotenv_errors_do_not_print_the_source_line() {
+  let directory = tempfile::tempdir().unwrap();
+  let path = directory.path().join("malformed.env");
+  std::fs::write(&path, "PASSWORD='super-secret-value").unwrap();
+  let output = command(directory.path())
+    .arg("--env-path")
+    .arg(&path)
+    .output()
+    .unwrap();
+  assert_redacted_failure(output, "Failed to load environment file");
+}
+
+#[test]
+fn missing_environment_file_and_missing_database_fail_closed() {
+  let directory = tempfile::tempdir().unwrap();
+  let output = command(directory.path())
+    .arg("--env-path")
+    .arg(directory.path().join("absent.env"))
+    .output()
+    .unwrap();
+  assert_redacted_failure(output, "Failed to load environment file");
+  let output = command(directory.path()).output().unwrap();
+  assert_redacted_failure(output, "Failed to initialize database");
+  assert!(!directory.path().join("test.db").exists());
+}

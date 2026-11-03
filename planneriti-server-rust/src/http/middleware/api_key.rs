@@ -21,7 +21,10 @@ async fn require_api_key(
 
   let expected = state.config.security.api_key.as_bytes();
 
-  if provided.len() == expected.len() && bool::from(provided.as_bytes().ct_eq(expected)) {
+  if request.headers().get_all("api-key").iter().count() == 1
+    && provided.len() == expected.len()
+    && bool::from(provided.as_bytes().ct_eq(expected))
+  {
     Ok(next.run(request).await)
   } else {
     Err(crate::error::AppError::Unauthorized)

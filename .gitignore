@@ -40,3 +40,6 @@ dev.db
 *.rs.bk
 
 .aider*
+
+# Local cache invalidation markers
+.cache_busters/

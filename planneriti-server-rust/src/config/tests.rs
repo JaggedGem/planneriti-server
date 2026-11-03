@@ -1,0 +1,158 @@
+use super::*;
+
+fn config(values: &[(&str, &str)]) -> Result<Config> {
+  let mut source = std::collections::BTreeMap::from([
+    ("DB_ENGINE", "sqlite"),
+    ("SQLITE_PATH", "dev.db"),
+    ("API_KEY", "a-reproducible-test-key-with-32-characters"),
+  ]);
+  source.extend(values.iter().copied());
+  Config::from_source(|name| Ok(source.get(name).map(|value| (*value).to_owned())))
+}
+
+#[test]
+fn development_requires_only_implemented_subsystems() {
+  let value = config(&[]).unwrap();
+  assert!(!value.production);
+  assert_eq!(value.server.host, IpAddr::from([127, 0, 0, 1]));
+  assert_eq!(value.server.port, 3000);
+  assert_eq!(value.database.pool().max_connections, 5);
+  assert_eq!(value.http.max_body_bytes, 1024 * 1024);
+  // No admin/email/JWT implementation exists, so their credentials aren't loaded
+  // and no production JWT secret is silently generated.
+}
+
+#[test]
+fn rejects_invalid_settings_without_echoing_values() {
+  for (name, value) in [
+    ("APP_ENV", "secret-invalid-mode"),
+    ("DB_ENGINE", "secret-invalid-engine"),
+    ("API_KEY", ""),
+    ("API_KEY", "bad key"),
+    ("SQLITE_PATH", " "),
+    ("SERVER_HOST", "secret-invalid-host"),
+    ("SERVER_PORT", "secret-invalid-port"),
+    ("SERVER_PORT", "0"),
+    ("SERVER_PORT", "65536"),
+    ("DEBUG", "secret-invalid-bool"),
+    ("DB_MIN_CONNECTIONS", "6"),
+    ("DB_MIN_CONNECTIONS", "-1"),
+    ("DB_MAX_CONNECTIONS", "0"),
+    ("DB_MAX_CONNECTIONS", "1001"),
+    ("DB_ACQUIRE_TIMEOUT", "0"),
+    ("DB_IDLE_TIMEOUT", "0"),
+    ("DB_MAX_LIFETIME", "0"),
+    ("DB_STATEMENT_TIMEOUT", "0"),
+    ("HTTP_REQUEST_TIMEOUT", "0"),
+    ("HTTP_REQUEST_TIMEOUT", "30"),
+    ("HTTP_MAX_BODY_BYTES", "0"),
+    ("HTTP_MAX_BODY_BYTES", "16777217"),
+    ("ALLOWED_HOSTS", "*"),
+    ("ALLOWED_HOSTS", "https://example.com"),
+    ("ALLOWED_HOSTS", "example.com:443"),
+    ("ALLOWED_HOSTS", "foo..com"),
+    ("ALLOWED_HOSTS", "user@example.com"),
+    ("CORS_ALLOW_ORIGINS", "*"),
+    ("CORS_ALLOW_ORIGINS", "https://example.com/"),
+    ("CORS_ALLOW_ORIGINS", "https://example.com/path"),
+    (
+      "CORS_ALLOW_ORIGINS",
+      "https://example.com?token=secret-token",
+    ),
+    ("CORS_ALLOW_ORIGINS", "https://user:secret@example.com"),
+    ("CORS_ALLOW_ORIGINS", "file:///tmp/file"),
+  ] {
+    let error = config(&[(name, value)])
+      .err()
+      .unwrap_or_else(|| panic!("accepted invalid {name}"));
+    assert!(error.to_string().contains(name), "{name}: {error}");
+    assert!(!format!("{error:?}").contains("secret-"), "leaked {name}");
+  }
+}
+
+#[test]
+fn production_requires_hosts_and_strong_api_key() {
+  assert!(config(&[("APP_ENV", "production")]).is_err());
+  assert!(
+    config(&[
+      ("APP_ENV", "production"),
+      ("ALLOWED_HOSTS", "api.example.com"),
+      ("API_KEY", "short")
+    ])
+    .is_err()
+  );
+  assert!(
+    config(&[
+      ("APP_ENV", "production"),
+      ("ALLOWED_HOSTS", "api.example.com"),
+      ("DEBUG", "true")
+    ])
+    .is_err()
+  );
+  let value = config(&[
+    ("APP_ENV", "production"),
+    ("ALLOWED_HOSTS", "API.example.com,*.school.example"),
+    (
+      "CORS_ALLOW_ORIGINS",
+      "https://app.example.com,http://localhost:5173",
+    ),
+  ])
+  .unwrap();
+  assert!(value.production);
+  assert_eq!(
+    value.http.allowed_hosts,
+    ["api.example.com", "*.school.example"]
+  );
+  assert_eq!(value.http.allowed_origins.len(), 2);
+}
+
+#[test]
+fn memory_database_requires_one_connection() {
+  assert!(config(&[("SQLITE_PATH", ":memory:")]).is_err());
+  assert!(config(&[("SQLITE_PATH", ":memory:"), ("DB_MAX_CONNECTIONS", "1")]).is_ok());
+}
+
+#[test]
+fn postgres_tls_and_required_fields_are_validated() {
+  let base = [
+    ("DB_ENGINE", "postgres"),
+    ("DB_HOST", "localhost"),
+    ("DB_NAME", "test"),
+    ("DB_USER", "test"),
+    ("DB_PASSWORD", "secret-password"),
+  ];
+  let mut values = base.to_vec();
+  let config = config(&values).unwrap();
+  assert!(matches!(
+    config.database,
+    DatabaseConfig::Postgres {
+      tls: PostgresTls::VerifyFull,
+      port: 5432,
+      ..
+    }
+  ));
+  values.push(("DB_SSL_MODE", "disable"));
+  assert!(self::config(&values).is_ok());
+  values.extend([
+    ("APP_ENV", "production"),
+    ("ALLOWED_HOSTS", "api.example.com"),
+  ]);
+  assert!(self::config(&values).is_err());
+  for (name, value) in [
+    ("DB_PORT", "0"),
+    ("DB_PORT", "65536"),
+    ("DB_PASSWORD", ""),
+    ("DB_SSL_MODE", "require"),
+    ("DB_SSL_ROOT_CERT", "/nonexistent/certificate.pem"),
+  ] {
+    let mut values = base.to_vec();
+    values.push((name, value));
+    assert!(
+      self::config(&values)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains(name)
+    );
+  }
+}

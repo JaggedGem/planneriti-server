@@ -1,3 +1,4 @@
+use anyhow::{Context, Result};
 use tokio::{
   signal,
   time::{Duration, timeout},
@@ -5,42 +6,30 @@ use tokio::{
 
 use crate::db::Database;
 
-pub async fn shutdown_signal() {
-  let ctrl_c = async {
-    signal::ctrl_c().await.expect("Failed to listen for Ctrl+C");
-  };
-
+pub async fn shutdown_signal() -> Result<()> {
   #[cfg(unix)]
-  let terminate = async {
-    signal::unix::signal(signal::unix::SignalKind::terminate())
-      .expect("Failed to install SIGTERM handler")
-      .recv()
-      .await;
-  };
-
+  let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
+    .context("Failed to install SIGTERM handler")?;
+  #[cfg(unix)]
+  let terminate = terminate.recv();
   #[cfg(not(unix))]
-  let terminate = std::future::pending::<()>();
+  let terminate = std::future::pending::<Option<()>>();
 
   tokio::select! {
-    _ = ctrl_c => {},
+    result = signal::ctrl_c() => result.context("Failed to listen for Ctrl+C")?,
     _ = terminate => {},
   }
-
   tracing::info!("Shutdown signal received");
+  Ok(())
 }
 
 const DATABASE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub async fn close_database(database: &Database) {
+pub async fn close_database(database: &Database) -> Result<()> {
   tracing::info!("Closing database connection pool");
-
-  match timeout(DATABASE_SHUTDOWN_TIMEOUT, database.close()).await {
-    Ok(()) => {
-      tracing::info!("Database connection pool closed");
-    }
-
-    Err(_) => {
-      tracing::warn!("Database pool shutdown timed out");
-    }
-  }
+  timeout(DATABASE_SHUTDOWN_TIMEOUT, database.close())
+    .await
+    .context("Database pool shutdown timed out")?;
+  tracing::info!("Database connection pool closed");
+  Ok(())
 }

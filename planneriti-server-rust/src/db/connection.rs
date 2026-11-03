@@ -1,18 +1,23 @@
 use std::time::Duration;
 
 use sqlx::{
+  ConnectOptions,
   postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
   sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 
 use crate::{
-  config::DatabaseConfig,
+  config::{DatabaseConfig, PostgresTls},
   db::{Database, error::DatabaseResult},
 };
 
 impl Database {
   #[tracing::instrument(skip(config), name = "database_connect")]
   pub async fn connect(config: &DatabaseConfig, create_db: bool) -> DatabaseResult<Self> {
+    config
+      .pool()
+      .validate()
+      .map_err(|_| crate::db::DatabaseError::InvalidConfiguration)?;
     match config {
       DatabaseConfig::Sqlite {
         path,
@@ -37,7 +42,8 @@ impl Database {
           .filename(path)
           .create_if_missing(create_db)
           .foreign_keys(true)
-          .busy_timeout(Duration::from_secs(5));
+          .busy_timeout(Duration::from_secs(pool_config.statement_timeout_secs))
+          .disable_statement_logging();
 
         let connection = pool_options.connect_with(connect_options).await?;
 
@@ -50,6 +56,8 @@ impl Database {
         name,
         user,
         password,
+        tls,
+        root_cert,
         pool: pool_config,
       } => {
         tracing::debug!(
@@ -69,13 +77,24 @@ impl Database {
           .idle_timeout(Duration::from_secs(pool_config.idle_timeout_secs))
           .acquire_timeout(Duration::from_secs(pool_config.acquire_timeout_secs));
 
-        let connect_options = PgConnectOptions::new()
+        let mut connect_options = PgConnectOptions::new()
           .host(host)
           .port(*port)
           .database(name.as_str())
           .username(user.as_str())
           .password(password)
-          .ssl_mode(PgSslMode::VerifyFull);
+          .ssl_mode(match tls {
+            PostgresTls::VerifyFull => PgSslMode::VerifyFull,
+            PostgresTls::Disable => PgSslMode::Disable,
+          })
+          .options([(
+            "statement_timeout",
+            format!("{}s", pool_config.statement_timeout_secs),
+          )])
+          .disable_statement_logging();
+        if let Some(path) = root_cert {
+          connect_options = connect_options.ssl_root_cert(path);
+        }
 
         let connection = pool_options.connect_with(connect_options).await?;
 

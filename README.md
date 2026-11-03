@@ -1,3 +1,7 @@
+> Rust foundation hardening: see [configuration, tests and operations](docs/production-hardening.md)
+> and [migration progress](docs/migration-progress.md). The rewrite is still a foundation;
+> schedule/admin features return 501 until they are ported.
+
 # PlannerITI Server (FastAPI)
 
 PlannerITI Server is a secure FastAPI backend for:

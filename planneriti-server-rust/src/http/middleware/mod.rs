@@ -3,3 +3,6 @@ mod request_id;
 
 pub use api_key::apply_api_key_auth;
 pub use request_id::apply_observability;
+
+mod policy;
+pub use policy::apply_policy;

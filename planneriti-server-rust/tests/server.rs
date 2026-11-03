@@ -1,0 +1,244 @@
+mod common;
+
+use std::{io, time::Duration};
+
+use anyhow::anyhow;
+use axum::{Router, routing::get};
+use planneriti_server_rust::{http::build_router, server::serve, shutdown};
+use tokio::{
+  io::{AsyncReadExt, AsyncWriteExt},
+  net::{TcpListener, TcpStream},
+  sync::oneshot,
+  time::timeout,
+};
+
+async fn response(mut stream: TcpStream, path: &str) -> io::Result<String> {
+  stream
+    .write_all(
+      format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await?;
+  let mut response = String::new();
+  stream.read_to_string(&mut response).await?;
+  Ok(response)
+}
+
+#[tokio::test]
+async fn real_tcp_health_and_clean_shutdown() {
+  let state = common::state().await;
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = listener.local_addr().unwrap();
+  let (stop_tx, stop_rx) = oneshot::channel();
+  let server = tokio::spawn(serve(
+    listener,
+    build_router(state.clone()),
+    async {
+      stop_rx.await?;
+      Ok(())
+    },
+    Duration::from_secs(1),
+  ));
+  let result = timeout(
+    Duration::from_secs(2),
+    response(TcpStream::connect(address).await.unwrap(), "/"),
+  )
+  .await
+  .unwrap()
+  .unwrap();
+  assert!(result.starts_with("HTTP/1.1 200"), "{result}");
+  assert!(result.contains("PlannerITI API v3.0.0"));
+  stop_tx.send(()).unwrap();
+  timeout(Duration::from_secs(2), server)
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+  assert!(TcpStream::connect(address).await.is_err());
+  shutdown::close_database(&state.database).await.unwrap();
+  assert!(state.database.health_check().await.is_err());
+}
+
+#[tokio::test]
+async fn shutdown_drains_a_request_that_is_already_running() {
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = listener.local_addr().unwrap();
+  let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+  let finish = std::sync::Arc::new(tokio::sync::Notify::new());
+  let router = Router::new().route(
+    "/active",
+    get({
+      let entered = entered.clone();
+      let finish = finish.clone();
+      move || {
+        let entered = entered.clone();
+        let finish = finish.clone();
+        async move {
+          entered.notify_one();
+          finish.notified().await;
+          "finished"
+        }
+      }
+    }),
+  );
+  let (stop_tx, stop_rx) = oneshot::channel();
+  let server = tokio::spawn(serve(
+    listener,
+    router,
+    async {
+      stop_rx.await?;
+      Ok(())
+    },
+    Duration::from_secs(2),
+  ));
+  let client = tokio::spawn(response(
+    TcpStream::connect(address).await.unwrap(),
+    "/active",
+  ));
+  timeout(Duration::from_secs(2), entered.notified())
+    .await
+    .unwrap();
+  stop_tx.send(()).unwrap();
+  // The server can't finish until the active handler does.
+  assert!(!server.is_finished());
+  finish.notify_one();
+  let response = timeout(Duration::from_secs(2), client)
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+  assert!(response.ends_with("finished"), "{response}");
+  timeout(Duration::from_secs(2), server)
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn stalled_requests_do_not_make_shutdown_unbounded() {
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = listener.local_addr().unwrap();
+  let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+  let router = Router::new().route(
+    "/stalled",
+    get({
+      let entered = entered.clone();
+      move || {
+        let entered = entered.clone();
+        async move {
+          entered.notify_one();
+          std::future::pending::<String>().await
+        }
+      }
+    }),
+  );
+  let (stop_tx, stop_rx) = oneshot::channel();
+  let server = tokio::spawn(serve(
+    listener,
+    router,
+    async {
+      stop_rx.await?;
+      Ok(())
+    },
+    Duration::from_millis(50),
+  ));
+  let client = tokio::spawn(response(
+    TcpStream::connect(address).await.unwrap(),
+    "/stalled",
+  ));
+  timeout(Duration::from_secs(2), entered.notified())
+    .await
+    .unwrap();
+  stop_tx.send(()).unwrap();
+  let error = timeout(Duration::from_secs(2), server)
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap_err();
+  assert!(error.to_string().contains("shutdown timed out"));
+  client.abort();
+  // Main closes the database and exits the Tokio runtime after this error,
+  // which cancels connection tasks. Dropping axum::Serve alone doesn't abort them.
+}
+
+#[tokio::test]
+async fn shutdown_signal_registration_failure_is_returned() {
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let error = serve(
+    listener,
+    Router::new(),
+    async { Err(anyhow!("signal setup failed")) },
+    Duration::from_secs(1),
+  )
+  .await
+  .unwrap_err();
+  assert_eq!(error.to_string(), "signal setup failed");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn binary_handles_sigterm_and_closes_its_pool() {
+  use std::process::Stdio;
+  use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+  };
+
+  let directory = tempfile::tempdir().unwrap();
+  let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = reservation.local_addr().unwrap();
+  drop(reservation);
+  let mut child = Command::new(env!("CARGO_BIN_EXE_planneriti-server-rust"))
+    .current_dir(directory.path())
+    .env_clear()
+    .env("DB_ENGINE", "sqlite")
+    .env("SQLITE_PATH", directory.path().join("signal.db"))
+    .env("API_KEY", "disposable-local-signal-test-key")
+    .env("SERVER_PORT", address.port().to_string())
+    .arg("--create-db")
+    .kill_on_drop(true)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+  let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+  timeout(Duration::from_secs(5), async {
+    loop {
+      let line = lines
+        .next_line()
+        .await
+        .unwrap()
+        .expect("Server exited before listening");
+      if line.contains("HTTP server listening") {
+        break;
+      }
+    }
+  })
+  .await
+  .unwrap();
+  assert!(
+    response(TcpStream::connect(address).await.unwrap(), "/")
+      .await
+      .unwrap()
+      .starts_with("HTTP/1.1 200")
+  );
+  let status = Command::new("kill")
+    .args(["-TERM", &child.id().unwrap().to_string()])
+    .status()
+    .await
+    .unwrap();
+  assert!(status.success());
+  assert!(
+    timeout(Duration::from_secs(5), child.wait())
+      .await
+      .unwrap()
+      .unwrap()
+      .success()
+  );
+  let mut pool_closed = false;
+  while let Some(line) = lines.next_line().await.unwrap() {
+    pool_closed |= line.contains("Database connection pool closed");
+  }
+  assert!(pool_closed);
+  assert!(TcpStream::connect(address).await.is_err());
+}

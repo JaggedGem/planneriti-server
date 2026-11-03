@@ -34,9 +34,10 @@ pub async fn health(
 
       Ok((StatusCode::OK, body))
     }
-    Err(error) => Err(AppError::Internal {
-      context: "The database is not working correctly",
-      source: error.into(),
-    }),
+    Err(error) => Err(error.into()),
   }
+}
+
+pub async fn keepalive() -> StatusCode {
+  StatusCode::OK
 }

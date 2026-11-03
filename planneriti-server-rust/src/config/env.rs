@@ -1,56 +1,50 @@
-use std::{env, fmt::Display, str::FromStr};
+use std::{env, str::FromStr};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
-pub fn required(name: &str) -> Result<String> {
-  let value =
-    env::var(name).with_context(|| format!("Missing or invalid environment variable: {name}"))?;
+// A reader keeps configuration tests isolated; mutating process environment is unsafe
+// once Tokio or the test runner has started threads.
+pub(super) struct Environment<'a>(pub &'a dyn Fn(&str) -> Result<Option<String>>);
 
-  if value.trim().is_empty() {
-    bail!("{name} cannot be empty");
-  }
-
-  Ok(value)
-}
-
-pub fn optional(name: &str) -> Result<Option<String>> {
+pub(super) fn system(name: &str) -> Result<Option<String>> {
   match env::var(name) {
     Ok(value) => Ok(Some(value)),
     Err(env::VarError::NotPresent) => Ok(None),
-    Err(err) => Err(err).with_context(|| format!("Invalid environment variable: {name}")),
+    Err(_) => bail!("Invalid environment variable: {name}"),
   }
 }
 
-pub fn parse<T>(name: &str) -> Result<T>
-where
-  T: FromStr,
-  T::Err: Display + Send + Sync + 'static,
-{
-  required(name)?
-    .parse::<T>()
-    .map_err(|err| anyhow::anyhow!("Invalid {name}: {err}"))
-}
-
-pub fn parse_or<T>(name: &str, default: T) -> Result<T>
-where
-  T: FromStr,
-  T::Err: Display + Send + Sync + 'static,
-{
-  match optional(name)? {
-    Some(value) => value
-      .parse::<T>()
-      .map_err(|err| anyhow::anyhow!("Invalid {name}: {err}")),
-    None => Ok(default),
+impl Environment<'_> {
+  pub fn optional(&self, name: &str) -> Result<Option<String>> {
+    (self.0)(name)
   }
-}
 
-pub fn parse_bool_or(name: &str, default: bool) -> Result<bool> {
-  match optional(name)? {
-    Some(value) => match value.trim().to_ascii_lowercase().as_str() {
-      "true" => Ok(true),
-      "false" => Ok(false),
-      _ => bail!("Invalid {name}: provided string was not `true` or `false`"),
-    },
-    None => Ok(default),
+  pub fn required(&self, name: &str) -> Result<String> {
+    match self.optional(name)? {
+      Some(value) if !value.trim().is_empty() => Ok(value),
+      _ => bail!("{name} is required and cannot be empty"),
+    }
+  }
+
+  pub fn parse_or<T: FromStr>(&self, name: &str, default: T) -> Result<T> {
+    match self.optional(name)? {
+      // Parser errors may contain the input (including credentials). Only name
+      // the offending variable in startup errors.
+      Some(value) => value.parse().map_err(|_| anyhow::anyhow!("Invalid {name}")),
+      None => Ok(default),
+    }
+  }
+
+  pub fn list(&self, name: &str) -> Result<Vec<String>> {
+    Ok(
+      self
+        .optional(name)?
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect(),
+    )
   }
 }
