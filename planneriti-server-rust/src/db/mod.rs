@@ -1,5 +1,6 @@
 mod connection;
 mod error;
+mod health;
 
 use sqlx::{Pool, Postgres, Sqlite};
 
