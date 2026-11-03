@@ -69,7 +69,15 @@
     "python.testing.unittestEnabled": false,
     "python.testing.cwd": "${workspaceFolder:Python implementation}",
     "python.analysis.typeCheckingMode": "basic",
-    "cSpell.words": ["sendgrid"],
+    "cSpell.words": [
+      "dotenvy",
+      "rustls",
+      "sendgrid",
+      "serde",
+      "sqlx",
+      "thiserror",
+      "webpki",
+    ],
   },
   "extensions": {
     "recommendations": [

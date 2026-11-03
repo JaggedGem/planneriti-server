@@ -1,5 +1,6 @@
 use std::error::Error as StdError;
 
+use crate::db::{ConstraintKind, DatabaseError};
 use axum::{
   Json,
   http::StatusCode,
@@ -24,6 +25,10 @@ pub enum ErrorCode {
   Forbidden,
   Conflict,
   InternalError,
+
+  // Database
+  DatabaseUnavailable,
+  DatabaseTimeout,
 }
 
 // Used to distinguish different 404 errors.
@@ -74,6 +79,10 @@ pub enum AppError {
     #[source]
     source: BoxError,
   },
+
+  // Database
+  #[error("Database operation failed")]
+  Database(#[from] DatabaseError),
 }
 
 impl AppError {
@@ -176,6 +185,42 @@ impl AppError {
           ErrorCode::InternalError,
           "An unexpected error occurred".to_owned(),
         )
+      }
+
+      Self::Database(error) => {
+        tracing::error!(
+          error.kind = ?error,
+          "Database operation failed"
+        );
+
+        match error {
+          DatabaseError::Timeout { .. } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::DatabaseTimeout,
+            "The service is temporarily unavailable".to_owned(),
+          ),
+
+          DatabaseError::Connection { .. } | DatabaseError::Unavailable { .. } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::DatabaseUnavailable,
+            "The database is temporarily unavailable".to_owned(),
+          ),
+
+          DatabaseError::Constraint {
+            kind: ConstraintKind::Unique,
+            ..
+          } => (
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "The requested operation conflicts with existing data".to_owned(),
+          ),
+
+          DatabaseError::Constraint { .. } | DatabaseError::Query { .. } => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::InternalError,
+            "An unexpected error occurred".to_owned(),
+          ),
+        }
       }
     }
   }
