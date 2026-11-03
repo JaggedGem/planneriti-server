@@ -71,6 +71,7 @@
     "python.analysis.typeCheckingMode": "basic",
     "cSpell.words": [
       "dotenvy",
+      "oneshot",
       "rustls",
       "sendgrid",
       "serde",

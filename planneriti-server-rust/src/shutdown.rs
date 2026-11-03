@@ -1,4 +1,9 @@
-use tokio::signal;
+use tokio::{
+  signal,
+  time::{Duration, timeout},
+};
+
+use crate::db::Database;
 
 pub async fn shutdown_signal() {
   let ctrl_c = async {
@@ -22,4 +27,20 @@ pub async fn shutdown_signal() {
   }
 
   tracing::info!("Shutdown signal received");
+}
+
+const DATABASE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub async fn close_database(database: &Database) {
+  tracing::info!("Closing database connection pool");
+
+  match timeout(DATABASE_SHUTDOWN_TIMEOUT, database.close()).await {
+    Ok(()) => {
+      tracing::info!("Database connection pool closed");
+    }
+
+    Err(_) => {
+      tracing::warn!("Database pool shutdown timed out");
+    }
+  }
 }

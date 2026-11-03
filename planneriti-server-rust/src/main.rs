@@ -11,8 +11,10 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use config::Config;
 use db::Database;
+use std::future::IntoFuture;
 use tokio::{
   net::TcpListener,
+  sync::oneshot,
   time::{Duration, timeout},
 };
 
@@ -28,47 +30,78 @@ struct Arguments {
   pub create_db: bool,
 }
 
+const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn run_server(config: Config, database: Database) -> Result<()> {
+  let address = SocketAddr::new(config.server.host, config.server.port);
+
+  let router = build_router(AppState {
+    config: Arc::new(config),
+    database,
+  });
+
+  let listener = TcpListener::bind(address)
+    .await
+    .with_context(|| format!("Failed to bind to {address}"))?;
+
+  tracing::info!(
+    address = %listener.local_addr()?,
+    "HTTP server listening"
+  );
+
+  let (shutdown_tx, shutdown_rx) = oneshot::channel();
+
+  let server = axum::serve(listener, router)
+    .with_graceful_shutdown(async move {
+      shutdown::shutdown_signal().await;
+      let _ = shutdown_tx.send(());
+    })
+    .into_future();
+
+  tokio::pin!(server);
+
+  let result = tokio::select! {
+    result = &mut server => {
+      result.context("HTTP server failed")
+    }
+
+    _ = shutdown_rx => {
+      tracing::info!("Waiting for active HTTP requests to finish");
+
+      match timeout(HTTP_SHUTDOWN_TIMEOUT, &mut server).await {
+        Ok(result) => result.context("HTTP server failed"),
+        Err(_) => {
+          tracing::warn!(
+            "HTTP shutdown timed out; terminating remaining requests"
+          );
+          Ok(())
+        }
+      }
+    }
+  };
+
+  tracing::info!("HTTP server stopped");
+
+  result
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
   let args = Arguments::parse();
 
   let config = Config::load(args.env_path.as_deref())?;
 
-  // Initialize tracing after loading the environment
   logging::init()?;
 
-  let database = Database::connect(&config.database, args.create_db).await?;
+  let database = Database::connect(&config.database, args.create_db)
+    .await
+    .context("Failed to initialize database")?;
 
   tracing::info!("Database connected successfully");
 
-  let address = SocketAddr::new(config.server.host, config.server.port);
+  let server_result = run_server(config, database.clone()).await;
 
-  let router = build_router(AppState {
-    config: Arc::new(config),
-    database: database.clone(),
-  });
+  shutdown::close_database(&database).await;
 
-  let tcp_listener = TcpListener::bind(address)
-    .await
-    .with_context(|| format!("Failed to bind to {address}"))?;
-
-  tracing::info!(
-    address = %tcp_listener.local_addr()?,
-    "HTTP server listening"
-  );
-
-  let server_result = axum::serve(tcp_listener, router)
-    .with_graceful_shutdown(shutdown::shutdown_signal())
-    .await;
-
-  tracing::info!("HTTP server stopped");
-
-  match timeout(Duration::from_secs(10), database.close()).await {
-    Ok(()) => tracing::info!("Database connection pool closed"),
-    Err(_) => tracing::warn!("Database pool shutdown timed out"),
-  }
-
-  server_result?;
-
-  anyhow::Ok(())
+  server_result
 }

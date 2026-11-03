@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use sqlx::{
-  postgres::{PgConnectOptions, PgPoolOptions},
+  postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
   sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 
@@ -74,7 +74,8 @@ impl Database {
           .port(*port)
           .database(name.as_str())
           .username(user.as_str())
-          .password(password);
+          .password(password)
+          .ssl_mode(PgSslMode::VerifyFull);
 
         let connection = pool_options.connect_with(connect_options).await?;
 
