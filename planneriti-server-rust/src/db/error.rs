@@ -11,6 +11,8 @@ pub enum ConstraintKind {
 
 #[derive(Debug, Error)]
 pub enum DatabaseError {
+  #[error("Invalid database pool configuration")]
+  InvalidConfiguration,
   #[error("Database connection failed")]
   Connection {
     #[source]
@@ -55,6 +57,12 @@ impl From<SqlxError> for DatabaseError {
       }
 
       SqlxError::Database(db_error) => {
+        // PostgreSQL query cancellation (including statement_timeout), and
+        // SQLite busy/locked errors, are temporary resource failures.
+        if matches!(db_error.code().as_deref(), Some("57014" | "5" | "6")) {
+          return Self::Timeout { source: error };
+        }
+
         let kind = if db_error.is_unique_violation() {
           ConstraintKind::Unique
         } else if db_error.is_foreign_key_violation() {

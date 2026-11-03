@@ -1,88 +1,90 @@
 mod database;
 mod env;
+mod http;
 
 use std::{io::ErrorKind, net::IpAddr, path::Path};
 
-use anyhow::{Context, Result};
+use anyhow::{Result, bail, ensure};
 use dotenvy::{dotenv, from_path};
 
-pub use database::DatabaseConfig;
+pub use database::{DatabaseConfig, PoolConfig, PostgresTls};
+use env::Environment;
+pub use http::HttpConfig;
+pub(crate) use http::authority_host;
 
+// Deliberately no Debug implementation: Config contains credentials.
+#[derive(Clone)]
 pub struct Config {
-  pub admin: AdminConfig,
   pub database: DatabaseConfig,
-  pub email: EmailConfig,
   pub security: SecurityConfig,
-  pub debug: bool,
   pub server: ServerConfig,
+  pub http: HttpConfig,
+  pub production: bool,
 }
 
-pub struct AdminConfig {
-  pub username: String,
-  pub password: String,
-}
-
-pub struct EmailConfig {
-  pub from_address: String,
-  pub sendgrid_api_key: String,
-}
-
+#[derive(Clone)]
 pub struct SecurityConfig {
   pub api_key: String,
-  pub jwt_algorithm: String,
-  pub pepper_secret: String,
-  pub secret_key: String,
 }
 
+#[derive(Clone)]
 pub struct ServerConfig {
   pub host: IpAddr,
   pub port: u16,
 }
 
 impl Config {
+  /// Load dotenv before starting any threads; use `from_env` for read-only access.
   pub fn load(path: Option<&Path>) -> Result<Self> {
     match path {
       Some(path) => {
-        from_path(path).with_context(|| format!("Failed to load {}", path.display()))?;
+        from_path(path).map_err(|_| anyhow::anyhow!("Failed to load environment file"))?;
       }
-
       None => match dotenv() {
         Ok(_) => {}
         Err(dotenvy::Error::Io(err)) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
+        Err(_) => bail!("Failed to load environment file"),
       },
     }
-
     Self::from_env()
   }
 
   pub fn from_env() -> Result<Self> {
+    Self::from_source(env::system)
+  }
+
+  fn from_source(read: impl Fn(&str) -> Result<Option<String>>) -> Result<Self> {
+    let env = Environment(&read);
+    let production = match env.optional("APP_ENV")?.as_deref().unwrap_or("development") {
+      "development" => false,
+      "production" => true,
+      _ => bail!("APP_ENV must be development or production"),
+    };
+    let debug = env.parse_or("DEBUG", false)?;
+    ensure!(!production || !debug, "DEBUG must be false in production");
+    let api_key = env.required("API_KEY")?;
+    ensure!(
+      api_key.is_ascii() && api_key.bytes().all(|byte| byte.is_ascii_graphic()),
+      "API_KEY must contain only visible ASCII characters"
+    );
+    ensure!(
+      !production || api_key.len() >= 32,
+      "API_KEY must contain at least 32 characters in production"
+    );
+    let port = env.parse_or("SERVER_PORT", 3000)?;
+    ensure!(port > 0, "SERVER_PORT cannot be zero");
     Ok(Self {
-      admin: AdminConfig {
-        username: env::required("ADMIN_USERNAME")?,
-        password: env::required("ADMIN_PASSWORD")?,
-      },
-
-      database: DatabaseConfig::from_env()?,
-
-      email: EmailConfig {
-        from_address: env::required("FROM_EMAIL")?,
-        sendgrid_api_key: env::required("SENDGRID_API_KEY")?,
-      },
-
-      security: SecurityConfig {
-        api_key: env::required("API_KEY")?,
-        jwt_algorithm: env::required("JWT_ALGORITHM")?,
-        pepper_secret: env::required("PEPPER_SECRET")?,
-        secret_key: env::required("SECRET_KEY")?,
-      },
-
+      production,
+      security: SecurityConfig { api_key },
+      database: DatabaseConfig::read(&env, production)?,
       server: ServerConfig {
-        host: env::parse("SERVER_HOST")?,
-        port: env::parse("SERVER_PORT")?,
+        host: env.parse_or("SERVER_HOST", IpAddr::from([127, 0, 0, 1]))?,
+        port,
       },
-
-      debug: env::parse_bool_or("DEBUG", false)?,
+      http: HttpConfig::read(&env, production)?,
     })
   }
 }
+
+#[cfg(test)]
+mod tests;

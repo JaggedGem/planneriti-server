@@ -1,12 +1,7 @@
 use axum::{Router, routing::get};
 
-use crate::http::{
-  AppState,
-  routes::handlers::{health, schedule},
-};
+use crate::http::{AppState, routes::handlers::health};
 
 pub fn router() -> Router<AppState> {
-  Router::new()
-    .route("/api/schedule", get(schedule))
-    .route("/health", get(health))
+  Router::new().route("/health", get(health))
 }

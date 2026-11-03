@@ -15,6 +15,11 @@ type BoxError = Box<dyn StdError + Send + Sync>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
+  MethodNotAllowed,
+  InvalidHost,
+  PayloadTooLarge,
+  RequestTimeout,
+  NotImplemented,
   RouteNotFound,
   UserNotFound,
   ResourceNotFound,
@@ -44,11 +49,23 @@ pub enum NotFoundKind {
 struct ErrorBody {
   code: ErrorCode,
   message: String,
+  detail: String,
 }
 
 // Represents errors inside the application.
 #[derive(Debug, Error)]
 pub enum AppError {
+  #[error("Method not allowed")]
+  MethodNotAllowed,
+  #[error("Invalid host header")]
+  InvalidHost,
+  #[error("Request body too large")]
+  PayloadTooLarge,
+  #[error("Request timed out")]
+  RequestTimeout,
+  #[error("{0}")]
+  NotImplemented(&'static str),
+
   #[error("Resource not found")]
   NotFound {
     kind: NotFoundKind,
@@ -124,12 +141,34 @@ impl AppError {
   // HTTP status, error code, and message.
   fn response_parts(self) -> (StatusCode, ErrorCode, String) {
     match self {
+      Self::MethodNotAllowed => (
+        StatusCode::METHOD_NOT_ALLOWED,
+        ErrorCode::MethodNotAllowed,
+        "Method Not Allowed".into(),
+      ),
+      Self::InvalidHost => (
+        StatusCode::BAD_REQUEST,
+        ErrorCode::InvalidHost,
+        "Invalid host header".into(),
+      ),
+      Self::PayloadTooLarge => (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        ErrorCode::PayloadTooLarge,
+        "Request body too large".into(),
+      ),
+      Self::RequestTimeout => (
+        StatusCode::REQUEST_TIMEOUT,
+        ErrorCode::RequestTimeout,
+        "Request timed out".into(),
+      ),
+      Self::NotImplemented(message) => (
+        StatusCode::NOT_IMPLEMENTED,
+        ErrorCode::NotImplemented,
+        message.into(),
+      ),
       Self::NotFound { kind, message } => {
         let (code, default_message) = match kind {
-          NotFoundKind::Route => (
-            ErrorCode::RouteNotFound,
-            "The requested route does not exist",
-          ),
+          NotFoundKind::Route => (ErrorCode::RouteNotFound, "Not Found"),
           NotFoundKind::User => (ErrorCode::UserNotFound, "The requested user does not exist"),
           NotFoundKind::Resource => (
             ErrorCode::ResourceNotFound,
@@ -161,7 +200,7 @@ impl AppError {
       Self::Unauthorized => (
         StatusCode::UNAUTHORIZED,
         ErrorCode::Unauthorized,
-        "Authentication is required".to_owned(),
+        "Invalid or missing API key".to_owned(),
       ),
 
       Self::Forbidden => (
@@ -189,7 +228,7 @@ impl AppError {
 
       Self::Database(error) => {
         tracing::error!(
-          error.kind = ?error,
+          error.kind = %error,
           "Database operation failed"
         );
 
@@ -215,7 +254,9 @@ impl AppError {
             "The requested operation conflicts with existing data".to_owned(),
           ),
 
-          DatabaseError::Constraint { .. } | DatabaseError::Query { .. } => (
+          DatabaseError::Constraint { .. }
+          | DatabaseError::Query { .. }
+          | DatabaseError::InvalidConfiguration => (
             StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::InternalError,
             "An unexpected error occurred".to_owned(),
@@ -232,7 +273,11 @@ impl IntoResponse for AppError {
   fn into_response(self) -> Response {
     let (status, code, message) = self.response_parts();
 
-    let body = ErrorBody { code, message };
+    let body = ErrorBody {
+      code,
+      detail: message.clone(),
+      message,
+    };
 
     (status, Json(body)).into_response()
   }

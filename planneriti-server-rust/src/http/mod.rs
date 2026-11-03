@@ -9,7 +9,7 @@ use crate::db::Database;
 use crate::http::middleware::apply_api_key_auth;
 use crate::http::routes::{admin_router, protected_router, public_router};
 use crate::{config::Config, http::routes::not_found};
-use middleware::apply_observability;
+use middleware::{apply_observability, apply_policy};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -22,9 +22,15 @@ pub fn build_router(state: AppState) -> Router<()> {
 
   let protected_router = apply_api_key_auth(protected_router(), state.clone());
 
-  let admin_router = apply_api_key_auth(admin_router(), state.clone());
+  let admin_router = admin_router();
 
   let merged_router = public_router.merge(protected_router.merge(admin_router));
 
-  apply_observability(merged_router.fallback(not_found)).with_state(state)
+  let router = merged_router
+    .fallback(not_found)
+    .method_not_allowed_fallback(|| async { crate::error::AppError::MethodNotAllowed });
+  apply_observability(apply_policy(router, state.clone())).with_state(state)
 }
+
+#[cfg(test)]
+mod tests;
