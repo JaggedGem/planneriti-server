@@ -19,41 +19,11 @@ permissions:
   contents: read
 
 jobs:
-  # ----------------------------------------------------------------
-  # Build / check the code BEFORE it ever touches the server.
-  # This is intentionally minimal — extend it with real tests/lint
-  # as the project grows (pytest, ruff, mypy, etc).
-  # ----------------------------------------------------------------
   verify:
     name: Verify
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.ref || github.sha }}
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Syntax check
-        run: python -m compileall -q .
-
-      # Uncomment once a test suite exists:
-      # - name: Run tests
-      #   run: pytest -q
-
-      # Uncomment for linting:
-      # - name: Lint with ruff
-      #   run: |
-      #     pip install ruff
-      #     ruff check .
+    uses: ./.github/workflows/verify.yml
+    with:
+      ref: ${{ github.event.inputs.ref || github.sha }}
 
   # ----------------------------------------------------------------
   # SSH into the Oracle VM and let its own deploy.sh handle the

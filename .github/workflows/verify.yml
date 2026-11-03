@@ -1,0 +1,77 @@
+name: Verify foundations
+
+on:
+  pull_request:
+  push:
+    branches: [feature/rust-rewrite]
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit or ref to verify
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust checks and database contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: planneriti-server-rust
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: planneriti_test
+          POSTGRES_PASSWORD: disposable-test-password
+          POSTGRES_DB: planneriti_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U planneriti_test -d planneriti_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_POSTGRES_PORT: '5432'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Unit, HTTP, SQLite, PostgreSQL, startup and shutdown tests
+        run: cargo test --locked -- --include-ignored
+      - name: Release build
+        run: cargo build --locked --release
+
+  python-reference:
+    name: Python migration reference
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: python-implementation
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: python-implementation/requirements.txt
+      - name: Install reference dependencies
+        run: pip install -r requirements.txt
+      - name: Reference tests (missing optional source PDFs are reported)
+        run: python -m pytest -q -rs

@@ -1,12 +1,17 @@
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from utils import exam_thesis_utils as etu
 from utils.schedule_utils import get_weekly_template
 
 
 def _local_pdf_uri(name: str) -> str:
-    return (Path(__file__).parent / name).resolve().as_uri()
+    path = Path(__file__).parent / name
+    if not path.is_file():
+        pytest.skip(f"Optional source PDF is not distributed with this repository: {name}")
+    return path.resolve().as_uri()
 
 
 def test_parse_group_info_extracts_study_year():

@@ -1,0 +1,345 @@
+{
+  "schedules": {
+    "normal": {
+      "date": "2025-12-15",
+      "weekday": "monday",
+      "isWeekend": false,
+      "isOverride": false,
+      "dayState": "normal",
+      "schedule": [
+        {
+          "index": 0,
+          "start": "08:00",
+          "end": "09:20"
+        },
+        {
+          "index": 1,
+          "start": "09:30",
+          "end": "10:50"
+        }
+      ],
+      "baseSchedule": [
+        {
+          "index": 0,
+          "start": "08:00",
+          "end": "09:20"
+        },
+        {
+          "index": 1,
+          "start": "09:30",
+          "end": "10:50"
+        }
+      ],
+      "removedPeriods": [],
+      "removedPeriodCount": 0,
+      "override": null
+    },
+    "weekend": {
+      "date": "2025-12-20",
+      "weekday": "saturday",
+      "isWeekend": true,
+      "isOverride": false,
+      "dayState": "empty",
+      "schedule": [],
+      "baseSchedule": [],
+      "removedPeriods": [],
+      "removedPeriodCount": 0,
+      "override": null
+    },
+    "global_fallback": {
+      "date": "2025-12-15",
+      "weekday": "monday",
+      "isWeekend": false,
+      "isOverride": true,
+      "dayState": "normal",
+      "schedule": [
+        {
+          "index": 0,
+          "start": "10:00",
+          "end": "11:20"
+        }
+      ],
+      "baseSchedule": [
+        {
+          "index": 0,
+          "start": "10:00",
+          "end": "11:20"
+        }
+      ],
+      "removedPeriods": [],
+      "removedPeriodCount": 0,
+      "override": {
+        "id": 1,
+        "mode": "custom_schedule",
+        "reason": "global",
+        "source": "fixture",
+        "isActive": true,
+        "hasRecoverySource": false,
+        "hasCustomSchedule": true,
+        "hasRemovedPeriods": false,
+        "customPeriodCount": 1,
+        "removedPeriodCount": 0,
+        "updatedAt": "2025-12-01 00:00:00"
+      }
+    },
+    "group_specific": {
+      "date": "2025-12-15",
+      "weekday": "monday",
+      "isWeekend": false,
+      "isOverride": true,
+      "dayState": "normal",
+      "schedule": [
+        {
+          "index": 1,
+          "start": "12:00",
+          "end": "13:20"
+        }
+      ],
+      "baseSchedule": [
+        {
+          "index": 1,
+          "start": "12:00",
+          "end": "13:20"
+        }
+      ],
+      "removedPeriods": [],
+      "removedPeriodCount": 0,
+      "override": {
+        "id": 2,
+        "mode": "custom_schedule",
+        "reason": "group",
+        "source": "fixture",
+        "isActive": true,
+        "hasRecoverySource": false,
+        "hasCustomSchedule": true,
+        "hasRemovedPeriods": false,
+        "customPeriodCount": 1,
+        "removedPeriodCount": 0,
+        "updatedAt": "2025-12-01 00:00:00"
+      }
+    },
+    "inactive_group_shadows_global": {
+      "date": "2025-12-15",
+      "weekday": "monday",
+      "isWeekend": false,
+      "isOverride": false,
+      "dayState": "normal",
+      "schedule": [
+        {
+          "index": 0,
+          "start": "08:00",
+          "end": "09:20"
+        },
+        {
+          "index": 1,
+          "start": "09:30",
+          "end": "10:50"
+        }
+      ],
+      "baseSchedule": [
+        {
+          "index": 0,
+          "start": "08:00",
+          "end": "09:20"
+        },
+        {
+          "index": 1,
+          "start": "09:30",
+          "end": "10:50"
+        }
+      ],
+      "removedPeriods": [],
+      "removedPeriodCount": 0,
+      "override": null
+    },
+    "removed_period": {
+      "date": "2025-12-16",
+      "weekday": "tuesday",
+      "isWeekend": false,
+      "isOverride": true,
+      "dayState": "partial",
+      "schedule": [
+        {
+          "index": 0,
+          "start": "08:00",
+          "end": "09:20"
+        }
+      ],
+      "baseSchedule": [
+        {
+          "index": 0,
+          "start": "08:00",
+          "end": "09:20"
+        },
+        {
+          "index": 1,
+          "start": "09:30",
+          "end": "10:50"
+        }
+      ],
+      "removedPeriods": [
+        1
+      ],
+      "removedPeriodCount": 1,
+      "override": {
+        "id": 4,
+        "mode": "recover_day",
+        "reason": "partial",
+        "source": "fixture",
+        "isActive": true,
+        "hasRecoverySource": false,
+        "hasCustomSchedule": false,
+        "hasRemovedPeriods": true,
+        "customPeriodCount": 0,
+        "removedPeriodCount": 1,
+        "updatedAt": "2025-12-01 00:00:00",
+        "removedPeriods": [
+          1
+        ]
+      }
+    },
+    "recovery_and_custom": {
+      "date": "2025-12-17",
+      "weekday": "wednesday",
+      "isWeekend": false,
+      "isOverride": true,
+      "dayState": "normal",
+      "schedule": [
+        {
+          "index": 0,
+          "start": "08:00",
+          "end": "09:20"
+        },
+        {
+          "index": 1,
+          "start": "09:30",
+          "end": "10:50"
+        },
+        {
+          "index": 2,
+          "start": "16:00",
+          "end": "17:20"
+        }
+      ],
+      "baseSchedule": [
+        {
+          "index": 0,
+          "start": "08:00",
+          "end": "09:20"
+        },
+        {
+          "index": 1,
+          "start": "09:30",
+          "end": "10:50"
+        },
+        {
+          "index": 2,
+          "start": "16:00",
+          "end": "17:20"
+        }
+      ],
+      "removedPeriods": [],
+      "removedPeriodCount": 0,
+      "override": {
+        "id": 5,
+        "mode": "recover_with_custom",
+        "reason": "recovery and custom",
+        "source": "fixture",
+        "isActive": true,
+        "hasRecoverySource": true,
+        "hasCustomSchedule": true,
+        "hasRemovedPeriods": false,
+        "customPeriodCount": 1,
+        "removedPeriodCount": 0,
+        "updatedAt": "2025-12-01 00:00:00",
+        "recoverySource": {
+          "date": "2025-12-16",
+          "weekday": "tuesday",
+          "weekType": "odd"
+        }
+      }
+    },
+    "empty": {
+      "date": "2025-12-18",
+      "weekday": "thursday",
+      "isWeekend": false,
+      "isOverride": true,
+      "dayState": "empty",
+      "schedule": [],
+      "baseSchedule": [
+        {
+          "index": 0,
+          "start": "08:00",
+          "end": "09:20"
+        },
+        {
+          "index": 1,
+          "start": "09:30",
+          "end": "10:50"
+        }
+      ],
+      "removedPeriods": [
+        0,
+        1
+      ],
+      "removedPeriodCount": 2,
+      "override": {
+        "id": 6,
+        "mode": "recover_day",
+        "reason": "empty",
+        "source": "fixture",
+        "isActive": true,
+        "hasRecoverySource": false,
+        "hasCustomSchedule": false,
+        "hasRemovedPeriods": true,
+        "customPeriodCount": 0,
+        "removedPeriodCount": 2,
+        "updatedAt": "2025-12-01 00:00:00",
+        "removedPeriods": [
+          0,
+          1
+        ]
+      }
+    }
+  },
+  "parsers": {
+    "exam": [
+      {
+        "group": "P-2241",
+        "date": "2026-04-22",
+        "subject": "Matematica",
+        "teacher": "Profesor A.",
+        "room": "103",
+        "time": "09:30",
+        "subgroup": null,
+        "type": "exam"
+      }
+    ],
+    "thesis": [
+      {
+        "group": "P-2422",
+        "date": "2026-04-22",
+        "subject": "Matematica",
+        "teacher": "Profesor A.",
+        "room": "103",
+        "period": 1,
+        "subgroup": null,
+        "startTime": "08:00",
+        "endTime": "09:20",
+        "type": "thesis"
+      },
+      {
+        "group": "P-2422",
+        "date": "2026-04-09",
+        "subject": "Informatica",
+        "teacher": "Profesor B.",
+        "room": "217",
+        "period": 3,
+        "subgroup": null,
+        "startTime": "11:30",
+        "endTime": "12:50",
+        "type": "thesis"
+      }
+    ]
+  }
+}
