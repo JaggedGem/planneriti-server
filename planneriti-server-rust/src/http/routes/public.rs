@@ -3,11 +3,12 @@ use axum::{
   routing::{get, head},
 };
 
-use crate::http::AppState;
-
 use super::handlers::{favicon, keepalive, root, schedule};
 
-pub fn router() -> Router<AppState> {
+pub fn router<S>() -> Router<S>
+where
+  S: Clone + Send + Sync + 'static,
+{
   Router::new()
     .route("/", get(root))
     .route("/favicon.ico", get(favicon))

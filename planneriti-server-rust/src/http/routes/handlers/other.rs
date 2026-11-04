@@ -2,8 +2,8 @@ use axum::{Json, extract::State, http::StatusCode};
 use serde::Serialize;
 
 use crate::{
+  db::Database,
   error::{AppError, AppResult, NotFoundKind},
-  http::AppState,
 };
 
 #[derive(Debug, Serialize)]
@@ -21,9 +21,9 @@ pub async fn not_found() -> AppResult<()> {
 }
 
 pub async fn health(
-  State(state): State<AppState>,
+  State(database): State<Database>,
 ) -> AppResult<(StatusCode, Json<HealthResponse>)> {
-  let db_response = state.database.health_check().await;
+  let db_response = database.health_check().await;
 
   match db_response {
     Ok(()) => {

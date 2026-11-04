@@ -36,7 +36,7 @@ fn router(state: AppState) -> Router {
       "/large",
       get(|| async { Json(serde_json::json!({"text": "a".repeat(4096)})) }),
     );
-  apply_observability(apply_policy(routes, state.clone())).with_state(state)
+  apply_observability(apply_policy(routes, state.config.clone())).with_state(state)
 }
 
 fn request(method: &str, path: &str) -> axum::http::request::Builder {

@@ -9,8 +9,6 @@ use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 use uuid::Uuid;
 
-use crate::http::AppState;
-
 async fn request_id(mut request: Request, next: Next) -> Response {
   let provided = request
     .headers()
@@ -34,7 +32,10 @@ async fn request_id(mut request: Request, next: Next) -> Response {
   response
 }
 
-pub fn apply_observability(router: Router<AppState>) -> Router<AppState> {
+pub fn apply_observability<S>(router: Router<S>) -> Router<S>
+where
+  S: Clone + Send + Sync + 'static,
+{
   router.layer(TraceLayer::new_for_http()
     .make_span_with(|request: &Request| {
       tracing::info_span!("http_request", method = %request.method(),

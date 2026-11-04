@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
   Router,
@@ -17,9 +17,13 @@ use tower_http::{
   timeout::TimeoutLayer,
 };
 
-use crate::{config::authority_host, error::AppError, http::AppState};
+use crate::{
+  config::{Config, authority_host},
+  error::AppError,
+  http::AppState,
+};
 
-async fn trusted_host(State(state): State<AppState>, request: Request, next: Next) -> Response {
+async fn trusted_host(State(config): State<Arc<Config>>, request: Request, next: Next) -> Response {
   let hosts = request.headers().get_all(header::HOST);
   let mut values = hosts.iter();
   let authority = match values.next() {
@@ -41,7 +45,7 @@ async fn trusted_host(State(state): State<AppState>, request: Request, next: Nex
   });
   let allowed = consistent
     && host.is_some_and(|host| {
-      state.config.http.allowed_hosts.iter().any(|pattern| {
+      config.http.allowed_hosts.iter().any(|pattern| {
         pattern == &host
           || pattern.strip_prefix("*.").is_some_and(|suffix| {
             host
@@ -56,7 +60,11 @@ async fn trusted_host(State(state): State<AppState>, request: Request, next: Nex
   next.run(request).await
 }
 
-async fn response_policy(State(state): State<AppState>, request: Request, next: Next) -> Response {
+async fn response_policy(
+  State(config): State<Arc<Config>>,
+  request: Request,
+  next: Next,
+) -> Response {
   let public_root =
     matches!(*request.method(), Method::GET | Method::HEAD) && request.uri().path() == "/";
   let mut response = next.run(request).await;
@@ -71,7 +79,7 @@ async fn response_policy(State(state): State<AppState>, request: Request, next: 
     "content-security-policy",
     HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'; base-uri 'none'"),
   );
-  if state.config.production {
+  if config.production {
     headers.insert(
       "strict-transport-security",
       HeaderValue::from_static("max-age=31536000; includeSubDomains"),
@@ -100,10 +108,10 @@ async fn normalize_rejections(request: Request, next: Next) -> Response {
   }
 }
 
-pub fn apply_policy(router: Router<AppState>, state: AppState) -> Router<AppState> {
+pub fn apply_policy(router: Router<AppState>, config: Arc<Config>) -> Router<AppState> {
   let cors = CorsLayer::new()
-    .allow_origin(state.config.http.allowed_origins.clone())
-    .allow_credentials(!state.config.http.allowed_origins.is_empty())
+    .allow_origin(config.http.allowed_origins.clone())
+    .allow_credentials(!config.http.allowed_origins.is_empty())
     .allow_methods([
       Method::GET,
       Method::HEAD,
@@ -121,14 +129,14 @@ pub fn apply_policy(router: Router<AppState>, state: AppState) -> Router<AppStat
     ])
     .expose_headers([header::HeaderName::from_static("x-request-id")]);
   router
-    .layer(RequestBodyLimitLayer::new(state.config.http.max_body_bytes))
+    .layer(RequestBodyLimitLayer::new(config.http.max_body_bytes))
     .layer(TimeoutLayer::with_status_code(
       StatusCode::REQUEST_TIMEOUT,
-      Duration::from_secs(state.config.http.request_timeout_secs),
+      Duration::from_secs(config.http.request_timeout_secs),
     ))
     .layer(from_fn(normalize_rejections))
     .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(SizeAbove::new(1024))))
     .layer(cors)
-    .layer(from_fn_with_state(state.clone(), trusted_host))
-    .layer(from_fn_with_state(state, response_policy))
+    .layer(from_fn_with_state(config.clone(), trusted_host))
+    .layer(from_fn_with_state(config, response_policy))
 }
