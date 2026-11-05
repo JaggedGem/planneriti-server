@@ -12,7 +12,6 @@ pub struct EncryptedDataRow {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-
 pub struct EncryptedDataLabelAndData {
   pub id: i64,
   pub data_label: String,

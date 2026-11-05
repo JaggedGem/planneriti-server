@@ -7,15 +7,13 @@ pub struct ExamThesisDocumentsRow {
   // todo: use enum maybe
   pub document_type: String,
 
-  // todo: rethink data types
   pub academic_start: i32,
   pub academic_end: i32,
   pub semester: String,
-  // end-todo
-  pub exam_study_year: i32,
+  pub exam_study_year: Option<i32>,
   pub source_url: String,
   pub filename: String,
-  pub etag: String,
+  pub etag: Option<String>,
   pub last_modified: Option<String>,
 
   // todo: eventually use dedicated deserializable struct

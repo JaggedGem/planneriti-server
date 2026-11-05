@@ -1,4 +1,4 @@
 pub mod document;
-mod encrypted_data;
-mod schedule;
-mod user;
+pub mod encrypted_data;
+pub mod schedule;
+pub mod user;

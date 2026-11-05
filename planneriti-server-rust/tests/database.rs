@@ -1,8 +1,17 @@
 mod common;
 
+use chrono::NaiveDate;
 use planneriti_server_rust::{
   config::{DatabaseConfig, PoolConfig, PostgresTls},
-  db::{ConstraintKind, Database, DatabaseError, DatabaseTransaction},
+  db::{
+    ConstraintKind, Database, DatabaseError, DatabaseTransaction,
+    repositories::{
+      document::{ExamThesisDocumentsRepository, HistoricDocumentInput},
+      encrypted_data::EncryptedDataRepository,
+      schedule::DateOverrideRepository,
+      user::UserRepository,
+    },
+  },
 };
 use sqlx::Executor;
 
@@ -51,6 +60,7 @@ async fn sqlite_creation_is_explicit_and_existing_data_is_unchanged() {
       .unwrap();
     assert_eq!(enabled, 1);
   }
+
   drop(first);
   drop(second);
   sqlx::query("DELETE FROM date_overrides")
@@ -62,6 +72,109 @@ async fn sqlite_creation_is_explicit_and_existing_data_is_unchanged() {
     .await
     .unwrap();
   assert_eq!(children, 0);
+  database.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_repositories_read_and_write_fixture_models() {
+  let directory = tempfile::tempdir().unwrap();
+  let path = directory.path().join("repositories.db");
+  let config = DatabaseConfig::Sqlite {
+    path,
+    pool: PoolConfig {
+      max_connections: 1,
+      ..Default::default()
+    },
+  };
+  let database = Database::connect(&config, true).await.unwrap();
+  let Database::SQLite(pool) = &database else {
+    unreachable!()
+  };
+  sqlx::raw_sql(include_str!(
+    "../../python-implementation/tests/fixtures/sanitized_dev.sql"
+  ))
+  .execute(pool)
+  .await
+  .unwrap();
+
+  let user = database
+    .get_user_by_email("fixture@example.invalid")
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(user.id, 1);
+  assert_eq!(user.is_verified, Some(true));
+
+  let override_row = database
+    .find_date_override(NaiveDate::from_ymd_opt(2025, 12, 17).unwrap(), None)
+    .await
+    .unwrap()
+    .unwrap();
+  let removed = database
+    .list_period_removals_by_date_override_id(override_row.id)
+    .await
+    .unwrap();
+  assert_eq!(
+    removed
+      .iter()
+      .map(|row| row.period_index)
+      .collect::<Vec<_>>(),
+    [4]
+  );
+
+  let id = database
+    .insert_encrypted_data(user.id, "test", "ciphertext", "nonce", "salt")
+    .await
+    .unwrap();
+  let encrypted = database
+    .get_encrypted_data_by_user_and_label(user.id, "test")
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(encrypted.id, id);
+  assert_eq!(encrypted.encrypted_data, "ciphertext");
+  assert_eq!(
+    database
+      .delete_encrypted_data(user.id, "test")
+      .await
+      .unwrap(),
+    1
+  );
+
+  let document = database
+    .find_latest_historic_document("thesis", 2025, 2026, "sem2", None)
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(document.exam_study_year, None);
+  assert_eq!(document.filename, "fixture-thesis.pdf");
+
+  let document_id = database
+    .upsert_historic_document(&HistoricDocumentInput {
+      document_type: "thesis",
+      academic_start: 2025,
+      academic_end: 2026,
+      semester: "sem2",
+      exam_study_year: None,
+      source_url: "https://example.invalid/updated.pdf",
+      filename: "updated.pdf",
+      etag: Some("etag"),
+      last_modified: None,
+      payload_json: r#"{"events":[]}"#,
+    })
+    .await
+    .unwrap();
+  assert_eq!(document_id, document.id);
+  let updated = database
+    .get_document_by_id(document_id)
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(updated.filename, "updated.pdf");
+  assert_eq!(
+    database.delete_document_by_id(document_id).await.unwrap(),
+    1
+  );
   database.close().await;
 }
 
