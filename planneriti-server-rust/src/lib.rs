@@ -3,6 +3,7 @@ extern crate self as planneriti_server_rust;
 
 pub mod config;
 pub mod db;
+pub mod domain;
 pub mod error;
 pub mod http;
 pub mod logging;
