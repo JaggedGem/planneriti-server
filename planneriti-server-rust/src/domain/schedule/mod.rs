@@ -1,4 +1,4 @@
-mod period;
+pub mod period;
 
 #[derive(Debug, Copy, Clone)]
 pub struct PeriodId(pub u16);

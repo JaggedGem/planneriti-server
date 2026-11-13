@@ -1,2 +1,2 @@
-mod error;
-mod schedule;
+pub mod error;
+pub mod schedule;

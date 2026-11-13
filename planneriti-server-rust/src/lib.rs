@@ -6,6 +6,7 @@ pub mod db;
 pub mod domain;
 pub mod error;
 pub mod http;
+pub mod integrations;
 pub mod logging;
 pub mod server;
 pub mod shutdown;

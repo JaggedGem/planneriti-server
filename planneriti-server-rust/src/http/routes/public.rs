@@ -3,7 +3,9 @@ use axum::{
   routing::{get, head},
 };
 
-use super::handlers::{favicon, keepalive, root, schedule};
+use crate::http::routes::schedule;
+
+use super::handlers::{favicon, keepalive, root};
 
 pub fn router<S>() -> Router<S>
 where
@@ -12,6 +14,6 @@ where
   Router::new()
     .route("/", get(root))
     .route("/favicon.ico", get(favicon))
-    .route("/api/schedule", get(schedule))
     .route("/api/keepalive", head(keepalive))
+    .nest("/api/schedule", schedule::router())
 }

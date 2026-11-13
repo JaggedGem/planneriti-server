@@ -24,7 +24,7 @@ pub trait DateOverrideRepository {
   fn find_date_override(
     &self,
     date: NaiveDate,
-    group_id: Option<&str>,
+    group_name: Option<&str>,
   ) -> impl Future<Output = DatabaseResult<Option<DateOverrideRow>>> + Send;
 
   fn list_date_overrides_for_period_paged(
@@ -94,7 +94,7 @@ macro_rules! impl_date_override_repository {
       async fn find_date_override(
         &self,
         date: NaiveDate,
-        group_id: Option<&str>,
+        group_name: Option<&str>,
       ) -> DatabaseResult<Option<DateOverrideRow>> {
         let mut query = QueryBuilder::<$database>::new(
           r#"
@@ -107,7 +107,7 @@ macro_rules! impl_date_override_repository {
         );
         query.push_bind(date).push(" AND is_active = TRUE AND ");
 
-        match group_id {
+        match group_name {
           Some(group_id) => {
             query
               .push("(group_id = ")
@@ -120,7 +120,7 @@ macro_rules! impl_date_override_repository {
         };
 
         query.push(" ORDER BY ");
-        if group_id.is_some() {
+        if group_name.is_some() {
           query.push("CASE WHEN group_id IS NULL OR group_id = '' THEN 1 ELSE 0 END, ");
         }
         query.push("id DESC LIMIT 1");
@@ -218,11 +218,11 @@ impl DateOverrideRepository for Database {
   async fn find_date_override(
     &self,
     date: NaiveDate,
-    group_id: Option<&str>,
+    group_name: Option<&str>,
   ) -> DatabaseResult<Option<DateOverrideRow>> {
     match self {
-      Self::Postgres(pool) => pool.find_date_override(date, group_id).await,
-      Self::SQLite(pool) => pool.find_date_override(date, group_id).await,
+      Self::Postgres(pool) => pool.find_date_override(date, group_name).await,
+      Self::SQLite(pool) => pool.find_date_override(date, group_name).await,
     }
   }
 

@@ -70,6 +70,7 @@
     "python.testing.cwd": "${workspaceFolder:Python implementation}",
     "python.analysis.typeCheckingMode": "basic",
     "cSpell.words": [
+      "ceiti",
       "dotenvy",
       "oneshot",
       "rustls",

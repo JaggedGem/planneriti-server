@@ -2,6 +2,7 @@ mod admin;
 mod handlers;
 mod protected;
 mod public;
+mod schedule;
 
 use axum::Router;
 
