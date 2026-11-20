@@ -20,7 +20,7 @@ pub struct Config {
   pub server: ServerConfig,
   pub http: HttpConfig,
   pub production: bool,
-  pub schedule_expiry_ms: u32,
+  pub schedule_expiry_ms: u64,
 }
 
 #[derive(Clone)]

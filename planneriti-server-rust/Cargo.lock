@@ -1439,6 +1439,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "sqlx-core",
  "subtle",
  "tempfile",
  "thiserror",

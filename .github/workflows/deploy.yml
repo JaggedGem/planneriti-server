@@ -44,12 +44,20 @@ jobs:
           ssh-keyscan -H "${{ secrets.ORACLE_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
 
       - name: Run deploy.sh on Oracle
+        env:
+          TARGET: ${{ github.event.inputs.ref || github.sha }}
         run: |
           set -eo pipefail
-          TARGET="${{ github.event.inputs.ref || github.sha }}"
+          if (( ${#TARGET} > 256 )) ||
+             [[ ! "$TARGET" =~ ^[A-Za-z0-9._/-]+$ ]] ||
+             [[ "$TARGET" == *".."* ]]; then
+            echo "Invalid deployment ref" >&2
+            exit 1
+          fi
+          printf '%s\n' "$TARGET" | \
           ssh -i ~/.ssh/oracle_key -o BatchMode=yes \
             "${{ secrets.ORACLE_USER }}@${{ secrets.ORACLE_HOST }}" \
-            "FORCE_COLOR=1 /opt/planneriti/deploy.sh '$TARGET'" \
+            'read -r target; FORCE_COLOR=1 /opt/planneriti/deploy.sh "$target"' \
             2>&1 | tee deploy_output.log
 
       - name: Write deployment summary

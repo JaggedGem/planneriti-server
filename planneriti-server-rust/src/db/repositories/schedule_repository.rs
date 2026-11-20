@@ -76,7 +76,7 @@ impl ScheduleRepository for Pool<Sqlite> {
 
     let mut tx = self.begin().await?;
 
-    sqlx::query(
+    let result = sqlx::query(
       r#"
           INSERT INTO default_schedule (
               id,
@@ -90,6 +90,7 @@ impl ScheduleRepository for Pool<Sqlite> {
               import_id = excluded.import_id,
               published_at = excluded.published_at,
               last_checked_at = excluded.last_checked_at
+          WHERE excluded.published_at > default_schedule.published_at
           "#,
     )
     .bind(sync_state.import_id.to_owned())
@@ -97,6 +98,11 @@ impl ScheduleRepository for Pool<Sqlite> {
     .bind(sync_state.last_checked_at)
     .execute(&mut *tx)
     .await?;
+
+    if result.rows_affected() == 0 {
+      tx.rollback().await?;
+      return Ok(());
+    }
 
     sqlx::query("DELETE FROM schedule_periods WHERE schedule_id = 1")
       .execute(&mut *tx)
@@ -116,7 +122,7 @@ impl ScheduleRepository for Pool<Sqlite> {
     query_builder.push_values(periods, |mut row, period| {
       row
         .push_bind(1)
-        .push_bind(period.id.0 as i16)
+        .push_bind(i32::from(period.id.0))
         .push_bind(period.start_time)
         .push_bind(period.end_time);
     });
@@ -175,7 +181,7 @@ impl ScheduleRepository for Pool<Postgres> {
 
     let mut tx = self.begin().await?;
 
-    sqlx::query(
+    let result = sqlx::query(
       r#"
         INSERT INTO default_schedule (
             id,
@@ -189,6 +195,7 @@ impl ScheduleRepository for Pool<Postgres> {
             import_id = excluded.import_id,
             published_at = excluded.published_at,
             last_checked_at = excluded.last_checked_at
+        WHERE excluded.published_at > default_schedule.published_at
         "#,
     )
     .bind(sync_state.import_id.to_owned())
@@ -196,6 +203,11 @@ impl ScheduleRepository for Pool<Postgres> {
     .bind(sync_state.last_checked_at)
     .execute(&mut *tx)
     .await?;
+
+    if result.rows_affected() == 0 {
+      tx.rollback().await?;
+      return Ok(());
+    }
 
     sqlx::query("DELETE FROM schedule_periods WHERE schedule_id = 1")
       .execute(&mut *tx)
@@ -215,7 +227,7 @@ impl ScheduleRepository for Pool<Postgres> {
     query_builder.push_values(periods, |mut row, period| {
       row
         .push_bind(1)
-        .push_bind(period.id.0 as i16)
+        .push_bind(i32::from(period.id.0))
         .push_bind(period.start_time)
         .push_bind(period.end_time);
     });

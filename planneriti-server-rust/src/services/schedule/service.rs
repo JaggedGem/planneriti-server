@@ -6,6 +6,7 @@ use crate::{
     Database, models::schedule::ScheduleSyncStateRow,
     repositories::schedule_repository::ScheduleRepository,
   },
+  domain::error::DomainResult,
   domain::schedule::period::SchedulePeriod,
   integrations::ceiti::{CeitiClient, mapper},
   services::schedule::error::ScheduleServiceResult,
@@ -27,7 +28,8 @@ impl ScheduleService {
   }
 
   fn is_expired(&self, last_checked_at: DateTime<Utc>) -> bool {
-    Utc::now() - last_checked_at >= TimeDelta::milliseconds(self.config.schedule_expiry_ms as i64)
+    let expiry_ms = i64::try_from(self.config.schedule_expiry_ms).unwrap_or(i64::MAX);
+    Utc::now() - last_checked_at >= TimeDelta::milliseconds(expiry_ms)
   }
 
   fn should_sync(&self, old_import_id: &str, new_import_id: &str) -> bool {
@@ -61,8 +63,10 @@ impl ScheduleService {
     let schedule: Vec<SchedulePeriod> = match &sync_state {
       Some(row) if !self.is_expired(row.last_checked_at) => {
         let res = self.db.get_default_schedule().await?;
-
-        res.into_iter().map(|row| row.into()).collect()
+        res
+          .into_iter()
+          .map(SchedulePeriod::try_from)
+          .collect::<DomainResult<Vec<_>>>()?
       }
       _ => {
         let res = self.ceiti_client.get_default_schedule().await?;

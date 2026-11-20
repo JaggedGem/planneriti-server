@@ -16,6 +16,18 @@ use thiserror::Error;
 
 type BoxError = Box<dyn StdError + Send + Sync>;
 
+fn format_error_chain(error: &dyn StdError) -> String {
+  let mut parts = vec![error.to_string()];
+  let mut source = error.source();
+
+  while let Some(current) = source {
+    parts.push(current.to_string());
+    source = current.source();
+  }
+
+  parts.join(" -> ")
+}
+
 // Public error codes returned to API clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -242,6 +254,8 @@ impl AppError {
       Self::Database(error) => {
         tracing::error!(
           error.kind = %error,
+          error.debug = ?error,
+          error.chain = %format_error_chain(&error),
           "Database operation failed",
         );
 
@@ -286,6 +300,8 @@ impl AppError {
       Self::CeitiApi(error) => {
         tracing::error!(
           error.kind = %error,
+          error.debug = ?error,
+          error.chain = %format_error_chain(&error),
           "CEITI API operation failed"
         );
 
@@ -307,7 +323,9 @@ impl AppError {
       Self::ScheduleService(error) => {
         tracing::error!(
           error.kind = %error,
-          "Schedule Service operation failed {error:?}"
+          error.debug = ?error,
+          error.chain = %format_error_chain(&error),
+          "Schedule service operation failed"
         );
 
         match error {

@@ -2,6 +2,7 @@ use crate::integrations::ceiti::{
   dto::{ApiResponse, ScheduleResponse},
   error::{CeitiError, CeitiResult},
 };
+use std::time::Duration;
 
 const BASE_API_URL: &str = "https://api.orar.ceiti.md/trpc";
 
@@ -13,9 +14,13 @@ pub struct CeitiClient {
 
 impl Default for CeitiClient {
   fn default() -> Self {
-    Self {
-      http: Client::new(),
-    }
+    let http = reqwest::Client::builder()
+      .timeout(Duration::from_secs(15))
+      .connect_timeout(Duration::from_secs(5))
+      .build()
+      .unwrap_or_else(|_| reqwest::Client::new());
+
+    Self { http }
   }
 }
 

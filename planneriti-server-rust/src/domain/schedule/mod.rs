@@ -12,10 +12,10 @@ impl PeriodId {
 }
 
 #[derive(Debug, Copy, Clone)]
-pub struct OverrideId(pub u16);
+pub struct OverrideId(pub i64);
 
 impl OverrideId {
-  pub fn new(id: u16) -> Self {
+  pub fn new(id: i64) -> Self {
     Self(id)
   }
 }

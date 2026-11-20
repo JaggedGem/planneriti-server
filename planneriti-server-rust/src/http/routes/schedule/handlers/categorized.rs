@@ -32,7 +32,7 @@ pub struct ByDateResponse {
 
 #[derive(Debug, Serialize)]
 pub struct OverrideResponse {
-  id: i32,
+  id: i64,
   mode: OverrideMode,
   reason: String,
   source: OverrideSource,
@@ -74,19 +74,21 @@ pub async fn by_date(
       periods.retain(|period| {
         !period_removals
           .iter()
-          .any(|removed| removed.period_index == period.id.0 as i16)
+          .any(|removed| removed.period_index == i32::from(period.id.0))
       });
 
       for period in periods.iter_mut() {
         if let Some(override_period) = period_overrides
           .iter()
-          .find(|override_period| override_period.period_index == period.id.0 as i32)
+          .find(|override_period| override_period.period_index == i32::from(period.id.0))
         {
-          period.start_time = NaiveTime::parse_from_str(&override_period.start_time, "%H:%M")
+          let start_time = NaiveTime::parse_from_str(&override_period.start_time, "%H:%M")
             .map_err(|_| DomainError::InvalidTimeFormat)?;
 
-          period.end_time = NaiveTime::parse_from_str(&override_period.end_time, "%H:%M")
+          let end_time = NaiveTime::parse_from_str(&override_period.end_time, "%H:%M")
             .map_err(|_| DomainError::InvalidTimeFormat)?;
+
+          *period = SchedulePeriod::new(period.id.0, start_time, end_time)?;
         }
       }
 

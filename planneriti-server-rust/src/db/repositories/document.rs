@@ -184,7 +184,7 @@ macro_rules! impl_document_repository {
         &self,
         document: &HistoricDocumentInput<'_>,
       ) -> DatabaseResult<i64> {
-        let existing_id = self
+        if let Some(id) = self
           .find_historic_document(
             document.document_type,
             document.academic_start,
@@ -192,9 +192,8 @@ macro_rules! impl_document_repository {
             document.semester,
             document.exam_study_year,
           )
-          .await?;
-
-        if let Some(id) = existing_id {
+          .await?
+        {
           sqlx::query(
             r#"
             UPDATE exam_thesis_documents
@@ -214,31 +213,65 @@ macro_rules! impl_document_repository {
           return Ok(id);
         }
 
-        Ok(
-          sqlx::query_scalar(
-            r#"
+        if let Some(id) = sqlx::query_scalar(
+          r#"
             INSERT INTO exam_thesis_documents (
               document_type, academic_start, academic_end, semester,
               exam_study_year, source_url, filename, etag, last_modified,
               payload_json
             )
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            ON CONFLICT DO NOTHING
             RETURNING id
-            "#,
-          )
-          .bind(document.document_type)
-          .bind(document.academic_start)
-          .bind(document.academic_end)
-          .bind(document.semester)
-          .bind(document.exam_study_year)
-          .bind(document.source_url)
-          .bind(document.filename)
-          .bind(document.etag)
-          .bind(document.last_modified)
-          .bind(document.payload_json)
-          .fetch_one(self)
-          .await?,
+          "#,
         )
+        .bind(document.document_type)
+        .bind(document.academic_start)
+        .bind(document.academic_end)
+        .bind(document.semester)
+        .bind(document.exam_study_year)
+        .bind(document.source_url)
+        .bind(document.filename)
+        .bind(document.etag)
+        .bind(document.last_modified)
+        .bind(document.payload_json)
+        .fetch_optional(self)
+        .await?
+        {
+          return Ok(id);
+        }
+
+        let id = self
+          .find_historic_document(
+            document.document_type,
+            document.academic_start,
+            document.academic_end,
+            document.semester,
+            document.exam_study_year,
+          )
+          .await?
+          .ok_or_else(|| crate::db::DatabaseError::Query {
+            source: sqlx::Error::RowNotFound,
+          })?;
+
+        sqlx::query(
+          r#"
+          UPDATE exam_thesis_documents
+          SET source_url = $1, filename = $2, etag = $3, last_modified = $4,
+              payload_json = $5, updated_at = CURRENT_TIMESTAMP
+          WHERE id = $6
+          "#,
+        )
+        .bind(document.source_url)
+        .bind(document.filename)
+        .bind(document.etag)
+        .bind(document.last_modified)
+        .bind(document.payload_json)
+        .bind(id)
+        .execute(self)
+        .await?;
+
+        Ok(id)
       }
 
       async fn delete_document_by_id(&self, id: i64) -> DatabaseResult<u64> {

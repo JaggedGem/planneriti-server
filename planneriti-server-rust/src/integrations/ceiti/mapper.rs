@@ -21,7 +21,14 @@ impl TryFrom<PeriodResponse> for SchedulePeriod {
     let end_time = NaiveTime::parse_from_str(&period.end_time, "%H:%M")
       .map_err(|_| DomainError::InvalidTimeFormat)?;
 
-    SchedulePeriod::new(period.number - 1, start_time, end_time)
+    SchedulePeriod::new(
+      period
+        .number
+        .checked_sub(1)
+        .ok_or(DomainError::InvalidPeriodNumber)?,
+      start_time,
+      end_time,
+    )
   }
 }
 

@@ -33,7 +33,9 @@ async fn sqlite_migrations_create_all_application_tables() {
   };
   let tables: Vec<String> = sqlx::query_scalar(
     "SELECT name FROM sqlite_master
-     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+     WHERE type = 'table'
+       AND name NOT LIKE 'sqlite_%'
+       AND name != '_sqlx_migrations'
      ORDER BY name",
   )
   .fetch_all(pool)

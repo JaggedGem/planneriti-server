@@ -87,11 +87,10 @@ impl Database {
             PostgresTls::VerifyFull => PgSslMode::VerifyFull,
             PostgresTls::Disable => PgSslMode::Disable,
           })
-          // todo: implement some kind of statement timeout for postgres
-          // .options([(
-          //   "statement_timeout",
-          //   format!("{}s", pool_config.statement_timeout_secs),
-          // )])
+          .options([(
+            "statement_timeout",
+            format!("{}s", pool_config.statement_timeout_secs),
+          )])
           .disable_statement_logging();
         if let Some(path) = root_cert {
           connect_options = connect_options.ssl_root_cert(path);
