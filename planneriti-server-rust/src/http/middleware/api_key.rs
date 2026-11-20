@@ -8,13 +8,13 @@ use axum::{
 };
 use subtle::ConstantTimeEq;
 
-use crate::{config::Config, error::AppResult, http::AppState};
+use crate::{config::Config, error::AppError, http::AppState};
 
 async fn require_api_key(
   State(config): State<Arc<Config>>,
   request: Request,
   next: Next,
-) -> AppResult<Response> {
+) -> Result<Response, AppError> {
   let provided = request
     .headers()
     .get("api-key")

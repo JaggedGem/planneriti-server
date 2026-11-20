@@ -1,8 +1,10 @@
 mod connection;
 pub mod error;
 mod health;
+mod migrations;
 mod transaction;
 pub use transaction::DatabaseTransaction;
+pub mod mapper;
 pub mod models;
 pub mod repositories;
 

@@ -1,5 +1,6 @@
 mod client;
-mod dto;
-mod error;
+pub mod dto;
+pub mod error;
+pub mod mapper;
 
 pub use client::CeitiClient;

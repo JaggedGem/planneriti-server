@@ -4,6 +4,15 @@ use thiserror::Error;
 pub enum DomainError {
   #[error("The end time should be after the start time")]
   InvalidStartEndTime,
+
+  #[error("The time parsed is invalid")]
+  InvalidTimeFormat,
+
+  #[error("The override mode parsed is invalid")]
+  InvalidOverrideMode,
+
+  #[error("The override source parsed is invalid")]
+  InvalidOverrideSource,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

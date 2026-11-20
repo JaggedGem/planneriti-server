@@ -5,13 +5,19 @@ mod public;
 mod schedule;
 
 use axum::Router;
+use axum::extract::FromRef;
+use std::sync::Arc;
 
+use crate::db::Database;
 use crate::http::AppState;
+use crate::services::schedule::ScheduleService;
 pub use handlers::not_found;
 
 pub fn public_router<S>() -> Router<S>
 where
   S: Clone + Send + Sync + 'static,
+  Database: FromRef<S>,
+  Arc<ScheduleService>: FromRef<S>,
 {
   public::router()
 }

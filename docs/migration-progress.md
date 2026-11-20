@@ -16,9 +16,9 @@ Rust hardening baseline: rewrite commit
   observability, middleware, sanitized errors and bounded shutdown are hardened
   and covered by Rust unit, router, TCP and subprocess tests.
 - Phase 2.1: SQLx SQLite/PostgreSQL connection pools, verified production TLS,
-  bounded acquisition/readiness/query waits, typed errors and transactional APIs
-  are implemented and tested. There are no startup schema migrations or new
-  business-data endpoints.
+  bounded acquisition/readiness/query waits, typed errors, transactional APIs,
+  and startup schema migrations are implemented and tested. New business-data
+  endpoints are not yet complete.
 - Later phases: schedule/admin endpoints remain 501 placeholders; account,
   encrypted storage, document parsing and legacy database migration have not
   been ported to Rust. Do not switch production traffic to this foundation as

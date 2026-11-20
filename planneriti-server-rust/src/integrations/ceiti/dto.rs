@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -21,7 +22,7 @@ pub struct ScheduleResponse {
   pub import_id: String,
 
   #[serde(rename = "publishedAt")]
-  pub published_at: String,
+  pub published_at: DateTime<Utc>,
 
   pub periods: Vec<PeriodResponse>,
 }

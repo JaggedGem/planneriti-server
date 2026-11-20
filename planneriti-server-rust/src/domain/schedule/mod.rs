@@ -1,6 +1,8 @@
+use serde::Serialize;
+
 pub mod period;
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, Serialize)]
 pub struct PeriodId(pub u16);
 
 impl PeriodId {

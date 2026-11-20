@@ -1,6 +1,6 @@
 mod common;
 
-use chrono::NaiveDate;
+use chrono::{Duration, NaiveDate, Utc};
 use planneriti_server_rust::{
   config::{DatabaseConfig, PoolConfig, PostgresTls},
   db::{
@@ -9,11 +9,52 @@ use planneriti_server_rust::{
       document::{ExamThesisDocumentsRepository, HistoricDocumentInput},
       encrypted_data::EncryptedDataRepository,
       schedule::DateOverrideRepository,
+      schedule_repository::ScheduleRepository,
       user::UserRepository,
     },
   },
 };
 use sqlx::Executor;
+
+#[tokio::test]
+async fn sqlite_migrations_create_all_application_tables() {
+  let directory = tempfile::tempdir().unwrap();
+  let config = DatabaseConfig::Sqlite {
+    path: directory.path().join("test.db"),
+    pool: PoolConfig::default(),
+  };
+  let database = Database::connect(&config, true).await.unwrap();
+
+  database.migrate().await.unwrap();
+  database.migrate().await.unwrap();
+
+  let Database::SQLite(pool) = &database else {
+    unreachable!()
+  };
+  let tables: Vec<String> = sqlx::query_scalar(
+    "SELECT name FROM sqlite_master
+     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+     ORDER BY name",
+  )
+  .fetch_all(pool)
+  .await
+  .unwrap();
+
+  assert_eq!(
+    tables,
+    vec![
+      "date_override_periods",
+      "date_override_removed_periods",
+      "date_overrides",
+      "default_schedule",
+      "exam_thesis_documents",
+      "schedule_periods",
+      "user_encrypted_data",
+      "users",
+    ]
+  );
+  database.close().await;
+}
 
 #[tokio::test]
 async fn sqlite_creation_is_explicit_and_existing_data_is_unchanged() {
@@ -176,6 +217,48 @@ async fn sqlite_repositories_read_and_write_fixture_models() {
     1
   );
   database.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_schedule_refresh_updates_last_checked_without_rewriting_periods() {
+  let state = common::state().await;
+  state.database.migrate().await.unwrap();
+  let Database::SQLite(pool) = &state.database else {
+    unreachable!()
+  };
+  let initial = Utc::now() - Duration::minutes(5);
+  sqlx::query(
+    "INSERT INTO default_schedule (id, import_id, published_at, last_checked_at)
+     VALUES (1, 'same-import', ?, ?)",
+  )
+  .bind(initial)
+  .bind(initial)
+  .execute(pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO schedule_periods (schedule_id, number, start_time, end_time)
+     VALUES (1, 1, '08:00:00', '08:45:00')",
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+
+  let refreshed = Utc::now();
+  state.database.touch_sync_state(refreshed).await.unwrap();
+
+  let last_checked_at: chrono::DateTime<Utc> =
+    sqlx::query_scalar("SELECT last_checked_at FROM default_schedule WHERE id = 1")
+      .fetch_one(pool)
+      .await
+      .unwrap();
+  let period_count: i64 = sqlx::query_scalar("SELECT count(*) FROM schedule_periods")
+    .fetch_one(pool)
+    .await
+    .unwrap();
+  assert!(last_checked_at >= refreshed);
+  assert_eq!(period_count, 1);
+  state.database.close().await;
 }
 
 async fn insert(transaction: &mut DatabaseTransaction, value: &str) -> Result<(), sqlx::Error> {

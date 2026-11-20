@@ -12,17 +12,15 @@ pub struct HealthResponse {
   database: bool,
 }
 
-pub async fn favicon() -> StatusCode {
-  StatusCode::NO_CONTENT
+pub async fn favicon() -> AppResult<()> {
+  Ok((StatusCode::NO_CONTENT, ()))
 }
 
 pub async fn not_found() -> AppResult<()> {
   Err(AppError::not_found(NotFoundKind::Route, None))
 }
 
-pub async fn health(
-  State(database): State<Database>,
-) -> AppResult<(StatusCode, Json<HealthResponse>)> {
+pub async fn health(State(database): State<Database>) -> AppResult<Json<HealthResponse>> {
   let db_response = database.health_check().await;
 
   match db_response {
@@ -38,6 +36,6 @@ pub async fn health(
   }
 }
 
-pub async fn keepalive() -> StatusCode {
-  StatusCode::OK
+pub async fn keepalive() -> AppResult<()> {
+  Ok((StatusCode::OK, ()))
 }

@@ -20,6 +20,7 @@ pub struct Config {
   pub server: ServerConfig,
   pub http: HttpConfig,
   pub production: bool,
+  pub schedule_expiry_ms: u32,
 }
 
 #[derive(Clone)]
@@ -82,6 +83,7 @@ impl Config {
         port,
       },
       http: HttpConfig::read(&env, production)?,
+      schedule_expiry_ms: env.parse_or("SCHEDULE_EXPIRY_MS", 5 * 60 * 1000)?,
     })
   }
 }

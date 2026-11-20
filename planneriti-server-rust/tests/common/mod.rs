@@ -6,6 +6,10 @@ use planneriti_server_rust::{
   http::AppState,
 };
 
+use planneriti_server_rust::{
+  integrations::ceiti::CeitiClient, services::schedule::ScheduleService,
+};
+
 pub fn config() -> Config {
   Config {
     production: false,
@@ -34,14 +38,21 @@ pub fn config() -> Config {
       request_timeout_secs: 1,
       max_body_bytes: 1024,
     },
+    schedule_expiry_ms: 5 * 60 * 1000,
   }
 }
 
 pub async fn state() -> AppState {
   let config = config();
   let database = Database::connect(&config.database, true).await.unwrap();
+  let schedule_service = Arc::new(ScheduleService::new(
+    CeitiClient::new(),
+    database.clone(),
+    config.clone(),
+  ));
   AppState {
     config: Arc::new(config),
     database,
+    schedule_service,
   }
 }

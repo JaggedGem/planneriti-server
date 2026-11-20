@@ -9,4 +9,5 @@ pub mod http;
 pub mod integrations;
 pub mod logging;
 pub mod server;
+pub mod services;
 pub mod shutdown;

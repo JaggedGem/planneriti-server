@@ -4,12 +4,14 @@
 use chrono::{NaiveDate, NaiveTime, Weekday};
 
 use super::{GroupId, OverrideId, PeriodId};
-use crate::domain::error::DomainResult;
+use crate::domain::error::{DomainError, DomainResult};
+use serde::Serialize;
 
+#[derive(Debug, Serialize)]
 pub struct SchedulePeriod {
-  id: PeriodId,
-  start_time: NaiveTime,
-  end_time: NaiveTime,
+  pub id: PeriodId,
+  pub start_time: NaiveTime,
+  pub end_time: NaiveTime,
 }
 
 impl SchedulePeriod {
@@ -40,10 +42,27 @@ impl SchedulePeriod {
   }
 }
 
+#[derive(Debug, Serialize)]
 pub enum OverrideSource {
   Manual,
   Ocr,
   Import,
+}
+
+impl TryFrom<String> for OverrideSource {
+  type Error = DomainError;
+
+  fn try_from(value: String) -> DomainResult<Self> {
+    if value == "import" {
+      Ok(OverrideSource::Import)
+    } else if value == "manual" {
+      Ok(OverrideSource::Manual)
+    } else if value == "ocr" {
+      Ok(OverrideSource::Ocr)
+    } else {
+      Err(DomainError::InvalidOverrideSource)
+    }
+  }
 }
 
 pub struct DateOverride {
@@ -92,10 +111,28 @@ pub enum DayState {
   Normal,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum OverrideMode {
   Replace,
   Modify,
   Empty,
+}
+
+impl TryFrom<String> for OverrideMode {
+  type Error = DomainError;
+
+  fn try_from(value: String) -> DomainResult<Self> {
+    if value == "replace" {
+      Ok(OverrideMode::Replace)
+    } else if value == "modify" {
+      Ok(OverrideMode::Modify)
+    } else if value == "empty" {
+      Ok(OverrideMode::Empty)
+    } else {
+      Err(DomainError::InvalidOverrideMode)
+    }
+  }
 }
 
 pub enum WeekType {

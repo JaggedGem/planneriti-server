@@ -43,6 +43,9 @@ pub enum DatabaseError {
     #[source]
     source: SqlxError,
   },
+
+  #[error("No periods provided for sync")]
+  NoPeriods,
 }
 
 impl From<SqlxError> for DatabaseError {

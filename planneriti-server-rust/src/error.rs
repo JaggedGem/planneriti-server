@@ -1,6 +1,11 @@
 use std::error::Error as StdError;
 
-use crate::db::{ConstraintKind, DatabaseError};
+use crate::{
+  db::{ConstraintKind, DatabaseError},
+  domain::error::DomainError,
+  integrations::ceiti::error::CeitiError,
+  services::schedule::ScheduleServiceError,
+};
 use axum::{
   Json,
   http::StatusCode,
@@ -30,6 +35,7 @@ pub enum ErrorCode {
   Forbidden,
   Conflict,
   InternalError,
+  UpstreamError,
 
   // Database
   DatabaseUnavailable,
@@ -100,6 +106,13 @@ pub enum AppError {
   // Database
   #[error("Database operation failed")]
   Database(#[from] DatabaseError),
+
+  // API
+  #[error("The call to the CEITI API failed")]
+  CeitiApi(#[from] CeitiError),
+
+  #[error("Failed to retrieve the default schedule")]
+  ScheduleService(#[from] ScheduleServiceError),
 }
 
 impl AppError {
@@ -261,6 +274,61 @@ impl AppError {
             ErrorCode::InternalError,
             "An unexpected error occurred".to_owned(),
           ),
+
+          DatabaseError::NoPeriods => (
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::UpstreamError,
+            "An upstream dependency didn't return the expected data".to_owned(),
+          ),
+        }
+      }
+
+      Self::CeitiApi(error) => {
+        tracing::error!(
+          error.kind = %error,
+          "CEITI API operation failed"
+        );
+
+        match error {
+          CeitiError::InvalidJson { .. } => (
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::UpstreamError,
+            "Received an invalid or unreadable response from an upstream dependency".to_owned(),
+          ),
+
+          CeitiError::RequestFailed { .. } => (
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::UpstreamError,
+            "Failed to connect to an upstream dependency".to_owned(),
+          ),
+        }
+      }
+
+      Self::ScheduleService(error) => {
+        tracing::error!(
+          error.kind = %error,
+          "Schedule Service operation failed"
+        );
+
+        match error {
+          ScheduleServiceError::Database { .. } => (
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::DatabaseUnavailable,
+            "An error occurred while trying to get the default schedule from the database"
+              .to_owned(),
+          ),
+
+          ScheduleServiceError::Ceiti { .. } => (
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::UpstreamError,
+            "Failed to connect to an upstream dependency".to_owned(),
+          ),
+
+          ScheduleServiceError::Domain { .. } => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::InternalError,
+            "An unexpected error occurred".to_owned(),
+          ),
         }
       }
     }
@@ -283,8 +351,14 @@ impl IntoResponse for AppError {
   }
 }
 
+impl From<DomainError> for AppError {
+  fn from(error: DomainError) -> Self {
+    Self::internal("Domain operation failed", error)
+  }
+}
+
 // Convenient return type for handlers and services.
-pub type AppResult<T> = Result<T, AppError>;
+pub type AppResult<T> = Result<(StatusCode, T), AppError>;
 
 #[cfg(test)]
 mod tests {
