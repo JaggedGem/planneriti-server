@@ -2,7 +2,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct DateOverrideRow {
-  pub id: i64,
+  pub id: i32,
   pub date: NaiveDate,
   pub mode: String,
   pub reason: String,
@@ -22,7 +22,7 @@ pub struct DateOverrideRow {
 pub struct DateOverridePeriodsRow {
   // pub id: i64,
   // pub override_id: i64,
-  pub period_index: i16,
+  pub period_index: i32,
 
   // todo: change to a better data type
   pub start_time: String,
@@ -41,7 +41,7 @@ pub struct DateOverrideRemovedPeriodsRow {
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct SchedulePeriodRow {
-  pub number: i64,
+  pub number: i16,
   pub start_time: NaiveTime,
   pub end_time: NaiveTime,
 }

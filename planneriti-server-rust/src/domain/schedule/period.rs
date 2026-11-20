@@ -4,13 +4,18 @@
 use chrono::{NaiveDate, NaiveTime, Weekday};
 
 use super::{GroupId, OverrideId, PeriodId};
+use crate::common::serde::time::minute_precision;
 use crate::domain::error::{DomainError, DomainResult};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
 pub struct SchedulePeriod {
   pub id: PeriodId,
+
+  #[serde(with = "minute_precision")]
   pub start_time: NaiveTime,
+
+  #[serde(with = "minute_precision")]
   pub end_time: NaiveTime,
 }
 
@@ -43,6 +48,7 @@ impl SchedulePeriod {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum OverrideSource {
   Manual,
   Ocr,

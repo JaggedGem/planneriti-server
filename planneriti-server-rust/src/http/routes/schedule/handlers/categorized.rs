@@ -26,13 +26,13 @@ pub struct CategoryParams {
 pub struct ByDateResponse {
   date: NaiveDate,
   weekday: Weekday,
-  schedule: Vec<SchedulePeriod>,
+  periods: Vec<SchedulePeriod>,
   r#override: Option<OverrideResponse>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct OverrideResponse {
-  id: i64,
+  id: i32,
   mode: OverrideMode,
   reason: String,
   source: OverrideSource,
@@ -52,7 +52,7 @@ pub async fn by_date(
     Err(error) => return Err(error.into()),
   };
 
-  let mut schedule = schedule_service.get_default_schedule().await?;
+  let mut periods = schedule_service.get_default_schedule().await?;
 
   match r#override {
     Some(val) => {
@@ -71,16 +71,16 @@ pub async fn by_date(
         .list_period_removals_by_date_override_id(r#override.id)
         .await?;
 
-      schedule.retain(|period| {
+      periods.retain(|period| {
         !period_removals
           .iter()
           .any(|removed| removed.period_index == period.id.0 as i16)
       });
 
-      for period in schedule.iter_mut() {
+      for period in periods.iter_mut() {
         if let Some(override_period) = period_overrides
           .iter()
-          .find(|override_period| override_period.period_index == period.id.0 as i16)
+          .find(|override_period| override_period.period_index == period.id.0 as i32)
         {
           period.start_time = NaiveTime::parse_from_str(&override_period.start_time, "%H:%M")
             .map_err(|_| DomainError::InvalidTimeFormat)?;
@@ -95,7 +95,7 @@ pub async fn by_date(
         Json(ByDateResponse {
           date,
           r#override: Some(r#override),
-          schedule,
+          periods,
           weekday: date.weekday(),
         }),
       ))
@@ -105,7 +105,7 @@ pub async fn by_date(
       Json(ByDateResponse {
         date,
         weekday: date.weekday(),
-        schedule,
+        periods,
         r#override: None,
       }),
     )),

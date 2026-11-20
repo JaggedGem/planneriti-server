@@ -6,7 +6,7 @@ use crate::{
 impl From<SchedulePeriodRow> for SchedulePeriod {
   fn from(value: SchedulePeriodRow) -> Self {
     Self {
-      id: PeriodId::new(value.number as u16), // todo: check this assertion again
+      id: PeriodId::new(value.number as u16),
       start_time: value.start_time,
       end_time: value.end_time,
     }

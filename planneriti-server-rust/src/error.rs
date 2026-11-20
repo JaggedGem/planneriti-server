@@ -242,7 +242,7 @@ impl AppError {
       Self::Database(error) => {
         tracing::error!(
           error.kind = %error,
-          "Database operation failed"
+          "Database operation failed",
         );
 
         match error {
@@ -307,7 +307,7 @@ impl AppError {
       Self::ScheduleService(error) => {
         tracing::error!(
           error.kind = %error,
-          "Schedule Service operation failed"
+          "Schedule Service operation failed {error:?}"
         );
 
         match error {

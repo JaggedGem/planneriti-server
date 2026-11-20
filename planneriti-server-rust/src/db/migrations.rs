@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS schedule_periods (
 
   UNIQUE(schedule_id, number),
 
-  CHECK(number > 0),
+  CHECK(number >= 0),
   CHECK(start_time < end_time)
 );
 "#;
@@ -191,7 +191,7 @@ CREATE TABLE IF NOT EXISTS schedule_periods (
 
   UNIQUE(schedule_id, number),
 
-  CHECK(number > 0),
+  CHECK(number >= 0),
   CHECK(start_time < end_time)
 );
 
@@ -215,6 +215,52 @@ async fn migrate_sqlite(pool: &sqlx::Pool<Sqlite>) -> DatabaseResult<()> {
   let mut transaction = pool.begin().await?;
   transaction.execute(SQLITE_SCHEMA).await?;
 
+  let schedule_periods_schema: Option<String> = sqlx::query_scalar(
+    "SELECT sql FROM sqlite_master
+     WHERE type = 'table' AND name = 'schedule_periods'",
+  )
+  .fetch_optional(&mut *transaction)
+  .await?;
+
+  if schedule_periods_schema
+    .is_some_and(|schema| schema.to_ascii_lowercase().contains("check(number > 0)"))
+  {
+    sqlx::query(
+      r#"
+      CREATE TABLE schedule_periods_zero_based (
+        id INTEGER PRIMARY KEY,
+        schedule_id INTEGER NOT NULL
+          REFERENCES default_schedule(id)
+          ON DELETE CASCADE,
+        number INTEGER NOT NULL,
+        start_time TEXT NOT NULL,
+        end_time TEXT NOT NULL,
+        UNIQUE(schedule_id, number),
+        CHECK(number >= 0),
+        CHECK(start_time < end_time)
+      )
+      "#,
+    )
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query(
+      r#"
+      INSERT INTO schedule_periods_zero_based
+        (id, schedule_id, number, start_time, end_time)
+      SELECT id, schedule_id, number - 1, start_time, end_time
+      FROM schedule_periods
+      "#,
+    )
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query("DROP TABLE schedule_periods")
+      .execute(&mut *transaction)
+      .await?;
+    sqlx::query("ALTER TABLE schedule_periods_zero_based RENAME TO schedule_periods")
+      .execute(&mut *transaction)
+      .await?;
+  }
+
   let has_recovery_column: bool = sqlx::query_scalar(
     "SELECT EXISTS(
        SELECT 1 FROM pragma_table_info('date_overrides')
@@ -237,6 +283,32 @@ async fn migrate_sqlite(pool: &sqlx::Pool<Sqlite>) -> DatabaseResult<()> {
 async fn migrate_postgres(pool: &sqlx::Pool<Postgres>) -> DatabaseResult<()> {
   let mut transaction = pool.begin().await?;
   transaction.execute(POSTGRES_SCHEMA).await?;
+
+  let number_constraint: Option<String> = sqlx::query_scalar(
+    "SELECT pg_get_constraintdef(oid)
+     FROM pg_constraint
+     WHERE conrelid = 'schedule_periods'::regclass
+       AND conname = 'schedule_periods_number_check'",
+  )
+  .fetch_optional(&mut *transaction)
+  .await?;
+
+  if number_constraint
+    .is_some_and(|constraint| constraint.to_ascii_lowercase().contains("number > 0"))
+  {
+    sqlx::query("ALTER TABLE schedule_periods DROP CONSTRAINT schedule_periods_number_check")
+      .execute(&mut *transaction)
+      .await?;
+    sqlx::query("UPDATE schedule_periods SET number = number - 1")
+      .execute(&mut *transaction)
+      .await?;
+    sqlx::query(
+      "ALTER TABLE schedule_periods
+       ADD CONSTRAINT schedule_periods_number_check CHECK (number >= 0)",
+    )
+    .execute(&mut *transaction)
+    .await?;
+  }
 
   let has_recovery_column: bool = sqlx::query_scalar(
     "SELECT EXISTS(

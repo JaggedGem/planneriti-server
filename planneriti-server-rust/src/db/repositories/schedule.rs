@@ -13,12 +13,12 @@ pub trait DateOverrideRepository {
 
   fn list_period_overrides_by_date_override_id(
     &self,
-    override_id: i64,
+    override_id: i32,
   ) -> impl Future<Output = DatabaseResult<Vec<DateOverridePeriodsRow>>> + Send;
 
   fn list_period_removals_by_date_override_id(
     &self,
-    override_id: i64,
+    override_id: i32,
   ) -> impl Future<Output = DatabaseResult<Vec<DateOverrideRemovedPeriodsRow>>> + Send;
 
   fn find_date_override(
@@ -55,7 +55,7 @@ macro_rules! impl_date_override_repository {
 
       async fn list_period_overrides_by_date_override_id(
         &self,
-        override_id: i64,
+        override_id: i32,
       ) -> DatabaseResult<Vec<DateOverridePeriodsRow>> {
         Ok(
           sqlx::query_as(
@@ -74,7 +74,7 @@ macro_rules! impl_date_override_repository {
 
       async fn list_period_removals_by_date_override_id(
         &self,
-        override_id: i64,
+        override_id: i32,
       ) -> DatabaseResult<Vec<DateOverrideRemovedPeriodsRow>> {
         Ok(
           sqlx::query_as(
@@ -181,7 +181,7 @@ impl DateOverrideRepository for Database {
 
   async fn list_period_overrides_by_date_override_id(
     &self,
-    override_id: i64,
+    override_id: i32,
   ) -> DatabaseResult<Vec<DateOverridePeriodsRow>> {
     match self {
       Self::Postgres(pool) => {
@@ -199,7 +199,7 @@ impl DateOverrideRepository for Database {
 
   async fn list_period_removals_by_date_override_id(
     &self,
-    override_id: i64,
+    override_id: i32,
   ) -> DatabaseResult<Vec<DateOverrideRemovedPeriodsRow>> {
     match self {
       Self::Postgres(pool) => {

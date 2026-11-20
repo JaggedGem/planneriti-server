@@ -1,6 +1,7 @@
 #[cfg(test)]
 extern crate self as planneriti_server_rust;
 
+pub mod common;
 pub mod config;
 pub mod db;
 pub mod domain;

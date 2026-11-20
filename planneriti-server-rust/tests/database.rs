@@ -57,6 +57,72 @@ async fn sqlite_migrations_create_all_application_tables() {
 }
 
 #[tokio::test]
+async fn sqlite_migration_converts_schedule_period_numbers_to_zero_based() {
+  let directory = tempfile::tempdir().unwrap();
+  let config = DatabaseConfig::Sqlite {
+    path: directory.path().join("test.db"),
+    pool: PoolConfig::default(),
+  };
+  let database = Database::connect(&config, true).await.unwrap();
+
+  let Database::SQLite(pool) = &database else {
+    unreachable!()
+  };
+
+  sqlx::query(
+    "CREATE TABLE default_schedule (
+       id INTEGER PRIMARY KEY CHECK (id = 1),
+       import_id TEXT NOT NULL,
+       published_at TEXT NOT NULL,
+       last_checked_at TEXT NOT NULL
+     )",
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "CREATE TABLE schedule_periods (
+       id INTEGER PRIMARY KEY,
+       schedule_id INTEGER NOT NULL REFERENCES default_schedule(id) ON DELETE CASCADE,
+       number INTEGER NOT NULL,
+       start_time TEXT NOT NULL,
+       end_time TEXT NOT NULL,
+       UNIQUE(schedule_id, number),
+       CHECK(number > 0),
+       CHECK(start_time < end_time)
+     )",
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO default_schedule (id, import_id, published_at, last_checked_at)
+     VALUES (1, 'test', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO schedule_periods
+       (schedule_id, number, start_time, end_time)
+     VALUES (1, 1, '08:00:00', '09:20:00')",
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+
+  database.migrate().await.unwrap();
+  database.migrate().await.unwrap();
+
+  let number: i16 = sqlx::query_scalar("SELECT number FROM schedule_periods WHERE schedule_id = 1")
+    .fetch_one(pool)
+    .await
+    .unwrap();
+  assert_eq!(number, 0);
+  database.close().await;
+}
+
+#[tokio::test]
 async fn sqlite_creation_is_explicit_and_existing_data_is_unchanged() {
   let directory = tempfile::tempdir().unwrap();
   let path = directory.path().join("test.db");
@@ -238,7 +304,7 @@ async fn sqlite_schedule_refresh_updates_last_checked_without_rewriting_periods(
   .unwrap();
   sqlx::query(
     "INSERT INTO schedule_periods (schedule_id, number, start_time, end_time)
-     VALUES (1, 1, '08:00:00', '08:45:00')",
+     VALUES (1, 0, '08:00:00', '08:45:00')",
   )
   .execute(pool)
   .await
