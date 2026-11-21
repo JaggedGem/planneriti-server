@@ -108,7 +108,7 @@ impl DatabaseConfig {
     let pool = PoolConfig::read(env)?;
     match engine.trim().to_ascii_lowercase().as_str() {
       "sqlite" => {
-        let path = PathBuf::from(env.required("SQLITE_PATH")?);
+        let path = PathBuf::from(env.required("SQLITE_PATH")?.trim());
         ensure!(
           path.as_os_str() != ":memory:" || pool.max_connections == 1,
           "In-memory SQLite requires DB_MAX_CONNECTIONS=1"
@@ -133,6 +133,9 @@ impl DatabaseConfig {
             path.is_file(),
             "DB_SSL_ROOT_CERT must name a readable certificate file"
           );
+          std::fs::File::open(path).map_err(|_| {
+            anyhow::anyhow!("DB_SSL_ROOT_CERT must name a readable certificate file")
+          })?;
         }
         Ok(Self::Postgres {
           host: env.required("DB_HOST")?,

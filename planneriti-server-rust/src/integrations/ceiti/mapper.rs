@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::NaiveTime;
 
 use crate::{
@@ -33,13 +35,16 @@ impl TryFrom<PeriodResponse> for SchedulePeriod {
 }
 
 pub fn try_into_domain(response: ScheduleResponse) -> DomainResult<Vec<SchedulePeriod>> {
-  let mapping: DomainResult<Vec<SchedulePeriod>> = response
-    .periods
-    .into_iter()
-    .map(SchedulePeriod::try_from)
-    .collect();
-
-  mapping
+  let mut period_ids = HashSet::new();
+  let mut periods = Vec::with_capacity(response.periods.len());
+  for period in response.periods {
+    let period = SchedulePeriod::try_from(period)?;
+    if !period_ids.insert(period.id().0) {
+      return Err(DomainError::DuplicatePeriodNumber);
+    }
+    periods.push(period);
+  }
+  Ok(periods)
 }
 
 #[cfg(test)]
@@ -133,5 +138,35 @@ mod tests {
         .collect::<Vec<_>>(),
       [0, 2]
     );
+  }
+
+  #[test]
+  fn period_mapping_rejects_duplicate_period_numbers() {
+    let response = ScheduleResponse {
+      import_id: "duplicate".into(),
+      published_at: Utc::now(),
+      periods: vec![
+        PeriodResponse {
+          number: 1,
+          start_time: "08:00".into(),
+          end_time: "09:20".into(),
+        },
+        PeriodResponse {
+          number: 2,
+          start_time: "09:30".into(),
+          end_time: "10:50".into(),
+        },
+        PeriodResponse {
+          number: 1,
+          start_time: "11:00".into(),
+          end_time: "12:20".into(),
+        },
+      ],
+    };
+
+    assert!(matches!(
+      try_into_domain(response),
+      Err(DomainError::DuplicatePeriodNumber)
+    ));
   }
 }

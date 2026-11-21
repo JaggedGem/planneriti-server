@@ -1,6 +1,3 @@
-// todo: remove this
-#![allow(dead_code)]
-
 use chrono::{NaiveDate, NaiveTime, Weekday};
 
 use super::{GroupId, OverrideId, PeriodId};

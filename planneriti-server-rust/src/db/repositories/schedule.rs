@@ -24,7 +24,7 @@ pub trait DateOverrideRepository {
   fn find_date_override(
     &self,
     date: NaiveDate,
-    group_name: Option<&str>,
+    group_id: Option<&str>,
   ) -> impl Future<Output = DatabaseResult<Option<DateOverrideRow>>> + Send;
 
   fn list_date_overrides_for_period_paged(
@@ -94,8 +94,9 @@ macro_rules! impl_date_override_repository {
       async fn find_date_override(
         &self,
         date: NaiveDate,
-        group_name: Option<&str>,
+        group_id: Option<&str>,
       ) -> DatabaseResult<Option<DateOverrideRow>> {
+        let group_id = group_id.map(str::trim).filter(|value| !value.is_empty());
         let mut query = QueryBuilder::<$database>::new(
           r#"
           SELECT id, date, mode, reason, replace_weekday, recover_from_date,
@@ -107,11 +108,11 @@ macro_rules! impl_date_override_repository {
         );
         query.push_bind(date).push(" AND is_active = TRUE AND ");
 
-        match group_name {
-          Some(group_id) => {
+        match group_id {
+          Some(requested_group_id) => {
             query
               .push("(group_id = ")
-              .push_bind(group_id)
+              .push_bind(requested_group_id)
               .push(" OR group_id = '' OR group_id IS NULL)");
           }
           None => {
@@ -120,7 +121,7 @@ macro_rules! impl_date_override_repository {
         };
 
         query.push(" ORDER BY ");
-        if group_name.is_some() {
+        if group_id.is_some() {
           query.push("CASE WHEN group_id IS NULL OR group_id = '' THEN 1 ELSE 0 END, ");
         }
         query.push("id DESC LIMIT 1");
@@ -218,11 +219,11 @@ impl DateOverrideRepository for Database {
   async fn find_date_override(
     &self,
     date: NaiveDate,
-    group_name: Option<&str>,
+    group_id: Option<&str>,
   ) -> DatabaseResult<Option<DateOverrideRow>> {
     match self {
-      Self::Postgres(pool) => pool.find_date_override(date, group_name).await,
-      Self::SQLite(pool) => pool.find_date_override(date, group_name).await,
+      Self::Postgres(pool) => pool.find_date_override(date, group_id).await,
+      Self::SQLite(pool) => pool.find_date_override(date, group_id).await,
     }
   }
 

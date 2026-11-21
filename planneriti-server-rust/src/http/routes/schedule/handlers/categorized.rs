@@ -31,11 +31,11 @@ pub struct OverrideResponse {
 
 pub async fn get_schedule_by_date(
   date: NaiveDate,
-  group_name: &Option<String>,
+  group_id: &Option<String>,
   db: &Database,
   schedule_service: Arc<ScheduleService>,
 ) -> AppResult<ByDateResponse> {
-  let r#override = match db.find_date_override(date, group_name.as_deref()).await {
+  let r#override = match db.find_date_override(date, group_id.as_deref()).await {
     Ok(val) => val,
     Err(error) => return Err(error.into()),
   };
@@ -43,7 +43,7 @@ pub async fn get_schedule_by_date(
   let mut periods = schedule_service.get_default_schedule().await?;
 
   match r#override {
-    Some(val) => {
+    Some(val) if val.is_active.unwrap_or(true) => {
       let r#override = OverrideResponse {
         id: val.id,
         mode: OverrideMode::try_from(val.mode)?,
@@ -90,7 +90,7 @@ pub async fn get_schedule_by_date(
         },
       ))
     }
-    None => Ok((
+    _ => Ok((
       StatusCode::OK,
       ByDateResponse {
         date,
@@ -110,7 +110,7 @@ pub struct ByWeekResponse {
 pub async fn get_schedule_by_week(
   offset: Option<i32>,
   anchor: Option<NaiveDate>,
-  group_name: Option<String>,
+  group_id: Option<String>,
   db: &Database,
   schedule_service: Arc<ScheduleService>,
 ) -> AppResult<ByWeekResponse> {
@@ -118,11 +118,16 @@ pub async fn get_schedule_by_week(
   let days_since_monday = TimeDelta::days(anchor.weekday().num_days_from_monday().into());
 
   let week_offset = TimeDelta::weeks(offset.unwrap_or(0).into());
-  let monday = (anchor - days_since_monday) + week_offset;
+  let monday = anchor
+    .checked_sub_signed(days_since_monday)
+    .and_then(|date| date.checked_add_signed(week_offset))
+    .ok_or_else(|| {
+      crate::error::AppError::bad_request("The requested week is outside the supported date range")
+    })?;
 
   let mut days: Vec<ByDateResponse> = Vec::new();
   for day in monday.iter_days().take(7) {
-    let day_schedule = get_schedule_by_date(day, &group_name, db, schedule_service.clone())
+    let day_schedule = get_schedule_by_date(day, &group_id, db, schedule_service.clone())
       .await?
       .1;
 

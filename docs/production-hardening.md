@@ -47,6 +47,7 @@ Configuration types holding credentials deliberately do not implement `Debug`.
 | `CORS_ALLOW_ORIGINS` | Empty (no cross-origin access); comma-separated exact HTTP(S) origins, no wildcards, paths, or trailing slashes |
 | `HTTP_REQUEST_TIMEOUT` | 15 seconds; range 1–25, below the 30-second HTTP shutdown deadline |
 | `HTTP_MAX_BODY_BYTES` | 1 MiB; range 1 byte–16 MiB |
+| `SCHEDULE_EXPIRY_MS` | 300000 ms; range 1–604800000 ms (7 days) |
 | `DEBUG` | Optional boolean, forbidden when true in production |
 | `RUST_LOG` | `info,tower_http=info`; standard tracing filter |
 

@@ -74,6 +74,11 @@ impl Config {
     );
     let port = env.parse_or("SERVER_PORT", 3000)?;
     ensure!(port > 0, "SERVER_PORT cannot be zero");
+    let schedule_expiry_ms = env.parse_or("SCHEDULE_EXPIRY_MS", 5 * 60 * 1000)?;
+    ensure!(
+      (1..=604_800_000).contains(&schedule_expiry_ms),
+      "SCHEDULE_EXPIRY_MS must be between 1 and 604800000"
+    );
     Ok(Self {
       production,
       security: SecurityConfig { api_key },
@@ -83,7 +88,7 @@ impl Config {
         port,
       },
       http: HttpConfig::read(&env, production)?,
-      schedule_expiry_ms: env.parse_or("SCHEDULE_EXPIRY_MS", 5 * 60 * 1000)?,
+      schedule_expiry_ms,
     })
   }
 }

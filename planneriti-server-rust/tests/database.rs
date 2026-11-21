@@ -231,6 +231,38 @@ async fn sqlite_repositories_read_and_write_fixture_models() {
     [4]
   );
 
+  sqlx::query(
+    "INSERT INTO date_overrides (date, mode, reason, group_id, is_active)
+     VALUES ('2025-12-18', 'replace', 'group override', 'P-2422', TRUE)",
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO date_overrides (date, mode, reason, group_id, is_active)
+     VALUES ('2025-12-18', 'replace', 'active global override', '', TRUE)",
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO date_overrides (date, mode, reason, group_id, is_active)
+     VALUES ('2025-12-18', 'replace', 'inactive group override', 'P-2423', FALSE)",
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+  let exact = database
+    .find_date_override(
+      NaiveDate::from_ymd_opt(2025, 12, 18).unwrap(),
+      Some("P-2423"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(exact.reason, "active global override");
+  assert_eq!(exact.is_active, Some(true));
+
   let id = database
     .insert_encrypted_data(user.id, "test", "ciphertext", "nonce", "salt")
     .await

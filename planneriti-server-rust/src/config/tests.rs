@@ -47,6 +47,8 @@ fn rejects_invalid_settings_without_echoing_values() {
     ("HTTP_REQUEST_TIMEOUT", "30"),
     ("HTTP_MAX_BODY_BYTES", "0"),
     ("HTTP_MAX_BODY_BYTES", "16777217"),
+    ("SCHEDULE_EXPIRY_MS", "0"),
+    ("SCHEDULE_EXPIRY_MS", "604800001"),
     ("ALLOWED_HOSTS", "*"),
     ("ALLOWED_HOSTS", "https://example.com"),
     ("ALLOWED_HOSTS", "example.com:443"),

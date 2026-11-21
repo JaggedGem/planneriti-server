@@ -91,6 +91,14 @@ impl ScheduleRepository for Pool<Sqlite> {
               published_at = excluded.published_at,
               last_checked_at = excluded.last_checked_at
           WHERE excluded.published_at > default_schedule.published_at
+             OR (
+               excluded.published_at = default_schedule.published_at
+               AND excluded.import_id <> default_schedule.import_id
+             )
+             OR (
+               excluded.published_at = default_schedule.published_at
+               AND excluded.import_id <> default_schedule.import_id
+             )
           "#,
     )
     .bind(sync_state.import_id.to_owned())

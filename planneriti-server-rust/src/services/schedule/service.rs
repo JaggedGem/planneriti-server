@@ -28,12 +28,10 @@ impl ScheduleService {
   }
 
   fn is_expired(&self, last_checked_at: DateTime<Utc>) -> bool {
-    let expiry_ms = i64::try_from(self.config.schedule_expiry_ms).unwrap_or(i64::MAX);
+    let Ok(expiry_ms) = i64::try_from(self.config.schedule_expiry_ms) else {
+      return true;
+    };
     Utc::now() - last_checked_at >= TimeDelta::milliseconds(expiry_ms)
-  }
-
-  fn should_sync(&self, old_import_id: &str, new_import_id: &str) -> bool {
-    old_import_id != new_import_id
   }
 
   async fn sync(
@@ -61,13 +59,13 @@ impl ScheduleService {
     let sync_state = self.db.get_sync_state().await?;
 
     let schedule: Vec<SchedulePeriod> = match &sync_state {
-      Some(row) if !self.is_expired(row.last_checked_at) => {
-        let res = self.db.get_default_schedule().await?;
-        res
-          .into_iter()
-          .map(SchedulePeriod::try_from)
-          .collect::<DomainResult<Vec<_>>>()?
-      }
+      Some(row) if !self.is_expired(row.last_checked_at) => self
+        .db
+        .get_default_schedule()
+        .await?
+        .into_iter()
+        .map(SchedulePeriod::try_from)
+        .collect::<DomainResult<Vec<_>>>()?,
       _ => {
         let res = self.ceiti_client.get_default_schedule().await?;
 
@@ -75,19 +73,29 @@ impl ScheduleService {
         let new_published_at = res.published_at;
 
         let periods = mapper::try_into_domain(res)?;
+        let should_sync = match &sync_state {
+          Some(row) => {
+            new_published_at > row.published_at
+              || (new_published_at == row.published_at && new_import_id != row.import_id)
+          }
+          None => true,
+        };
 
-        if self.should_sync(
-          match &sync_state {
-            Some(val) => &val.import_id,
-            None => "",
-          },
-          &new_import_id,
-        ) {
+        if should_sync {
           self
             .sync(&new_import_id, &new_published_at, &periods)
             .await?;
         } else {
           self.db.touch_sync_state(Utc::now()).await?;
+          return Ok(
+            self
+              .db
+              .get_default_schedule()
+              .await?
+              .into_iter()
+              .map(SchedulePeriod::try_from)
+              .collect::<DomainResult<Vec<_>>>()?,
+          );
         }
 
         periods

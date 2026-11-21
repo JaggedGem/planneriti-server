@@ -20,15 +20,9 @@ pub struct DateOverrideRow {
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct DateOverridePeriodsRow {
-  // pub id: i64,
-  // pub override_id: i64,
   pub period_index: i32,
-
-  // todo: change to a better data type
   pub start_time: String,
   pub end_time: String,
-  // end-todo
-  // pub created_at: NaiveDateTime,
 }
 
 #[derive(Debug, sqlx::FromRow)]

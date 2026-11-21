@@ -5,6 +5,9 @@ pub enum DomainError {
   #[error("The period number should be positive")]
   InvalidPeriodNumber,
 
+  #[error("The schedule contains duplicate period numbers")]
+  DuplicatePeriodNumber,
+
   #[error("The end time should be after the start time")]
   InvalidStartEndTime,
 
