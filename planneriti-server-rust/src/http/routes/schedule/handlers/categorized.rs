@@ -1,5 +1,5 @@
 use axum::http::StatusCode;
-use chrono::{Datelike, NaiveDate, NaiveTime, Weekday};
+use chrono::{Datelike, NaiveDate, NaiveTime, TimeDelta, Utc, Weekday};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -31,7 +31,7 @@ pub struct OverrideResponse {
 
 pub async fn get_schedule_by_date(
   date: NaiveDate,
-  group_name: Option<String>,
+  group_name: &Option<String>,
   db: &Database,
   schedule_service: Arc<ScheduleService>,
 ) -> AppResult<ByDateResponse> {
@@ -100,4 +100,34 @@ pub async fn get_schedule_by_date(
       },
     )),
   }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ByWeekResponse {
+  days: Vec<ByDateResponse>,
+}
+
+pub async fn get_schedule_by_week(
+  offset: Option<i32>,
+  anchor: Option<NaiveDate>,
+  group_name: Option<String>,
+  db: &Database,
+  schedule_service: Arc<ScheduleService>,
+) -> AppResult<ByWeekResponse> {
+  let anchor = anchor.unwrap_or_else(|| Utc::now().date_naive());
+  let days_since_monday = TimeDelta::days(anchor.weekday().num_days_from_monday().into());
+
+  let week_offset = TimeDelta::weeks(offset.unwrap_or(0).into());
+  let monday = (anchor - days_since_monday) + week_offset;
+
+  let mut days: Vec<ByDateResponse> = Vec::new();
+  for day in monday.iter_days().take(7) {
+    let day_schedule = get_schedule_by_date(day, &group_name, db, schedule_service.clone())
+      .await?
+      .1;
+
+    days.push(day_schedule);
+  }
+
+  Ok((StatusCode::OK, ByWeekResponse { days }))
 }

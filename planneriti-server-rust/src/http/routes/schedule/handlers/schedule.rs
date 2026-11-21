@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{
-  Json, debug_handler,
+  Json,
   extract::{Query, State},
 };
 use chrono::NaiveDate;
@@ -12,7 +12,9 @@ use crate::{
   db::Database,
   domain::schedule::period::SchedulePeriod,
   error::AppResult,
-  http::routes::schedule::handlers::categorized::{ByDateResponse, get_schedule_by_date},
+  http::routes::schedule::handlers::categorized::{
+    ByDateResponse, ByWeekResponse, get_schedule_by_date, get_schedule_by_week,
+  },
   services::schedule::ScheduleService,
 };
 
@@ -34,7 +36,7 @@ pub enum ScheduleResponse {
   Date(ByDateResponse),
 
   #[serde(rename = "week")]
-  Week(()),
+  Week(ByWeekResponse),
 }
 
 pub async fn default_schedule(
@@ -45,7 +47,6 @@ pub async fn default_schedule(
   Ok((StatusCode::OK, Json(DefaultScheduleResponse(schedule))))
 }
 
-#[debug_handler(state = crate::http::AppState)]
 pub async fn schedule(
   Query(params): Query<ScheduleParams>,
   State(schedule_service): State<Arc<ScheduleService>>,
@@ -53,12 +54,21 @@ pub async fn schedule(
 ) -> AppResult<Json<ScheduleResponse>> {
   match params.date {
     Some(date) => {
-      let data = get_schedule_by_date(date, params.group_name, &db, schedule_service).await?;
+      let data = get_schedule_by_date(date, &params.group_name, &db, schedule_service).await?;
 
       Ok((data.0, Json(ScheduleResponse::Date(data.1))))
     }
-    None => Err(crate::error::AppError::NotImplemented(
-      "Week schedule fetching not implemented yet",
-    )),
+    None => {
+      let data = get_schedule_by_week(
+        params.week_offset,
+        params.anchor_date,
+        params.group_name,
+        &db,
+        schedule_service,
+      )
+      .await?;
+
+      Ok((data.0, Json(ScheduleResponse::Week(data.1))))
+    }
   }
 }
