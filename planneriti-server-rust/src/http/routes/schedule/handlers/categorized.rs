@@ -1,10 +1,6 @@
-use axum::{
-  Json,
-  extract::{Path, Query, State},
-  http::StatusCode,
-};
+use axum::http::StatusCode;
 use chrono::{Datelike, NaiveDate, NaiveTime, Weekday};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::Arc;
 
 use crate::{
@@ -16,11 +12,6 @@ use crate::{
   error::AppResult,
   services::schedule::ScheduleService,
 };
-
-#[derive(Debug, Deserialize)]
-pub struct CategoryParams {
-  group_name: Option<String>,
-}
 
 #[derive(Debug, Serialize)]
 pub struct ByDateResponse {
@@ -38,16 +29,13 @@ pub struct OverrideResponse {
   source: OverrideSource,
 }
 
-pub async fn by_date(
-  Path(date): Path<NaiveDate>,
-  Query(params): Query<CategoryParams>,
-  State(db): State<Database>,
-  State(schedule_service): State<Arc<ScheduleService>>,
-) -> AppResult<Json<ByDateResponse>> {
-  let r#override = match db
-    .find_date_override(date, params.group_name.as_deref())
-    .await
-  {
+pub async fn get_schedule_by_date(
+  date: NaiveDate,
+  group_name: Option<String>,
+  db: &Database,
+  schedule_service: Arc<ScheduleService>,
+) -> AppResult<ByDateResponse> {
+  let r#override = match db.find_date_override(date, group_name.as_deref()).await {
     Ok(val) => val,
     Err(error) => return Err(error.into()),
   };
@@ -94,22 +82,22 @@ pub async fn by_date(
 
       Ok((
         StatusCode::OK,
-        Json(ByDateResponse {
+        ByDateResponse {
           date,
           r#override: Some(r#override),
           periods,
           weekday: date.weekday(),
-        }),
+        },
       ))
     }
     None => Ok((
       StatusCode::OK,
-      Json(ByDateResponse {
+      ByDateResponse {
         date,
         weekday: date.weekday(),
         periods,
         r#override: None,
-      }),
+      },
     )),
   }
 }
