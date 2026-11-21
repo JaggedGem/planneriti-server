@@ -45,6 +45,7 @@ pub fn config() -> Config {
 pub async fn state() -> AppState {
   let config = config();
   let database = Database::connect(&config.database, true).await.unwrap();
+  database.migrate().await.unwrap();
   let schedule_service = Arc::new(ScheduleService::new(
     CeitiClient::new(),
     database.clone(),

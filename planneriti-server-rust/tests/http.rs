@@ -5,7 +5,13 @@ use axum::{
   http::{HeaderValue, Request, StatusCode},
   response::Response,
 };
+use chrono::{NaiveDate, Utc};
 use planneriti_server_rust::http::build_router;
+use planneriti_server_rust::{
+  db::models::schedule::ScheduleSyncStateRow,
+  db::repositories::schedule_repository::ScheduleRepository,
+  domain::schedule::period::SchedulePeriod,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -43,7 +49,7 @@ async fn public_health_and_placeholder_contracts() {
     json_body(response).await,
     json!({"message": "PlannerITI API v3.0.0"})
   );
-  for path in ["/api/schedule", "/admin"] {
+  for path in ["/admin"] {
     let response = router
       .clone()
       .oneshot(request("GET", path).body(Body::empty()).unwrap())
@@ -333,4 +339,104 @@ async fn request_ids_are_bounded_and_forwarded_proto_is_not_trusted() {
     response.headers()["strict-transport-security"],
     "max-age=31536000; includeSubDomains"
   );
+}
+
+#[tokio::test]
+async fn schedule_date_and_week_endpoints_apply_database_overrides() {
+  let state = common::state().await;
+  let now = Utc::now();
+  state
+    .database
+    .update_default_schedule(
+      &ScheduleSyncStateRow {
+        import_id: "test-schedule".into(),
+        published_at: now,
+        last_checked_at: now,
+      },
+      &[
+        SchedulePeriod::new(
+          0,
+          chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap(),
+          chrono::NaiveTime::from_hms_opt(9, 20, 0).unwrap(),
+        )
+        .unwrap(),
+        SchedulePeriod::new(
+          1,
+          chrono::NaiveTime::from_hms_opt(9, 30, 0).unwrap(),
+          chrono::NaiveTime::from_hms_opt(10, 50, 0).unwrap(),
+        )
+        .unwrap(),
+      ],
+    )
+    .await
+    .unwrap();
+
+  let planneriti_server_rust::db::Database::SQLite(pool) = &state.database else {
+    unreachable!()
+  };
+  let override_id: i64 = sqlx::query_scalar(
+    "INSERT INTO date_overrides (date, mode, reason, source, is_active)
+     VALUES ('2026-03-18', 'modify', 'Exam period', 'manual', TRUE)
+     RETURNING id",
+  )
+  .fetch_one(pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO date_override_periods (override_id, period_index, start_time, end_time)
+     VALUES (?, 0, '08:15', '09:35')",
+  )
+  .bind(override_id)
+  .execute(pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO date_override_removed_periods (override_id, period_index)
+     VALUES (?, 1)",
+  )
+  .bind(override_id)
+  .execute(pool)
+  .await
+  .unwrap();
+
+  let router = build_router(state);
+  let date_response = router
+    .clone()
+    .oneshot(
+      request("GET", "/api/schedule?date=2026-03-18")
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(date_response.status(), StatusCode::OK);
+  let date_body = json_body(date_response).await;
+  assert_eq!(date_body["type"], "date");
+  assert_eq!(date_body["date"], "2026-03-18");
+  assert_eq!(date_body["weekday"], "Wed");
+  assert_eq!(date_body["override"]["reason"], "Exam period");
+  assert_eq!(date_body["override"]["mode"], "modify");
+  assert_eq!(date_body["override"]["source"], "manual");
+  assert_eq!(date_body["periods"].as_array().unwrap().len(), 1);
+  assert_eq!(date_body["periods"][0]["id"], 0);
+  assert_eq!(date_body["periods"][0]["start_time"], "08:15");
+  assert_eq!(date_body["periods"][0]["end_time"], "09:35");
+
+  let week_response = router
+    .oneshot(
+      request("GET", "/api/schedule?anchor_date=2026-03-18&week_offset=0")
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(week_response.status(), StatusCode::OK);
+  let week_body = json_body(week_response).await;
+  assert_eq!(week_body["type"], "week");
+  assert_eq!(week_body["days"].as_array().unwrap().len(), 7);
+  assert_eq!(
+    week_body["days"][2]["date"],
+    NaiveDate::from_ymd_opt(2026, 3, 18).unwrap().to_string()
+  );
+  assert_eq!(week_body["days"][2]["override"]["reason"], "Exam period");
 }

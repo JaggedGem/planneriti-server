@@ -220,3 +220,66 @@ impl EffectiveScheduleWeek {
     &self.days
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn schedule_period_requires_positive_duration() {
+    let start = NaiveTime::from_hms_opt(8, 0, 0).unwrap();
+    let end = NaiveTime::from_hms_opt(9, 20, 0).unwrap();
+    let period = SchedulePeriod::new(2, start, end).unwrap();
+
+    assert_eq!(period.id().0, 2);
+    assert_eq!(period.start_time(), start);
+    assert_eq!(period.end_time(), end);
+    assert!(SchedulePeriod::new(2, end, start).is_err());
+    assert!(SchedulePeriod::new(2, start, start).is_err());
+  }
+
+  #[test]
+  fn schedule_period_serializes_minute_precision() {
+    let period = SchedulePeriod::new(
+      0,
+      NaiveTime::from_hms_opt(8, 5, 42).unwrap(),
+      NaiveTime::from_hms_opt(9, 25, 59).unwrap(),
+    )
+    .unwrap();
+
+    let json = serde_json::to_value(period).unwrap();
+    assert_eq!(json["start_time"], "08:05");
+    assert_eq!(json["end_time"], "09:25");
+  }
+
+  #[test]
+  fn override_mode_and_source_accept_only_supported_values() {
+    for (value, expected) in [
+      ("replace", "replace"),
+      ("modify", "modify"),
+      ("empty", "empty"),
+    ] {
+      let mode = OverrideMode::try_from(value.to_owned()).unwrap();
+      assert_eq!(
+        serde_json::to_value(mode).unwrap(),
+        serde_json::Value::String(expected.into())
+      );
+    }
+    assert!(matches!(
+      OverrideMode::try_from("unknown".to_owned()),
+      Err(DomainError::InvalidOverrideMode)
+    ));
+
+    for (value, expected) in [("manual", "manual"), ("ocr", "ocr"), ("import", "import")] {
+      let source = OverrideSource::try_from(value.to_owned()).unwrap();
+      assert_eq!(
+        serde_json::to_value(source).unwrap(),
+        serde_json::Value::String(expected.into())
+      );
+    }
+    assert!(matches!(
+      OverrideSource::try_from("unknown".to_owned()),
+      Err(DomainError::InvalidOverrideSource)
+    ));
+  }
+}
