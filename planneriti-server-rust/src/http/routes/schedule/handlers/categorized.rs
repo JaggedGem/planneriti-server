@@ -9,7 +9,7 @@ use crate::{
     error::DomainError,
     schedule::period::{OverrideMode, OverrideSource, SchedulePeriod},
   },
-  error::{AppError, AppResult},
+  error::{AppError, AppResponse, AppResult},
   services::schedule::ScheduleService,
 };
 
@@ -37,7 +37,7 @@ pub async fn get_schedule_by_date(
 ) -> AppResult<ByDateResponse> {
   let periods = schedule_service.get_default_schedule().await?;
   let response = get_schedule_by_date_with_periods(date, group_id, db, periods).await?;
-  Ok((StatusCode::OK, response))
+  Ok(AppResponse::new(StatusCode::OK, response))
 }
 
 async fn get_schedule_by_date_with_periods(
@@ -137,5 +137,5 @@ pub async fn get_schedule_by_week(
     days.push(day_schedule);
   }
 
-  Ok((StatusCode::OK, ByWeekResponse { days }))
+  Ok(AppResponse::new(StatusCode::OK, ByWeekResponse { days }))
 }

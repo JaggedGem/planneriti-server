@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::{
   Json,
-  http::StatusCode,
+  http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
   response::{IntoResponse, Response},
 };
 use serde::Serialize;
@@ -375,8 +375,40 @@ impl From<DomainError> for AppError {
   }
 }
 
+pub struct AppResponse<T> {
+  pub status: StatusCode,
+  pub headers: HeaderMap,
+  pub body: T,
+}
+
+impl<T> AppResponse<T> {
+  pub fn new(status: StatusCode, body: T) -> Self {
+    Self {
+      status,
+      headers: HeaderMap::new(),
+      body,
+    }
+  }
+
+  pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+    self.headers.insert(name, value);
+    self
+  }
+}
+
+impl<T: IntoResponse> IntoResponse for AppResponse<T> {
+  fn into_response(self) -> Response {
+    let mut response = self.body.into_response();
+
+    *response.status_mut() = self.status;
+    response.headers_mut().extend(self.headers);
+
+    response
+  }
+}
+
 // Convenient return type for handlers and services.
-pub type AppResult<T> = Result<(StatusCode, T), AppError>;
+pub type AppResult<T> = Result<AppResponse<T>, AppError>;
 
 #[cfg(test)]
 mod tests {

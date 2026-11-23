@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use crate::{
   db::Database,
-  error::{AppError, AppResult, NotFoundKind},
+  error::{AppError, AppResponse, AppResult, NotFoundKind},
 };
 
 #[derive(Debug, Serialize)]
@@ -13,7 +13,7 @@ pub struct HealthResponse {
 }
 
 pub async fn favicon() -> AppResult<()> {
-  Ok((StatusCode::NO_CONTENT, ()))
+  Ok(AppResponse::new(StatusCode::NO_CONTENT, ()))
 }
 
 pub async fn not_found() -> AppResult<()> {
@@ -30,12 +30,12 @@ pub async fn health(State(database): State<Database>) -> AppResult<Json<HealthRe
         database: true,
       });
 
-      Ok((StatusCode::OK, body))
+      Ok(AppResponse::new(StatusCode::OK, body))
     }
     Err(error) => Err(error.into()),
   }
 }
 
 pub async fn keepalive() -> AppResult<()> {
-  Ok((StatusCode::OK, ()))
+  Ok(AppResponse::new(StatusCode::OK, ()))
 }

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
   db::Database,
   domain::schedule::period::SchedulePeriod,
-  error::AppResult,
+  error::{AppResponse, AppResult},
   http::routes::schedule::handlers::categorized::{
     ByDateResponse, ByWeekResponse, get_schedule_by_date, get_schedule_by_week,
   },
@@ -45,7 +45,10 @@ pub async fn default_schedule(
 ) -> AppResult<Json<DefaultScheduleResponse>> {
   let schedule = schedule_service.get_default_schedule().await?;
 
-  Ok((StatusCode::OK, Json(DefaultScheduleResponse(schedule))))
+  Ok(AppResponse::new(
+    StatusCode::OK,
+    Json(DefaultScheduleResponse(schedule)),
+  ))
 }
 
 pub async fn schedule(
@@ -66,7 +69,10 @@ pub async fn schedule(
     Some(date) => {
       let data = get_schedule_by_date(date, &params.group_id, &db, schedule_service).await?;
 
-      Ok((data.0, Json(ScheduleResponse::Date(data.1))))
+      Ok(AppResponse::new(
+        data.status,
+        Json(ScheduleResponse::Date(data.body)),
+      ))
     }
     None => {
       let data = get_schedule_by_week(
@@ -78,7 +84,10 @@ pub async fn schedule(
       )
       .await?;
 
-      Ok((data.0, Json(ScheduleResponse::Week(data.1))))
+      Ok(AppResponse::new(
+        data.status,
+        Json(ScheduleResponse::Week(data.body)),
+      ))
     }
   }
 }
