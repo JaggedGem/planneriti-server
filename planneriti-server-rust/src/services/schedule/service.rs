@@ -9,7 +9,7 @@ use crate::{
   domain::error::DomainResult,
   domain::schedule::period::SchedulePeriod,
   integrations::ceiti::{CeitiClient, mapper},
-  services::schedule::error::ScheduleServiceResult,
+  services::schedule::error::{ScheduleServiceError, ScheduleServiceResult},
 };
 
 pub struct ScheduleService {
@@ -55,6 +55,21 @@ impl ScheduleService {
     Ok(())
   }
 
+  async fn get_cached_schedule(&self) -> ScheduleServiceResult<Option<Vec<SchedulePeriod>>> {
+    let rows = self.db.get_default_schedule().await?;
+
+    if rows.is_empty() {
+      return Ok(None);
+    }
+
+    let schedule = rows
+      .into_iter()
+      .map(SchedulePeriod::try_from)
+      .collect::<DomainResult<Vec<_>>>()?;
+
+    Ok(Some(schedule))
+  }
+
   pub async fn get_default_schedule(&self) -> ScheduleServiceResult<Vec<SchedulePeriod>> {
     let sync_state = self.db.get_sync_state().await?;
 
@@ -67,38 +82,67 @@ impl ScheduleService {
         .map(SchedulePeriod::try_from)
         .collect::<DomainResult<Vec<_>>>()?,
       _ => {
-        let res = self.ceiti_client.get_default_schedule().await?;
+        let res = self.ceiti_client.get_default_schedule().await;
 
-        let new_import_id = res.import_id.clone();
-        let new_published_at = res.published_at;
+        match res {
+          Ok(res) => {
+            let new_import_id = res.import_id.clone();
+            let new_published_at = res.published_at;
 
-        let periods = mapper::try_into_domain(res)?;
-        let should_sync = match &sync_state {
-          Some(row) => {
-            new_published_at > row.published_at
-              || (new_published_at == row.published_at && new_import_id != row.import_id)
+            let periods = match mapper::try_into_domain(res) {
+              Ok(periods) => periods,
+              Err(err) => {
+                tracing::warn!(
+                  error = ?err,
+                  "CEITI API response could not be converted; checking for a cached schedule"
+                );
+
+                match self.get_cached_schedule().await? {
+                  Some(schedule) => return Ok(schedule),
+                  None => return Err(ScheduleServiceError::Domain(err)),
+                }
+              }
+            };
+            let should_sync = match &sync_state {
+              Some(row) => {
+                new_published_at > row.published_at
+                  || (new_published_at == row.published_at && new_import_id != row.import_id)
+              }
+              None => true,
+            };
+
+            if should_sync {
+              self
+                .sync(&new_import_id, &new_published_at, &periods)
+                .await?;
+            } else {
+              self.db.touch_sync_state(Utc::now()).await?;
+              return Ok(
+                self
+                  .db
+                  .get_default_schedule()
+                  .await?
+                  .into_iter()
+                  .map(SchedulePeriod::try_from)
+                  .collect::<DomainResult<Vec<_>>>()?,
+              );
+            }
+
+            periods
           }
-          None => true,
-        };
 
-        if should_sync {
-          self
-            .sync(&new_import_id, &new_published_at, &periods)
-            .await?;
-        } else {
-          self.db.touch_sync_state(Utc::now()).await?;
-          return Ok(
-            self
-              .db
-              .get_default_schedule()
-              .await?
-              .into_iter()
-              .map(SchedulePeriod::try_from)
-              .collect::<DomainResult<Vec<_>>>()?,
-          );
+          Err(err) => {
+            tracing::warn!(
+              error = ?err,
+              "CEITI API request failed; checking for a cached schedule"
+            );
+
+            match self.get_cached_schedule().await? {
+              Some(schedule) => schedule,
+              None => return Err(ScheduleServiceError::Ceiti(err)),
+            }
+          }
         }
-
-        periods
       }
     };
 

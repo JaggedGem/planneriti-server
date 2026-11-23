@@ -9,7 +9,7 @@ use crate::{
     error::DomainError,
     schedule::period::{OverrideMode, OverrideSource, SchedulePeriod},
   },
-  error::AppResult,
+  error::{AppError, AppResult},
   services::schedule::ScheduleService,
 };
 
@@ -35,12 +35,21 @@ pub async fn get_schedule_by_date(
   db: &Database,
   schedule_service: Arc<ScheduleService>,
 ) -> AppResult<ByDateResponse> {
+  let periods = schedule_service.get_default_schedule().await?;
+  let response = get_schedule_by_date_with_periods(date, group_id, db, periods).await?;
+  Ok((StatusCode::OK, response))
+}
+
+async fn get_schedule_by_date_with_periods(
+  date: NaiveDate,
+  group_id: &Option<String>,
+  db: &Database,
+  mut periods: Vec<SchedulePeriod>,
+) -> Result<ByDateResponse, AppError> {
   let r#override = match db.find_date_override(date, group_id.as_deref()).await {
     Ok(val) => val,
     Err(error) => return Err(error.into()),
   };
-
-  let mut periods = schedule_service.get_default_schedule().await?;
 
   match r#override {
     Some(val) if val.is_active.unwrap_or(true) => {
@@ -80,25 +89,19 @@ pub async fn get_schedule_by_date(
         }
       }
 
-      Ok((
-        StatusCode::OK,
-        ByDateResponse {
-          date,
-          r#override: Some(r#override),
-          periods,
-          weekday: date.weekday(),
-        },
-      ))
-    }
-    _ => Ok((
-      StatusCode::OK,
-      ByDateResponse {
+      Ok(ByDateResponse {
         date,
-        weekday: date.weekday(),
+        r#override: Some(r#override),
         periods,
-        r#override: None,
-      },
-    )),
+        weekday: date.weekday(),
+      })
+    }
+    _ => Ok(ByDateResponse {
+      date,
+      weekday: date.weekday(),
+      periods,
+      r#override: None,
+    }),
   }
 }
 
@@ -125,11 +128,11 @@ pub async fn get_schedule_by_week(
       crate::error::AppError::bad_request("The requested week is outside the supported date range")
     })?;
 
+  let periods = schedule_service.get_default_schedule().await?;
   let mut days: Vec<ByDateResponse> = Vec::new();
   for day in monday.iter_days().take(7) {
-    let day_schedule = get_schedule_by_date(day, &group_id, db, schedule_service.clone())
-      .await?
-      .1;
+    let day_schedule =
+      get_schedule_by_date_with_periods(day, &group_id, db, periods.clone()).await?;
 
     days.push(day_schedule);
   }

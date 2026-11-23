@@ -5,7 +5,7 @@ use crate::common::serde::time::minute_precision;
 use crate::domain::error::{DomainError, DomainResult};
 use serde::Serialize;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SchedulePeriod {
   pub id: PeriodId,
 
