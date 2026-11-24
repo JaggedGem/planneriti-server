@@ -39,7 +39,7 @@ pub fn try_into_domain(response: ScheduleResponse) -> DomainResult<Vec<ScheduleP
   let mut periods = Vec::with_capacity(response.periods.len());
   for period in response.periods {
     let period = SchedulePeriod::try_from(period)?;
-    if !period_ids.insert(period.id().0) {
+    if !period_ids.insert(period.id.0) {
       return Err(DomainError::DuplicatePeriodNumber);
     }
     periods.push(period);
@@ -67,7 +67,7 @@ mod tests {
     let periods = try_into_domain(response).unwrap();
 
     assert_eq!(periods.len(), 1);
-    assert_eq!(periods[0].id().0, 0);
+    assert_eq!(periods[0].id.0, 0);
   }
 
   #[test]
@@ -132,10 +132,7 @@ mod tests {
     };
     let periods = try_into_domain(response).unwrap();
     assert_eq!(
-      periods
-        .iter()
-        .map(|period| period.id().0)
-        .collect::<Vec<_>>(),
+      periods.iter().map(|period| period.id.0).collect::<Vec<_>>(),
       [0, 2]
     );
   }

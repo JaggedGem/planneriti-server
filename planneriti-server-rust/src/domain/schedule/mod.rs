@@ -19,12 +19,3 @@ impl OverrideId {
     Self(id)
   }
 }
-
-#[derive(Debug, Copy, Clone)]
-pub struct GroupId(pub u16);
-
-impl GroupId {
-  pub fn new(id: u16) -> Self {
-    Self(id)
-  }
-}

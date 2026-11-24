@@ -1,6 +1,6 @@
 use chrono::{NaiveDate, NaiveTime, Weekday};
 
-use super::{GroupId, OverrideId, PeriodId};
+use super::{OverrideId, PeriodId};
 use crate::common::serde::time::minute_precision;
 use crate::domain::error::{DomainError, DomainResult};
 use serde::Serialize;
@@ -30,20 +30,6 @@ impl SchedulePeriod {
   }
 }
 
-impl SchedulePeriod {
-  pub fn id(&self) -> PeriodId {
-    self.id
-  }
-
-  pub fn start_time(&self) -> NaiveTime {
-    self.start_time
-  }
-
-  pub fn end_time(&self) -> NaiveTime {
-    self.end_time
-  }
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverrideSource {
@@ -69,42 +55,31 @@ impl TryFrom<String> for OverrideSource {
 }
 
 pub struct DateOverride {
-  id: OverrideId,
-  date: NaiveDate,
-  mode: OverrideMode,
-  reason: String,
-  group_id: Option<GroupId>,
-  is_active: bool,
-  source: OverrideSource,
+  pub id: OverrideId,
+  pub date: NaiveDate,
+  pub mode: OverrideMode,
+  pub reason: String,
+  pub is_active: bool,
+  pub source: OverrideSource,
 }
 
 impl DateOverride {
-  pub fn id(&self) -> OverrideId {
-    self.id
-  }
-
-  pub fn date(&self) -> NaiveDate {
-    self.date
-  }
-
-  pub fn mode(&self) -> &OverrideMode {
-    &self.mode
-  }
-
-  pub fn reason(&self) -> &str {
-    &self.reason
-  }
-
-  pub fn group_id(&self) -> Option<GroupId> {
-    self.group_id
-  }
-
-  pub fn is_active(&self) -> bool {
-    self.is_active
-  }
-
-  pub fn source(&self) -> &OverrideSource {
-    &self.source
+  pub fn new(
+    id: i64,
+    date: NaiveDate,
+    mode: String,
+    reason: String,
+    is_active: bool,
+    source: String,
+  ) -> DomainResult<Self> {
+    Ok(Self {
+      id: OverrideId::new(id),
+      date,
+      mode: mode.try_into()?,
+      reason,
+      is_active,
+      source: source.try_into()?,
+    })
   }
 }
 
@@ -156,8 +131,6 @@ pub enum RecoverySource {
 pub struct EffectiveScheduleDay {
   date: NaiveDate,
   periods: Vec<SchedulePeriod>,
-  base_periods: Vec<SchedulePeriod>,
-  applied_override: Option<AppliedOverride>,
 }
 
 impl EffectiveScheduleDay {
@@ -168,43 +141,35 @@ impl EffectiveScheduleDay {
   pub fn periods(&self) -> &[SchedulePeriod] {
     &self.periods
   }
-
-  pub fn base_periods(&self) -> &[SchedulePeriod] {
-    &self.base_periods
-  }
-
-  pub fn applied_override(&self) -> Option<&AppliedOverride> {
-    self.applied_override.as_ref()
-  }
 }
 
-pub struct AppliedOverride {
-  id: OverrideId,
-  mode: OverrideMode,
-  reason: String,
-  source: OverrideSource,
-  recovery_source: RecoverySource,
+pub struct ScheduleOverride {
+  pub id: OverrideId,
+  pub mode: OverrideMode,
+  pub reason: String,
+  pub source: OverrideSource,
+  pub recovery_source: Option<RecoverySource>,
+
+  pub removed_periods: Vec<PeriodId>,
+  pub overridden_periods: Vec<SchedulePeriod>,
 }
 
-impl AppliedOverride {
-  pub fn id(&self) -> OverrideId {
-    self.id
-  }
-
-  pub fn mode(&self) -> &OverrideMode {
-    &self.mode
-  }
-
-  pub fn reason(&self) -> &str {
-    &self.reason
-  }
-
-  pub fn source(&self) -> &OverrideSource {
-    &self.source
-  }
-
-  pub fn recovery_source(&self) -> &RecoverySource {
-    &self.recovery_source
+impl ScheduleOverride {
+  pub fn new(
+    meta: DateOverride,
+    recovery_source: Option<RecoverySource>,
+    removed: Vec<PeriodId>,
+    overridden: Vec<SchedulePeriod>,
+  ) -> Self {
+    Self {
+      id: meta.id,
+      mode: meta.mode,
+      reason: meta.reason,
+      source: meta.source,
+      recovery_source,
+      removed_periods: removed,
+      overridden_periods: overridden,
+    }
   }
 }
 
@@ -228,9 +193,9 @@ mod tests {
     let end = NaiveTime::from_hms_opt(9, 20, 0).unwrap();
     let period = SchedulePeriod::new(2, start, end).unwrap();
 
-    assert_eq!(period.id().0, 2);
-    assert_eq!(period.start_time(), start);
-    assert_eq!(period.end_time(), end);
+    assert_eq!(period.id.0, 2);
+    assert_eq!(period.start_time, start);
+    assert_eq!(period.end_time, end);
     assert!(SchedulePeriod::new(2, end, start).is_err());
     assert!(SchedulePeriod::new(2, start, start).is_err());
   }

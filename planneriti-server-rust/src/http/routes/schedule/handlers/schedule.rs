@@ -26,8 +26,6 @@ pub struct ScheduleParams {
   pub date: Option<NaiveDate>,
   pub week_offset: Option<i32>,
   pub anchor_date: Option<NaiveDate>,
-  #[serde(alias = "group_name", alias = "groupName")]
-  pub group_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -56,18 +54,9 @@ pub async fn schedule(
   State(schedule_service): State<Arc<ScheduleService>>,
   State(db): State<Database>,
 ) -> AppResult<Json<ScheduleResponse>> {
-  if params
-    .group_id
-    .as_deref()
-    .is_some_and(|group_id| group_id.trim().len() > 64)
-  {
-    return Err(crate::error::AppError::bad_request(
-      "The group_id cannot exceed 64 characters",
-    ));
-  }
   match params.date {
     Some(date) => {
-      let data = get_schedule_by_date(date, &params.group_id, &db, schedule_service).await?;
+      let data = get_schedule_by_date(date, &db, schedule_service).await?;
 
       Ok(AppResponse::new(
         data.status,
@@ -78,7 +67,6 @@ pub async fn schedule(
       let data = get_schedule_by_week(
         params.week_offset,
         params.anchor_date,
-        params.group_id,
         &db,
         schedule_service,
       )

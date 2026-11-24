@@ -214,54 +214,38 @@ async fn sqlite_repositories_read_and_write_fixture_models() {
   assert_eq!(user.id, 1);
   assert_eq!(user.is_verified, Some(true));
 
+  sqlx::query(
+    "UPDATE date_overrides SET mode = 'replace', source = 'manual' WHERE date = '2025-12-17'",
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+
   let override_row = database
-    .find_date_override(NaiveDate::from_ymd_opt(2025, 12, 17).unwrap(), None)
+    .find_date_override(NaiveDate::from_ymd_opt(2025, 12, 17).unwrap())
     .await
     .unwrap()
     .unwrap();
   let removed = database
-    .list_period_removals_by_date_override_id(override_row.id)
+    .list_period_removals_by_date_override_id(override_row.id.0)
     .await
     .unwrap();
-  assert_eq!(
-    removed
-      .iter()
-      .map(|row| row.period_index)
-      .collect::<Vec<_>>(),
-    [4]
-  );
+  assert_eq!(removed.iter().map(|row| row.0).collect::<Vec<_>>(), [4]);
 
   sqlx::query(
-    "INSERT INTO date_overrides (date, mode, reason, group_id, is_active)
-     VALUES ('2025-12-18', 'replace', 'group override', 'P-2422', TRUE)",
-  )
-  .execute(pool)
-  .await
-  .unwrap();
-  sqlx::query(
-    "INSERT INTO date_overrides (date, mode, reason, group_id, is_active)
-     VALUES ('2025-12-18', 'replace', 'active global override', '', TRUE)",
-  )
-  .execute(pool)
-  .await
-  .unwrap();
-  sqlx::query(
-    "INSERT INTO date_overrides (date, mode, reason, group_id, is_active)
-     VALUES ('2025-12-18', 'replace', 'inactive group override', 'P-2423', FALSE)",
+    "INSERT INTO date_overrides (date, mode, reason, is_active)
+     VALUES ('2025-12-18', 'replace', 'active override', TRUE)",
   )
   .execute(pool)
   .await
   .unwrap();
   let exact = database
-    .find_date_override(
-      NaiveDate::from_ymd_opt(2025, 12, 18).unwrap(),
-      Some("P-2423"),
-    )
+    .find_date_override(NaiveDate::from_ymd_opt(2025, 12, 18).unwrap())
     .await
     .unwrap()
     .unwrap();
-  assert_eq!(exact.reason, "active global override");
-  assert_eq!(exact.is_active, Some(true));
+  assert_eq!(exact.reason, "active override");
+  assert!(exact.is_active);
 
   let id = database
     .insert_encrypted_data(user.id, "test", "ciphertext", "nonce", "salt")

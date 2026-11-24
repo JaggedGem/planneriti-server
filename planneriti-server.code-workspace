@@ -75,6 +75,7 @@
       "clippy",
       "Datelike",
       "dotenvy",
+      "moka",
       "oneshot",
       "pycache",
       "pytest",

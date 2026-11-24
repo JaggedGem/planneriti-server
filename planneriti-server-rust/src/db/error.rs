@@ -1,6 +1,8 @@
 use sqlx::Error as SqlxError;
 use thiserror::Error;
 
+use crate::domain::error::DomainError;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstraintKind {
   Unique,
@@ -46,6 +48,9 @@ pub enum DatabaseError {
 
   #[error("No periods provided for sync")]
   NoPeriods,
+
+  #[error("Failed to convert database rows into domain representations")]
+  Domain(#[from] DomainError),
 }
 
 impl From<SqlxError> for DatabaseError {

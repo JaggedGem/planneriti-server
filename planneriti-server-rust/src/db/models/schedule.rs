@@ -9,9 +9,7 @@ pub struct DateOverrideRow {
 
   pub replace_weekday: Option<String>,
   pub recover_from_date: Option<NaiveDate>,
-  pub group_id: Option<String>,
-  pub group_name: Option<String>,
-  pub is_active: Option<bool>,
+  pub is_active: bool,
   pub source: String,
   pub updated_by: Option<String>,
   pub created_at: NaiveDateTime,
@@ -21,8 +19,8 @@ pub struct DateOverrideRow {
 #[derive(Debug, sqlx::FromRow)]
 pub struct DateOverridePeriodsRow {
   pub period_index: i32,
-  pub start_time: String,
-  pub end_time: String,
+  pub start_time: NaiveTime,
+  pub end_time: NaiveTime,
 }
 
 #[derive(Debug, sqlx::FromRow)]

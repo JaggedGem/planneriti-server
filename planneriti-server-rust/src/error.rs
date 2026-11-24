@@ -294,6 +294,12 @@ impl AppError {
             ErrorCode::UpstreamError,
             "An upstream dependency didn't return the expected data".to_owned(),
           ),
+
+          DatabaseError::Domain(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::InternalError,
+            "An unexpected error occurred".to_owned(),
+          ),
         }
       }
 
