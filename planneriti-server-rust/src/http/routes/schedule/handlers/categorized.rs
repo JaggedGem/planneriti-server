@@ -1,31 +1,16 @@
 use axum::http::StatusCode;
-use chrono::{Datelike, NaiveDate, TimeDelta, Utc, Weekday};
-use serde::Serialize;
+use chrono::{Datelike, NaiveDate, TimeDelta, Utc};
 use std::sync::Arc;
 
 use crate::{
   db::{Database, repositories::schedule::DateOverrideRepository},
-  domain::schedule::period::{OverrideMode, OverrideSource, SchedulePeriod},
+  domain::schedule::period::SchedulePeriod,
   error::{AppError, AppResponse, AppResult},
+  http::dto::schedule::{ByDateResponse, ByWeekResponse, OverrideResponse},
   services::schedule::ScheduleService,
 };
 
-#[derive(Debug, Serialize)]
-pub struct ByDateResponse {
-  date: NaiveDate,
-  weekday: Weekday,
-  periods: Vec<SchedulePeriod>,
-  r#override: Option<OverrideResponse>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct OverrideResponse {
-  id: i64,
-  mode: OverrideMode,
-  reason: String,
-  source: OverrideSource,
-}
-
+// todo: implement caches
 pub async fn get_schedule_by_date(
   date: NaiveDate,
   db: &Database,
@@ -92,11 +77,6 @@ async fn get_schedule_by_date_with_periods(
       r#override: None,
     }),
   }
-}
-
-#[derive(Debug, Serialize)]
-pub struct ByWeekResponse {
-  days: Vec<ByDateResponse>,
 }
 
 pub async fn get_schedule_by_week(

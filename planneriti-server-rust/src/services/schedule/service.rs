@@ -6,8 +6,7 @@ use crate::{
     Database, models::schedule::ScheduleSyncStateRow,
     repositories::schedule_repository::ScheduleRepository,
   },
-  domain::error::DomainResult,
-  domain::schedule::period::SchedulePeriod,
+  domain::{error::DomainResult, schedule::period::SchedulePeriod},
   integrations::ceiti::{CeitiClient, mapper},
   services::schedule::error::{ScheduleServiceError, ScheduleServiceResult},
 };
@@ -55,19 +54,15 @@ impl ScheduleService {
     Ok(())
   }
 
-  async fn get_cached_schedule(&self) -> ScheduleServiceResult<Option<Vec<SchedulePeriod>>> {
+  async fn get_cached_schedule(&self) -> ScheduleServiceResult<Vec<SchedulePeriod>> {
     let rows = self.db.get_default_schedule().await?;
-
-    if rows.is_empty() {
-      return Ok(None);
-    }
 
     let schedule = rows
       .into_iter()
       .map(SchedulePeriod::try_from)
       .collect::<DomainResult<Vec<_>>>()?;
 
-    Ok(Some(schedule))
+    Ok(schedule)
   }
 
   pub async fn get_default_schedule(&self) -> ScheduleServiceResult<Vec<SchedulePeriod>> {
@@ -98,8 +93,8 @@ impl ScheduleService {
                 );
 
                 match self.get_cached_schedule().await? {
-                  Some(schedule) => return Ok(schedule),
-                  None => return Err(ScheduleServiceError::Domain(err)),
+                  schedule if !schedule.is_empty() => return Ok(schedule),
+                  _ => return Err(ScheduleServiceError::Domain(err)),
                 }
               }
             };
@@ -138,8 +133,8 @@ impl ScheduleService {
             );
 
             match self.get_cached_schedule().await? {
-              Some(schedule) => schedule,
-              None => return Err(ScheduleServiceError::Ceiti(err)),
+              schedule if !schedule.is_empty() => schedule,
+              _ => return Err(ScheduleServiceError::Ceiti(err)),
             }
           }
         }

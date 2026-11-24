@@ -12,8 +12,9 @@ use crate::{
   db::Database,
   domain::schedule::period::SchedulePeriod,
   error::{AppResponse, AppResult},
-  http::routes::schedule::handlers::categorized::{
-    ByDateResponse, ByWeekResponse, get_schedule_by_date, get_schedule_by_week,
+  http::{
+    dto::schedule::ScheduleResponse,
+    routes::schedule::handlers::categorized::{get_schedule_by_date, get_schedule_by_week},
   },
   services::schedule::ScheduleService,
 };
@@ -26,16 +27,6 @@ pub struct ScheduleParams {
   pub date: Option<NaiveDate>,
   pub week_offset: Option<i32>,
   pub anchor_date: Option<NaiveDate>,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "type")]
-pub enum ScheduleResponse {
-  #[serde(rename = "date")]
-  Date(ByDateResponse),
-
-  #[serde(rename = "week")]
-  Week(ByWeekResponse),
 }
 
 pub async fn default_schedule(

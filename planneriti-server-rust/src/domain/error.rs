@@ -19,6 +19,9 @@ pub enum DomainError {
 
   #[error("The override source parsed is invalid")]
   InvalidOverrideSource,
+
+  #[error("The schedule response parsed is invalid")]
+  InvalidScheduleResponse,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

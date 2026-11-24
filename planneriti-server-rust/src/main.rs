@@ -5,10 +5,10 @@ use clap::Parser;
 use planneriti_server_rust::{
   config::Config,
   db::Database,
-  http::{AppState, build_router},
+  http::{AppState, ScheduleState, build_router},
   integrations::ceiti::CeitiClient,
   logging, server,
-  services::schedule::ScheduleService,
+  services::schedule::{ScheduleService, cache::ScheduleCache},
   shutdown,
 };
 use tokio::net::TcpListener;
@@ -36,7 +36,10 @@ async fn run_server(config: Config, database: Database) -> Result<()> {
   let router = build_router(AppState {
     config: Arc::new(config),
     database,
-    schedule_service,
+    schedule: ScheduleState {
+      service: schedule_service,
+      cache: ScheduleCache::new(),
+    },
   });
   tracing::info!(address = %listener.local_addr()?, "HTTP server listening");
   server::serve(

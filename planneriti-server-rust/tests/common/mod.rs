@@ -3,11 +3,9 @@ use std::sync::Arc;
 use planneriti_server_rust::{
   config::{Config, DatabaseConfig, HttpConfig, PoolConfig, SecurityConfig, ServerConfig},
   db::Database,
-  http::AppState,
-};
-
-use planneriti_server_rust::{
-  integrations::ceiti::CeitiClient, services::schedule::ScheduleService,
+  http::{AppState, ScheduleState},
+  integrations::ceiti::CeitiClient,
+  services::schedule::{ScheduleService, cache::ScheduleCache},
 };
 
 pub fn config() -> Config {
@@ -54,6 +52,9 @@ pub async fn state() -> AppState {
   AppState {
     config: Arc::new(config),
     database,
-    schedule_service,
+    schedule: ScheduleState {
+      service: schedule_service,
+      cache: ScheduleCache::new(),
+    },
   }
 }

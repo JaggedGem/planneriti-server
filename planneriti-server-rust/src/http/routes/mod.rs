@@ -13,6 +13,12 @@ use crate::http::AppState;
 use crate::services::schedule::ScheduleService;
 pub use handlers::not_found;
 
+impl FromRef<AppState> for Arc<ScheduleService> {
+  fn from_ref(state: &AppState) -> Self {
+    state.schedule.service.clone()
+  }
+}
+
 pub fn public_router<S>() -> Router<S>
 where
   S: Clone + Send + Sync + 'static,

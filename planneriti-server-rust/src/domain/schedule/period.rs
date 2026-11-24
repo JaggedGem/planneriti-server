@@ -30,7 +30,7 @@ impl SchedulePeriod {
   }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "lowercase")]
 pub enum OverrideSource {
   Manual,
@@ -89,7 +89,7 @@ pub enum DayState {
   Normal,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "lowercase")]
 pub enum OverrideMode {
   Replace,

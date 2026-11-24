@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
 pub struct ApiResponse<T> {
@@ -16,7 +16,7 @@ pub struct ApiData<T> {
   pub json: T,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ScheduleResponse {
   #[serde(rename = "importId")]
   pub import_id: String,
@@ -27,7 +27,7 @@ pub struct ScheduleResponse {
   pub periods: Vec<PeriodResponse>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct PeriodResponse {
   pub number: u16,
 
