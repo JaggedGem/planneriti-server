@@ -22,6 +22,9 @@ pub enum DomainError {
 
   #[error("The schedule response parsed is invalid")]
   InvalidScheduleResponse,
+
+  #[error("The etag generated is invalid")]
+  InvalidEtag,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

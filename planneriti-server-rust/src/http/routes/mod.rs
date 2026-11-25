@@ -9,7 +9,7 @@ use axum::extract::FromRef;
 use std::sync::Arc;
 
 use crate::db::Database;
-use crate::http::AppState;
+use crate::http::{AppState, ScheduleState};
 use crate::services::schedule::ScheduleService;
 pub use handlers::not_found;
 
@@ -24,6 +24,7 @@ where
   S: Clone + Send + Sync + 'static,
   Database: FromRef<S>,
   Arc<ScheduleService>: FromRef<S>,
+  ScheduleState: FromRef<S>,
 {
   public::router()
 }

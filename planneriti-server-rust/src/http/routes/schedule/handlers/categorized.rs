@@ -1,4 +1,5 @@
 use axum::http::StatusCode;
+use axum_extra::headers::ETag;
 use chrono::{Datelike, NaiveDate, TimeDelta, Utc};
 use std::sync::Arc;
 
@@ -6,26 +7,46 @@ use crate::{
   db::{Database, repositories::schedule::DateOverrideRepository},
   domain::schedule::period::SchedulePeriod,
   error::{AppError, AppResponse, AppResult},
-  http::dto::schedule::{ByDateResponse, ByWeekResponse, OverrideResponse},
-  services::schedule::ScheduleService,
+  http::{
+    dto::schedule::{ByDateResponse, ByWeekResponse, OverrideResponse, ScheduleResponse},
+    routes::schedule::handlers::CachedDate,
+  },
+  services::schedule::{
+    ScheduleService,
+    cache::{ScheduleCache, generate_etag},
+  },
 };
 
-// todo: implement caches
 pub async fn get_schedule_by_date(
   date: NaiveDate,
   db: &Database,
   schedule_service: Arc<ScheduleService>,
+  schedule_cache: ScheduleCache,
 ) -> AppResult<ByDateResponse> {
   let periods = schedule_service.get_default_schedule().await?;
-  let response = get_schedule_by_date_with_periods(date, db, periods).await?;
-  Ok(AppResponse::new(StatusCode::OK, response))
+  let response = get_schedule_by_date_with_periods(date, db, schedule_cache, periods).await?;
+
+  let app_response = AppResponse::new(StatusCode::OK, response.response);
+
+  Ok(match response.etag {
+    Some(val) => app_response.with_typed_header(val),
+    None => app_response,
+  })
 }
 
 async fn get_schedule_by_date_with_periods(
   date: NaiveDate,
   db: &Database,
+  schedule_cache: ScheduleCache,
   mut periods: Vec<SchedulePeriod>,
-) -> Result<ByDateResponse, AppError> {
+) -> Result<CachedDate, AppError> {
+  if let Some(res) = schedule_cache.get_base(date).await {
+    return Ok(CachedDate {
+      response: res.schedule.clone(),
+      etag: Some(res.etag.clone()),
+    });
+  }
+
   let r#override = match db.find_date_override(date).await {
     Ok(val) => val,
     Err(error) => return Err(error.into()),
@@ -63,19 +84,49 @@ async fn get_schedule_by_date_with_periods(
         }
       }
 
-      Ok(ByDateResponse {
+      let response = ByDateResponse {
         date,
         r#override: Some(r#override),
         periods,
         weekday: date.weekday(),
-      })
+      };
+
+      let etag = match schedule_cache.insert_base(date, response.clone()).await {
+        Ok(val) => Some(val),
+        Err(error) => {
+          tracing::warn!(
+            error = ?error,
+            "Response could not be cached"
+          );
+
+          None
+        }
+      };
+
+      Ok(CachedDate { response, etag })
     }
-    _ => Ok(ByDateResponse {
-      date,
-      weekday: date.weekday(),
-      periods,
-      r#override: None,
-    }),
+    _ => {
+      let response = ByDateResponse {
+        date,
+        weekday: date.weekday(),
+        periods,
+        r#override: None,
+      };
+
+      let etag = match schedule_cache.insert_base(date, response.clone()).await {
+        Ok(val) => Some(val),
+        Err(error) => {
+          tracing::warn!(
+            error = ?error,
+            "Response could not be cached"
+          );
+
+          None
+        }
+      };
+
+      Ok(CachedDate { response, etag })
+    }
   }
 }
 
@@ -84,6 +135,7 @@ pub async fn get_schedule_by_week(
   anchor: Option<NaiveDate>,
   db: &Database,
   schedule_service: Arc<ScheduleService>,
+  schedule_cache: ScheduleCache,
 ) -> AppResult<ByWeekResponse> {
   let anchor = anchor.unwrap_or_else(|| Utc::now().date_naive());
   let days_since_monday = TimeDelta::days(anchor.weekday().num_days_from_monday().into());
@@ -96,13 +148,34 @@ pub async fn get_schedule_by_week(
       crate::error::AppError::bad_request("The requested week is outside the supported date range")
     })?;
 
-  let periods = schedule_service.get_default_schedule().await?;
-  let mut days: Vec<ByDateResponse> = Vec::new();
+  let periods: Vec<SchedulePeriod> = schedule_service.get_default_schedule().await?;
+  let mut responses: Vec<ByDateResponse> = Vec::new();
+  let mut etags: Vec<Option<ETag>> = Vec::new();
   for day in monday.iter_days().take(7) {
-    let day_schedule = get_schedule_by_date_with_periods(day, db, periods.clone()).await?;
+    let cached_date =
+      get_schedule_by_date_with_periods(day, db, schedule_cache.clone(), periods.clone()).await?;
 
-    days.push(day_schedule);
+    responses.push(cached_date.response);
+    etags.push(cached_date.etag);
   }
 
-  Ok(AppResponse::new(StatusCode::OK, ByWeekResponse { days }))
+  let response = ByWeekResponse { days: responses };
+  let etag = match generate_etag(&ScheduleResponse::Week(response.clone())) {
+    Ok(val) => Some(val),
+    Err(error) => {
+      tracing::warn!(
+        error = ?error,
+        "Failed to generate etag for the week response aggregate"
+      );
+
+      None
+    }
+  };
+
+  let app_response = AppResponse::new(StatusCode::OK, response);
+
+  Ok(match etag {
+    Some(val) => app_response.with_typed_header(val),
+    None => app_response,
+  })
 }

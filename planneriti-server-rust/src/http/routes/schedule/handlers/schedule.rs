@@ -4,6 +4,10 @@ use axum::{
   Json,
   extract::{Query, State},
 };
+use axum_extra::{
+  TypedHeader,
+  headers::{ETag, HeaderMapExt, IfNoneMatch},
+};
 use chrono::NaiveDate;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -13,6 +17,7 @@ use crate::{
   domain::schedule::period::SchedulePeriod,
   error::{AppResponse, AppResult},
   http::{
+    ScheduleState,
     dto::schedule::ScheduleResponse,
     routes::schedule::handlers::categorized::{get_schedule_by_date, get_schedule_by_week},
   },
@@ -42,31 +47,41 @@ pub async fn default_schedule(
 
 pub async fn schedule(
   Query(params): Query<ScheduleParams>,
-  State(schedule_service): State<Arc<ScheduleService>>,
+  State(schedule): State<ScheduleState>,
   State(db): State<Database>,
+  if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> AppResult<Json<ScheduleResponse>> {
   match params.date {
     Some(date) => {
-      let data = get_schedule_by_date(date, &db, schedule_service).await?;
+      let data = get_schedule_by_date(date, &db, schedule.service, schedule.cache).await?;
 
-      Ok(AppResponse::new(
-        data.status,
-        Json(ScheduleResponse::Date(data.body)),
-      ))
+      if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
+        (if_none_match, data.headers.typed_get::<ETag>())
+        && !client_etags.precondition_passes(&current_etag)
+      {
+        return Ok(AppResponse::empty(StatusCode::NOT_MODIFIED).with_headers(data.headers));
+      }
+
+      Ok(data.map(|body| Json(ScheduleResponse::Date(body))))
     }
     None => {
       let data = get_schedule_by_week(
         params.week_offset,
         params.anchor_date,
         &db,
-        schedule_service,
+        schedule.service,
+        schedule.cache,
       )
       .await?;
 
-      Ok(AppResponse::new(
-        data.status,
-        Json(ScheduleResponse::Week(data.body)),
-      ))
+      if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
+        (if_none_match, data.headers.typed_get::<ETag>())
+        && !client_etags.precondition_passes(&current_etag)
+      {
+        return Ok(AppResponse::empty(StatusCode::NOT_MODIFIED).with_headers(data.headers));
+      }
+
+      Ok(data.map(|body| Json(ScheduleResponse::Week(body))))
     }
   }
 }

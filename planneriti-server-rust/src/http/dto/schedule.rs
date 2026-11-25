@@ -19,7 +19,7 @@ pub struct ByDateResponse {
   pub r#override: Option<OverrideResponse>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 pub struct ByWeekResponse {
   pub days: Vec<ByDateResponse>,
 }

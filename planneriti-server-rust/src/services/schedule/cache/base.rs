@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use axum_extra::headers::ETag;
 use chrono::NaiveDate;
 use moka::future::Cache;
 
@@ -10,7 +11,7 @@ use crate::{
 
 pub struct CachedBaseSchedule {
   pub schedule: ByDateResponse,
-  pub etag: String,
+  pub etag: ETag,
 }
 
 #[derive(Clone)]
@@ -41,15 +42,21 @@ impl ScheduleCache {
     &self,
     date: NaiveDate,
     schedule: ByDateResponse,
-  ) -> ScheduleCacheResult<()> {
+  ) -> ScheduleCacheResult<ETag> {
     let etag = generate_etag(&ScheduleResponse::Date(schedule.clone()))?;
 
     self
       .base
-      .insert(date, Arc::new(CachedBaseSchedule { schedule, etag }))
+      .insert(
+        date,
+        Arc::new(CachedBaseSchedule {
+          schedule,
+          etag: etag.clone(),
+        }),
+      )
       .await;
 
-    Ok(())
+    Ok(etag)
   }
 
   pub async fn invalidate_base(&self, date: NaiveDate) {

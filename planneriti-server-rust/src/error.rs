@@ -11,6 +11,7 @@ use axum::{
   http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
   response::{IntoResponse, Response},
 };
+use axum_extra::headers::HeaderMapExt;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -384,7 +385,7 @@ impl From<DomainError> for AppError {
 pub struct AppResponse<T> {
   pub status: StatusCode,
   pub headers: HeaderMap,
-  pub body: T,
+  pub body: Option<T>,
 }
 
 impl<T> AppResponse<T> {
@@ -392,7 +393,15 @@ impl<T> AppResponse<T> {
     Self {
       status,
       headers: HeaderMap::new(),
-      body,
+      body: Some(body),
+    }
+  }
+
+  pub fn empty(status: StatusCode) -> Self {
+    Self {
+      status,
+      headers: HeaderMap::new(),
+      body: None,
     }
   }
 
@@ -400,11 +409,32 @@ impl<T> AppResponse<T> {
     self.headers.insert(name, value);
     self
   }
+
+  pub fn with_headers(mut self, headers: HeaderMap) -> Self {
+    self.headers = headers;
+    self
+  }
+
+  pub fn map<U>(self, map: impl FnOnce(T) -> U) -> AppResponse<U> {
+    AppResponse {
+      status: self.status,
+      headers: self.headers,
+      body: self.body.map(map),
+    }
+  }
+
+  pub fn with_typed_header<H: axum_extra::headers::Header>(mut self, header: H) -> Self {
+    self.headers.typed_insert(header);
+    self
+  }
 }
 
 impl<T: IntoResponse> IntoResponse for AppResponse<T> {
   fn into_response(self) -> Response {
-    let mut response = self.body.into_response();
+    let mut response = match self.body {
+      Some(body) => (self.status, self.headers.clone(), body).into_response(),
+      None => (self.status, self.headers.clone()).into_response(),
+    };
 
     *response.status_mut() = self.status;
     response.headers_mut().extend(self.headers);
