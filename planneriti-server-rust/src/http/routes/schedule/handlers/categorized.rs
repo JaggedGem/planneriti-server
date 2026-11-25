@@ -17,6 +17,7 @@ use crate::{
   },
 };
 
+// todo: maybe move cache responsibility to schedule_service
 pub async fn get_schedule_by_date(
   date: NaiveDate,
   db: &Database,
