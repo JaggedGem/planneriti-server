@@ -23,7 +23,7 @@ pub async fn get_schedule_by_date(
   schedule_service: Arc<ScheduleService>,
   schedule_cache: ScheduleCache,
 ) -> AppResult<ByDateResponse> {
-  let periods = schedule_service.get_default_schedule().await?;
+  let periods = schedule_service.get_default_schedule().await?.data;
   let response = get_schedule_by_date_with_periods(date, db, schedule_cache, periods).await?;
 
   let app_response = AppResponse::new(StatusCode::OK, response.response);
@@ -148,7 +148,7 @@ pub async fn get_schedule_by_week(
       crate::error::AppError::bad_request("The requested week is outside the supported date range")
     })?;
 
-  let periods: Vec<SchedulePeriod> = schedule_service.get_default_schedule().await?;
+  let periods: Vec<SchedulePeriod> = schedule_service.get_default_schedule().await?.data;
   let mut responses: Vec<ByDateResponse> = Vec::new();
   let mut etags: Vec<Option<ETag>> = Vec::new();
   for day in monday.iter_days().take(7) {

@@ -26,3 +26,43 @@ impl From<DatabaseError> for ScheduleServiceError {
 }
 
 pub type ScheduleServiceResult<T> = Result<T, ScheduleServiceError>;
+
+#[cfg(test)]
+mod tests {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+  use crate::db::DatabaseError;
+
+  #[test]
+  fn database_domain_errors_are_promoted_to_domain_variants() {
+    assert!(matches!(
+      ScheduleServiceError::from(DatabaseError::Domain(DomainError::InvalidPeriodNumber)),
+      ScheduleServiceError::Domain(DomainError::InvalidPeriodNumber)
+    ));
+    assert!(matches!(
+      ScheduleServiceError::from(DatabaseError::NoPeriods),
+      ScheduleServiceError::Database(DatabaseError::NoPeriods)
+    ));
+  }
+
+  #[test]
+  fn messages_are_stable_and_do_not_leak_sources() {
+    for (error, expected) in [
+      (
+        ScheduleServiceError::Database(DatabaseError::NoPeriods),
+        "Database operation failed",
+      ),
+      (
+        ScheduleServiceError::Domain(DomainError::InvalidEtag),
+        "Response to domain conversion failed",
+      ),
+      (
+        ScheduleServiceError::Ceiti(CeitiError::RequestFailed { error: None }),
+        "CEITI API request failed",
+      ),
+    ] {
+      assert_eq!(error.to_string(), expected);
+    }
+  }
+}

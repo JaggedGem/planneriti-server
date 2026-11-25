@@ -183,6 +183,7 @@ impl EffectiveScheduleWeek {
   }
 }
 
+#[derive(Clone, Debug)]
 pub struct ScheduleSyncState {
   pub import_id: String,
   pub published_at: DateTime<Utc>,

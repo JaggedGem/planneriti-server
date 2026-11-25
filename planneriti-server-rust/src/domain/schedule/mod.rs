@@ -19,3 +19,20 @@ impl OverrideId {
     Self(id)
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  #[test]
+  fn identifiers_store_and_serialize_their_inner_value() {
+    assert_eq!(PeriodId::new(3).0, 3);
+    assert_eq!(OverrideId::new(7).0, 7);
+    assert_eq!(
+      serde_json::to_value(PeriodId::new(3)).unwrap(),
+      serde_json::json!(3)
+    );
+  }
+}

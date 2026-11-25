@@ -527,4 +527,40 @@ mod tests {
     assert_eq!(message, "An unexpected error occurred");
     assert!(!message.contains("10.0.0.5"));
   }
+
+  #[test]
+  fn error_chain_joins_nested_sources() {
+    #[derive(Debug)]
+    struct Leaf;
+
+    impl std::fmt::Display for Leaf {
+      fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "leaf failure")
+      }
+    }
+
+    impl StdError for Leaf {}
+
+    #[derive(Debug)]
+    struct Middle {
+      source: Leaf,
+    }
+
+    impl std::fmt::Display for Middle {
+      fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "middle failure")
+      }
+    }
+
+    impl StdError for Middle {
+      fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        Some(&self.source)
+      }
+    }
+
+    assert_eq!(
+      format_error_chain(&Middle { source: Leaf }),
+      "middle failure -> leaf failure"
+    );
+  }
 }

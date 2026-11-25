@@ -564,6 +564,51 @@ async fn default_schedule_and_plain_dates_are_served_from_the_database() {
 }
 
 #[tokio::test]
+async fn default_schedule_conditional_get_returns_not_modified() {
+  let state = common::state().await;
+  seed_schedule(&state).await;
+  let router = build_router(state);
+
+  let initial = router
+    .clone()
+    .oneshot(
+      request("GET", "/api/schedule/default")
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(initial.status(), StatusCode::OK);
+  assert_eq!(
+    initial.headers()["cache-control"],
+    "public, max-age=120, stale-while-revalidate=300"
+  );
+  let etag = initial.headers()["etag"].clone();
+  assert!(etag.to_str().unwrap().starts_with('"'));
+
+  let conditional = router
+    .oneshot(
+      request("GET", "/api/schedule/default")
+        .header("if-none-match", etag)
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(conditional.status(), StatusCode::NOT_MODIFIED);
+  assert_eq!(
+    conditional.headers()["cache-control"],
+    "public, max-age=120, stale-while-revalidate=300"
+  );
+  assert!(
+    to_bytes(conditional.into_body(), 1024)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+}
+
+#[tokio::test]
 async fn week_offsets_move_from_the_containing_monday_and_reject_overflow() {
   let state = common::state().await;
   seed_schedule(&state).await;

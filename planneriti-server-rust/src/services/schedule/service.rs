@@ -1,3 +1,4 @@
+use axum_extra::headers::ETag;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::{
@@ -6,23 +7,39 @@ use crate::{
     Database, models::schedule::ScheduleSyncStateRow,
     repositories::schedule_repository::ScheduleRepository,
   },
-  domain::schedule::period::SchedulePeriod,
+  domain::schedule::period::{SchedulePeriod, ScheduleSyncState},
   integrations::ceiti::{CeitiClient, mapper},
-  services::schedule::error::{ScheduleServiceError, ScheduleServiceResult},
+  services::schedule::{
+    cache::ScheduleCache,
+    error::{ScheduleServiceError, ScheduleServiceResult},
+  },
 };
 
 pub struct ScheduleService {
   ceiti_client: CeitiClient,
   db: Database,
   config: Config,
+  cache: ScheduleCache,
+}
+
+#[derive(Debug)]
+pub struct ScheduleResult<T> {
+  pub data: T,
+  pub etag: Option<ETag>,
 }
 
 impl ScheduleService {
-  pub fn new(ceiti_client: CeitiClient, db: Database, config: Config) -> Self {
+  pub fn new(
+    ceiti_client: CeitiClient,
+    db: Database,
+    config: Config,
+    cache: ScheduleCache,
+  ) -> Self {
     Self {
       ceiti_client,
       db,
       config,
+      cache,
     }
   }
 
@@ -38,33 +55,108 @@ impl ScheduleService {
     import_id: &str,
     published_at: &DateTime<Utc>,
     periods: &[SchedulePeriod],
-  ) -> ScheduleServiceResult<()> {
+  ) -> ScheduleServiceResult<Option<ETag>> {
+    let state = ScheduleSyncState {
+      import_id: import_id.to_owned(),
+      published_at: *published_at,
+      last_checked_at: Utc::now(),
+    };
+
     self
       .db
-      .update_default_schedule(
-        &ScheduleSyncStateRow {
-          import_id: import_id.to_owned(),
-          published_at: *published_at,
-          last_checked_at: Utc::now(),
-        },
-        periods,
-      )
+      .update_default_schedule(&ScheduleSyncStateRow::from(&state), periods)
       .await?;
 
-    Ok(())
+    let etag = match self.cache.insert_default(periods.to_vec(), state).await {
+      Ok(etag) => Some(etag),
+      Err(error) => {
+        tracing::warn!(
+          error = ?error,
+          "Default schedule could not be cached"
+        );
+
+        None
+      }
+    };
+
+    Ok(etag)
   }
 
-  async fn get_cached_schedule(&self) -> ScheduleServiceResult<Vec<SchedulePeriod>> {
+  async fn get_cached_schedule(
+    &self,
+  ) -> ScheduleServiceResult<ScheduleResult<Vec<SchedulePeriod>>> {
+    if let Some(cached) = self.cache.get_default().await {
+      return Ok(ScheduleResult {
+        data: cached.schedule.clone(),
+        etag: Some(cached.etag.clone()),
+      });
+    }
+
     let schedule = self.db.get_default_schedule().await?;
 
-    Ok(schedule)
+    let etag = match self.db.get_sync_state().await? {
+      Some(sync_state) => match self
+        .cache
+        .insert_default(schedule.clone(), sync_state)
+        .await
+      {
+        Ok(etag) => Some(etag),
+        Err(error) => {
+          tracing::warn!(
+            error = ?error,
+            "Default schedule could not be cached"
+          );
+
+          None
+        }
+      },
+      None => None,
+    };
+
+    Ok(ScheduleResult {
+      data: schedule,
+      etag,
+    })
   }
 
-  pub async fn get_default_schedule(&self) -> ScheduleServiceResult<Vec<SchedulePeriod>> {
-    let sync_state = self.db.get_sync_state().await?;
+  pub async fn get_default_schedule(
+    &self,
+  ) -> ScheduleServiceResult<ScheduleResult<Vec<SchedulePeriod>>> {
+    let cached = self.cache.get_default().await;
 
-    let schedule: Vec<SchedulePeriod> = match &sync_state {
-      Some(row) if !self.is_expired(row.last_checked_at) => self.db.get_default_schedule().await?,
+    let sync_state: Option<ScheduleSyncState> = match &cached {
+      Some(val) => Some(val.sync_state.clone()),
+      None => self.db.get_sync_state().await?,
+    };
+
+    let schedule: ScheduleResult<Vec<SchedulePeriod>> = match sync_state {
+      Some(state) if !self.is_expired(state.last_checked_at) => match cached {
+        Some(val) => ScheduleResult {
+          data: val.schedule.clone(),
+          etag: Some(val.etag.clone()),
+        },
+        None => {
+          let schedule = self.db.get_default_schedule().await?;
+
+          match self.cache.insert_default(schedule.clone(), state).await {
+            Ok(val) => ScheduleResult {
+              data: schedule,
+              etag: Some(val),
+            },
+            Err(error) => {
+              tracing::warn!(
+                error = ?error,
+                "Default schedule could not be cached"
+              );
+
+              ScheduleResult {
+                data: schedule,
+                etag: None,
+              }
+            }
+          }
+        }
+      },
       _ => {
         let res = self.ceiti_client.get_default_schedule().await;
 
@@ -81,30 +173,65 @@ impl ScheduleService {
                   "CEITI API response could not be converted; checking for a cached schedule"
                 );
 
-                match self.get_cached_schedule().await? {
-                  schedule if !schedule.is_empty() => return Ok(schedule),
-                  _ => return Err(ScheduleServiceError::Domain(err)),
+                let cached = self.get_cached_schedule().await?;
+
+                if cached.data.is_empty() {
+                  return Err(ScheduleServiceError::Domain(err));
                 }
+
+                return Ok(cached);
               }
             };
+
             let should_sync = match &sync_state {
-              Some(row) => {
-                new_published_at > row.published_at
-                  || (new_published_at == row.published_at && new_import_id != row.import_id)
+              Some(state) => {
+                new_published_at > state.published_at
+                  || (new_published_at == state.published_at && new_import_id != state.import_id)
               }
               None => true,
             };
 
             if should_sync {
-              self
+              let etag = self
                 .sync(&new_import_id, &new_published_at, &periods)
                 .await?;
-            } else {
-              self.db.touch_sync_state(Utc::now()).await?;
-              return Ok(self.db.get_default_schedule().await?);
-            }
 
-            periods
+              ScheduleResult {
+                data: periods,
+                etag,
+              }
+            } else {
+              let Some(mut state) = sync_state else {
+                unreachable!("a sync state exists whenever the upstream import is unchanged")
+              };
+
+              let now = Utc::now();
+
+              self.db.touch_sync_state(now).await?;
+              state.last_checked_at = now;
+
+              let current = match cached {
+                Some(val) => val.schedule.clone(),
+                None => self.db.get_default_schedule().await?,
+              };
+
+              let etag = match self.cache.insert_default(current.clone(), state).await {
+                Ok(val) => Some(val),
+                Err(error) => {
+                  tracing::warn!(
+                    error = ?error,
+                    "Default schedule could not be cached"
+                  );
+
+                  None
+                }
+              };
+
+              ScheduleResult {
+                data: current,
+                etag,
+              }
+            }
           }
 
           Err(err) => {
@@ -113,10 +240,13 @@ impl ScheduleService {
               "CEITI API request failed; checking for a cached schedule"
             );
 
-            match self.get_cached_schedule().await? {
-              schedule if !schedule.is_empty() => schedule,
-              _ => return Err(ScheduleServiceError::Ceiti(err)),
+            let cached = self.get_cached_schedule().await?;
+
+            if cached.data.is_empty() {
+              return Err(ScheduleServiceError::Ceiti(err));
             }
+
+            cached
           }
         }
       }
@@ -247,13 +377,19 @@ mod tests {
       CeitiClient::with_base_url(base_url),
       database.clone(),
       config.clone(),
+      ScheduleCache::new(),
     )
   }
 
   #[tokio::test]
   async fn expiry_uses_the_configured_window() {
     let (base_config, database) = state(1_000).await;
-    let service = ScheduleService::new(CeitiClient::new(), database.clone(), base_config);
+    let service = ScheduleService::new(
+      CeitiClient::new(),
+      database.clone(),
+      base_config,
+      ScheduleCache::new(),
+    );
     let now = Utc::now();
 
     assert!(!service.is_expired(now));
@@ -263,7 +399,12 @@ mod tests {
 
     let mut config = config(1_000);
     config.schedule_expiry_ms = u64::MAX;
-    let service = ScheduleService::new(CeitiClient::new(), database.clone(), config);
+    let service = ScheduleService::new(
+      CeitiClient::new(),
+      database.clone(),
+      config,
+      ScheduleCache::new(),
+    );
     assert!(service.is_expired(now));
     database.close().await;
   }
@@ -276,9 +417,9 @@ mod tests {
 
     let service = service(&config, &database, refused_base_url().await);
     let schedule = service.get_default_schedule().await.unwrap();
-    assert_eq!(schedule.len(), 1);
-    assert_eq!(schedule[0].id.0, 0);
-    assert_eq!(schedule[0].start_time, expected[0].start_time);
+    assert_eq!(schedule.data.len(), 1);
+    assert_eq!(schedule.data[0].id.0, 0);
+    assert_eq!(schedule.data[0].start_time, expected[0].start_time);
     database.close().await;
   }
 
@@ -301,6 +442,7 @@ mod tests {
 
     assert_eq!(
       schedule
+        .data
         .iter()
         .map(|period| period.id.0)
         .collect::<Vec<_>>(),
@@ -338,8 +480,8 @@ mod tests {
       .unwrap();
     server.await.unwrap();
 
-    assert_eq!(schedule.len(), 1);
-    assert_eq!(schedule[0].start_time, cached[0].start_time);
+    assert_eq!(schedule.data.len(), 1);
+    assert_eq!(schedule.data[0].start_time, cached[0].start_time);
     assert_eq!(database.get_default_schedule().await.unwrap().len(), 1);
     let sync_state = database.get_sync_state().await.unwrap().unwrap();
     assert!(sync_state.last_checked_at > stale);
@@ -374,11 +516,45 @@ mod tests {
       .unwrap();
     server.await.unwrap();
 
-    assert_eq!(schedule.len(), 2);
+    assert_eq!(schedule.data.len(), 2);
     let sync_state = database.get_sync_state().await.unwrap().unwrap();
     assert_eq!(sync_state.import_id, "new");
     assert_eq!(sync_state.published_at, new_published);
     assert_eq!(database.get_default_schedule().await.unwrap().len(), 2);
+    database.close().await;
+  }
+
+  #[tokio::test]
+  async fn same_publish_with_a_new_import_id_resyncs() {
+    let (config, database) = state(1_000).await;
+    let published_at = Utc::now() - TimeDelta::hours(1);
+    store_schedule(
+      &database,
+      "old",
+      published_at,
+      Utc::now() - TimeDelta::seconds(10),
+      &[period(0, (8, 0), (9, 20))],
+    )
+    .await;
+
+    let body = ceiti_body("new", &published_at.to_rfc3339(), &[(1, "10:00", "11:20")]);
+    let (base_url, server) = serve_once("200 OK", body).await;
+
+    let schedule = service(&config, &database, base_url)
+      .get_default_schedule()
+      .await
+      .unwrap();
+    server.await.unwrap();
+
+    assert_eq!(schedule.data.len(), 1);
+    assert_eq!(
+      schedule.data[0].start_time,
+      NaiveTime::from_hms_opt(10, 0, 0).unwrap()
+    );
+    let sync_state = database.get_sync_state().await.unwrap().unwrap();
+    assert_eq!(sync_state.import_id, "new");
+    assert_eq!(sync_state.published_at, published_at);
+    assert_eq!(database.get_default_schedule().await.unwrap().len(), 1);
     database.close().await;
   }
 
@@ -399,8 +575,8 @@ mod tests {
       .get_default_schedule()
       .await
       .unwrap();
-    assert_eq!(schedule.len(), 1);
-    assert_eq!(schedule[0].start_time, cached[0].start_time);
+    assert_eq!(schedule.data.len(), 1);
+    assert_eq!(schedule.data[0].start_time, cached[0].start_time);
     database.close().await;
   }
 
@@ -440,8 +616,8 @@ mod tests {
       .unwrap();
     server.await.unwrap();
 
-    assert_eq!(schedule.len(), 1);
-    assert_eq!(schedule[0].start_time, cached[0].start_time);
+    assert_eq!(schedule.data.len(), 1);
+    assert_eq!(schedule.data[0].start_time, cached[0].start_time);
     database.close().await;
   }
 

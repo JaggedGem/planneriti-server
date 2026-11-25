@@ -36,13 +36,23 @@ pub struct ScheduleParams {
 
 pub async fn default_schedule(
   State(schedule_service): State<Arc<ScheduleService>>,
+  if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> AppResult<Json<DefaultScheduleResponse>> {
   let schedule = schedule_service.get_default_schedule().await?;
 
-  Ok(AppResponse::new(
-    StatusCode::OK,
-    Json(DefaultScheduleResponse(schedule)),
-  ))
+  if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
+    (if_none_match, schedule.etag.clone())
+    && !client_etags.precondition_passes(&current_etag)
+  {
+    return Ok(AppResponse::empty(StatusCode::NOT_MODIFIED).with_typed_header(current_etag));
+  }
+
+  let app_response = AppResponse::new(StatusCode::OK, Json(DefaultScheduleResponse(schedule.data)));
+
+  match schedule.etag {
+    Some(val) => Ok(app_response.with_typed_header(val)),
+    None => Ok(app_response),
+  }
 }
 
 pub async fn schedule(

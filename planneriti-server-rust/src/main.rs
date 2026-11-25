@@ -28,17 +28,19 @@ async fn run_server(config: Config, database: Database) -> Result<()> {
   let listener = TcpListener::bind(address)
     .await
     .with_context(|| format!("Failed to bind to {address}"))?;
+  let cache = ScheduleCache::new();
   let schedule_service = Arc::new(ScheduleService::new(
     CeitiClient::new(),
     database.clone(),
     config.clone(),
+    cache.clone(),
   ));
   let router = build_router(AppState {
     config: Arc::new(config),
     database,
     schedule: ScheduleState {
       service: schedule_service,
-      cache: ScheduleCache::new(),
+      cache,
     },
   });
   tracing::info!(address = %listener.local_addr()?, "HTTP server listening");
