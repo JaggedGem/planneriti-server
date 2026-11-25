@@ -3,8 +3,10 @@ use std::sync::Arc;
 use axum_extra::headers::ETag;
 use chrono::NaiveDate;
 use moka::future::Cache;
+use tokio::sync::RwLock;
 
 use crate::{
+  domain::schedule::period::SchedulePeriod,
   http::dto::schedule::{ByDateResponse, ScheduleResponse},
   services::schedule::cache::{error::ScheduleCacheResult, etag::generate_etag},
 };
@@ -14,15 +16,22 @@ pub struct CachedBaseSchedule {
   pub etag: ETag,
 }
 
+pub struct CachedDefaultSchedule {
+  pub schedule: Vec<SchedulePeriod>,
+  pub etag: ETag,
+}
+
 #[derive(Clone)]
 pub struct ScheduleCache {
   base: Cache<NaiveDate, Arc<CachedBaseSchedule>>,
+  default: Arc<RwLock<Option<Arc<CachedDefaultSchedule>>>>,
 }
 
 impl Default for ScheduleCache {
   fn default() -> Self {
     Self {
       base: Cache::builder().max_capacity(256).build(),
+      default: Arc::new(RwLock::new(None)),
     }
   }
 }
@@ -31,6 +40,7 @@ impl ScheduleCache {
   pub fn new() -> Self {
     Self {
       base: Cache::builder().max_capacity(256).build(),
+      default: Arc::new(RwLock::new(None)),
     }
   }
 
@@ -61,6 +71,28 @@ impl ScheduleCache {
 
   pub async fn invalidate_base(&self, date: NaiveDate) {
     self.base.invalidate(&date).await;
+  }
+
+  pub async fn get_default(&self) -> Option<Arc<CachedDefaultSchedule>> {
+    self.default.read().await.clone()
+  }
+
+  pub async fn insert_default(
+    &self,
+    mut schedule: Vec<SchedulePeriod>,
+  ) -> ScheduleCacheResult<ETag> {
+    let etag = generate_etag(&schedule.sort_by_key(|a| a.id.0))?;
+
+    *self.default.write().await = Some(Arc::new(CachedDefaultSchedule {
+      schedule,
+      etag: etag.clone(),
+    }));
+
+    Ok(etag)
+  }
+
+  pub async fn invalidate_default(&self) {
+    *self.default.write().await = None;
   }
 }
 

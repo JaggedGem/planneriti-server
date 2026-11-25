@@ -1,11 +1,11 @@
 use axum_extra::headers::ETag;
+use serde::Serialize;
 
 use crate::domain::error::DomainError;
-use crate::http::dto::schedule::ScheduleResponse;
 use crate::services::schedule::cache::error::ScheduleCacheResult;
 
-pub fn generate_etag(response: &ScheduleResponse) -> ScheduleCacheResult<ETag> {
-  let bytes = serde_json::to_vec(response).map_err(|_| DomainError::InvalidScheduleResponse)?;
+pub fn generate_etag<T: Serialize>(value: &T) -> ScheduleCacheResult<ETag> {
+  let bytes = serde_json::to_vec(value).map_err(|_| DomainError::InvalidScheduleResponse)?;
 
   let hash = blake3::hash(&bytes);
 
@@ -24,7 +24,7 @@ mod tests {
   use super::*;
   use crate::{
     domain::schedule::period::SchedulePeriod,
-    http::dto::schedule::{ByDateResponse, ByWeekResponse},
+    http::dto::schedule::{ByDateResponse, ByWeekResponse, ScheduleResponse},
   };
 
   fn date() -> NaiveDate {
@@ -69,5 +69,26 @@ mod tests {
     .unwrap();
 
     assert_ne!(date_etag, week_etag);
+  }
+
+  #[test]
+  fn period_lists_produce_deterministic_order_sensitive_etags() {
+    let period = |id: u16, start: u32, end: u32| {
+      SchedulePeriod::new(
+        id,
+        NaiveTime::from_hms_opt(start, 0, 0).unwrap(),
+        NaiveTime::from_hms_opt(end, 0, 0).unwrap(),
+      )
+      .unwrap()
+    };
+
+    let sorted = vec![period(0, 8, 9), period(1, 10, 11)];
+
+    let first = generate_etag(&sorted).unwrap();
+    assert_eq!(first, generate_etag(&sorted).unwrap());
+
+    let mut reversed = sorted.clone();
+    reversed.reverse();
+    assert_ne!(first, generate_etag(&reversed).unwrap());
   }
 }
