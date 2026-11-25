@@ -27,3 +27,35 @@ impl From<DomainError> for ScheduleCacheError {
     }
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use std::error::Error as _;
+
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  #[test]
+  fn maps_domain_errors_to_cache_errors() {
+    let error = ScheduleCacheError::from(DomainError::InvalidScheduleResponse);
+    assert!(matches!(
+      error,
+      ScheduleCacheError::Etag {
+        source: DomainError::InvalidScheduleResponse
+      }
+    ));
+    assert_eq!(error.to_string(), "ETag generation failed");
+    assert!(error.source().is_some());
+
+    let error = ScheduleCacheError::from(DomainError::InvalidEtag);
+    assert!(matches!(
+      error,
+      ScheduleCacheError::Internal {
+        source: DomainError::InvalidEtag
+      }
+    ));
+    assert_eq!(error.to_string(), "An internal domain error occurred");
+    assert!(error.source().is_some());
+  }
+}

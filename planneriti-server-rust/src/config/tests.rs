@@ -1,3 +1,5 @@
+use pretty_assertions::assert_eq;
+
 use super::*;
 
 fn config(values: &[(&str, &str)]) -> Result<Config> {
@@ -157,4 +159,42 @@ fn postgres_tls_and_required_fields_are_validated() {
         .contains(name)
     );
   }
+}
+
+#[test]
+fn postgres_root_certificate_must_be_a_readable_file() {
+  let directory = tempfile::tempdir().unwrap();
+  let certificate = directory.path().join("root.pem");
+  std::fs::write(&certificate, "certificate").unwrap();
+  let certificate = certificate.to_str().unwrap();
+
+  let value = config(&[
+    ("DB_ENGINE", "postgres"),
+    ("DB_HOST", "localhost"),
+    ("DB_NAME", "test"),
+    ("DB_USER", "test"),
+    ("DB_PASSWORD", "secret-password"),
+    ("DB_SSL_ROOT_CERT", certificate),
+  ])
+  .unwrap();
+  assert!(matches!(
+    value.database,
+    DatabaseConfig::Postgres {
+      root_cert: Some(path),
+      ..
+    } if path == std::path::Path::new(certificate)
+  ));
+
+  let directory = directory.path().to_str().unwrap();
+  let error = config(&[
+    ("DB_ENGINE", "postgres"),
+    ("DB_HOST", "localhost"),
+    ("DB_NAME", "test"),
+    ("DB_USER", "test"),
+    ("DB_PASSWORD", "secret-password"),
+    ("DB_SSL_ROOT_CERT", directory),
+  ])
+  .err()
+  .unwrap();
+  assert!(error.to_string().contains("DB_SSL_ROOT_CERT"));
 }

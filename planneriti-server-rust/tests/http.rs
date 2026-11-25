@@ -8,10 +8,11 @@ use axum::{
 use chrono::{NaiveDate, Utc};
 use planneriti_server_rust::http::build_router;
 use planneriti_server_rust::{
-  db::models::schedule::ScheduleSyncStateRow,
+  db::Database, db::models::schedule::ScheduleSyncStateRow,
   db::repositories::schedule_repository::ScheduleRepository,
   domain::schedule::period::SchedulePeriod,
 };
+use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -44,7 +45,7 @@ async fn public_health_and_placeholder_contracts() {
     .unwrap();
   assert_eq!(response.status(), StatusCode::OK);
   assert_security(&response);
-  assert_eq!(response.headers()["cache-control"], "public, max-age=300");
+  assert_eq!(response.headers()["cache-control"], "public, max-age=86400");
   assert_eq!(
     json_body(response).await,
     json!({"message": "PlannerITI API v3.0.0"})
@@ -410,6 +411,11 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
     .await
     .unwrap();
   assert_eq!(date_response.status(), StatusCode::OK);
+  assert_eq!(
+    date_response.headers()["cache-control"],
+    "public, max-age=120, stale-while-revalidate=300"
+  );
+  let date_etag = date_response.headers()["etag"].clone();
   let date_body = json_body(date_response).await;
   assert_eq!(date_body["type"], "date");
   assert_eq!(date_body["date"], "2026-03-18");
@@ -422,6 +428,22 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
   assert_eq!(date_body["periods"][0]["start_time"], "08:15");
   assert_eq!(date_body["periods"][0]["end_time"], "09:35");
 
+  let not_modified = router
+    .clone()
+    .oneshot(
+      request("GET", "/api/schedule?date=2026-03-18")
+        .header("if-none-match", date_etag)
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+  assert_eq!(
+    not_modified.headers()["cache-control"],
+    "public, max-age=120, stale-while-revalidate=300"
+  );
+
   let week_response = router
     .oneshot(
       request("GET", "/api/schedule?anchor_date=2026-03-18&week_offset=0")
@@ -431,6 +453,10 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
     .await
     .unwrap();
   assert_eq!(week_response.status(), StatusCode::OK);
+  assert_eq!(
+    week_response.headers()["cache-control"],
+    "public, max-age=120, stale-while-revalidate=300"
+  );
   let week_body = json_body(week_response).await;
   assert_eq!(week_body["type"], "week");
   assert_eq!(week_body["days"].as_array().unwrap().len(), 7);
@@ -439,4 +465,236 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
     NaiveDate::from_ymd_opt(2026, 3, 18).unwrap().to_string()
   );
   assert_eq!(week_body["days"][2]["override"]["reason"], "Exam period");
+}
+
+async fn seed_schedule(state: &planneriti_server_rust::http::AppState) {
+  let now = Utc::now();
+  state
+    .database
+    .update_default_schedule(
+      &ScheduleSyncStateRow {
+        import_id: "http-test".into(),
+        published_at: now,
+        last_checked_at: now,
+      },
+      &[
+        SchedulePeriod::new(
+          0,
+          chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap(),
+          chrono::NaiveTime::from_hms_opt(9, 20, 0).unwrap(),
+        )
+        .unwrap(),
+        SchedulePeriod::new(
+          1,
+          chrono::NaiveTime::from_hms_opt(9, 30, 0).unwrap(),
+          chrono::NaiveTime::from_hms_opt(10, 50, 0).unwrap(),
+        )
+        .unwrap(),
+      ],
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn default_schedule_and_plain_dates_are_served_from_the_database() {
+  let state = common::state().await;
+  seed_schedule(&state).await;
+  let router = build_router(state);
+
+  let default = router
+    .clone()
+    .oneshot(
+      request("GET", "/api/schedule/default")
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(default.status(), StatusCode::OK);
+  assert_eq!(
+    default.headers()["cache-control"],
+    "public, max-age=120, stale-while-revalidate=300"
+  );
+  let body = json_body(default).await;
+  assert_eq!(body.as_array().unwrap().len(), 2);
+  assert_eq!(body[0]["id"], 0);
+  assert_eq!(body[0]["start_time"], "08:00");
+  assert_eq!(body[1]["end_time"], "10:50");
+
+  let date = router
+    .clone()
+    .oneshot(
+      request("GET", "/api/schedule?date=2026-03-17")
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(date.status(), StatusCode::OK);
+  assert_eq!(
+    date.headers()["cache-control"],
+    "public, max-age=120, stale-while-revalidate=300"
+  );
+  let etag = date.headers()["etag"].clone();
+  let body = json_body(date).await;
+  assert_eq!(body["type"], "date");
+  assert_eq!(body["weekday"], "Tue");
+  assert!(body["override"].is_null());
+  assert_eq!(body["periods"].as_array().unwrap().len(), 2);
+  assert_eq!(body["periods"][1]["id"], 1);
+
+  let not_modified = router
+    .clone()
+    .oneshot(
+      request("GET", "/api/schedule?date=2026-03-17")
+        .header("if-none-match", etag)
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+  assert!(
+    to_bytes(not_modified.into_body(), 1024)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+}
+
+#[tokio::test]
+async fn week_offsets_move_from_the_containing_monday_and_reject_overflow() {
+  let state = common::state().await;
+  seed_schedule(&state).await;
+  let router = build_router(state);
+
+  for (offset, first_day, last_day) in [
+    (1, "2026-03-23", "2026-03-29"),
+    (-1, "2026-03-09", "2026-03-15"),
+  ] {
+    let response = router
+      .clone()
+      .oneshot(
+        request(
+          "GET",
+          &format!("/api/schedule?anchor_date=2026-03-18&week_offset={offset}"),
+        )
+        .body(Body::empty())
+        .unwrap(),
+      )
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let etag = response.headers()["etag"].clone();
+    assert_eq!(
+      response.headers()["cache-control"],
+      "public, max-age=120, stale-while-revalidate=300"
+    );
+    let body = json_body(response).await;
+    assert_eq!(body["type"], "week");
+    let days = body["days"].as_array().unwrap();
+    assert_eq!(days.len(), 7);
+    assert_eq!(days[0]["date"], first_day);
+    assert_eq!(days[6]["date"], last_day);
+    assert!(days.iter().all(|day| day["override"].is_null()));
+
+    let not_modified = router
+      .clone()
+      .oneshot(
+        request(
+          "GET",
+          &format!("/api/schedule?anchor_date=2026-03-18&week_offset={offset}"),
+        )
+        .header("if-none-match", etag)
+        .body(Body::empty())
+        .unwrap(),
+      )
+      .await
+      .unwrap();
+    assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+  }
+
+  let overflow = router
+    .clone()
+    .oneshot(
+      request(
+        "GET",
+        "/api/schedule?anchor_date=9999-12-31&week_offset=100000000",
+      )
+      .body(Body::empty())
+      .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(overflow.status(), StatusCode::BAD_REQUEST);
+  assert_eq!(overflow.headers()["cache-control"], "no-store");
+  let body = json_body(overflow).await;
+  assert_eq!(body["code"], "BAD_REQUEST");
+  assert_eq!(
+    body["detail"],
+    "The requested week is outside the supported date range"
+  );
+}
+
+#[tokio::test]
+async fn invalid_schedule_query_values_are_rejected() {
+  let router = build_router(common::state().await);
+  for path in [
+    "/api/schedule?date=not-a-date",
+    "/api/schedule?anchor_date=not-a-date",
+    "/api/schedule?anchor_date=2026-03-18&week_offset=not-a-number",
+  ] {
+    let response = router
+      .clone()
+      .oneshot(request("GET", path).body(Body::empty()).unwrap())
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+    assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
+  }
+}
+
+#[tokio::test]
+async fn week_defaults_to_today_and_inactive_overrides_are_ignored() {
+  let state = common::state().await;
+  seed_schedule(&state).await;
+  let Database::SQLite(pool) = &state.database else {
+    unreachable!()
+  };
+  sqlx::query(
+    "INSERT INTO date_overrides (date, mode, reason, source, is_active)
+     VALUES ('2026-03-19', 'empty', 'Disabled', 'manual', FALSE)",
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+  let router = build_router(state);
+
+  let current_week = router
+    .clone()
+    .oneshot(request("GET", "/api/schedule").body(Body::empty()).unwrap())
+    .await
+    .unwrap();
+  assert_eq!(current_week.status(), StatusCode::OK);
+  assert_eq!(
+    current_week.headers()["cache-control"],
+    "public, max-age=120, stale-while-revalidate=300"
+  );
+  let body = json_body(current_week).await;
+  assert_eq!(body["type"], "week");
+  assert_eq!(body["days"].as_array().unwrap().len(), 7);
+
+  let inactive = router
+    .oneshot(
+      request("GET", "/api/schedule?date=2026-03-19")
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(inactive.status(), StatusCode::OK);
+  let body = json_body(inactive).await;
+  assert!(body["override"].is_null());
+  assert_eq!(body["periods"].as_array().unwrap().len(), 2);
 }

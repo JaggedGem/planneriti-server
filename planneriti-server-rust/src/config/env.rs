@@ -48,3 +48,55 @@ impl Environment<'_> {
     )
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use std::collections::BTreeMap;
+
+  use pretty_assertions::assert_eq;
+
+  use super::Environment;
+
+  fn environment(values: &[(&str, &str)]) -> Environment<'static> {
+    let values: BTreeMap<String, String> = values
+      .iter()
+      .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+      .collect();
+    Environment(Box::leak(Box::new(move |name: &str| {
+      Ok(values.get(name).cloned())
+    })))
+  }
+
+  #[test]
+  fn optional_and_required_read_the_expected_variable() {
+    let env = environment(&[("SET", "value"), ("EMPTY", ""), ("BLANK", "   ")]);
+    assert_eq!(env.optional("SET").unwrap().as_deref(), Some("value"));
+    assert_eq!(env.optional("ABSENT").unwrap(), None);
+    assert_eq!(env.required("SET").unwrap(), "value");
+    for name in ["EMPTY", "BLANK", "ABSENT"] {
+      let error = env.required(name).unwrap_err().to_string();
+      assert!(error.contains(name), "{error}");
+    }
+  }
+
+  #[test]
+  fn parse_or_uses_defaults_and_redacts_invalid_values() {
+    let env = environment(&[("NUMBER", "42"), ("INVALID", "secret-value")]);
+    assert_eq!(env.parse_or("NUMBER", 7_u16).unwrap(), 42);
+    assert_eq!(env.parse_or("ABSENT", 7_u16).unwrap(), 7);
+    let error = env.parse_or::<u16>("INVALID", 7).unwrap_err().to_string();
+    assert_eq!(error, "Invalid INVALID");
+    assert!(!error.contains("secret-value"));
+  }
+
+  #[test]
+  fn list_trims_and_drops_empty_entries() {
+    let env = environment(&[("ITEMS", " first , second ,, , third "), ("BLANK", " , ")]);
+    assert_eq!(
+      env.list("ITEMS").unwrap(),
+      ["first".to_owned(), "second".to_owned(), "third".to_owned()]
+    );
+    assert!(env.list("BLANK").unwrap().is_empty());
+    assert!(env.list("ABSENT").unwrap().is_empty());
+  }
+}

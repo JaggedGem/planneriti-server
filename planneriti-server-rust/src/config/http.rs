@@ -110,3 +110,76 @@ impl HttpConfig {
     })
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::{authority_host, valid_host};
+  use axum::http::uri::Authority;
+  use pretty_assertions::assert_eq;
+
+  fn authority(value: &str) -> Authority {
+    value.parse().unwrap()
+  }
+
+  #[test]
+  fn accepts_plain_hosts_and_ports_case_insensitively() {
+    for (value, expected) in [
+      ("example.com", "example.com"),
+      ("EXAMPLE.COM", "example.com"),
+      ("example.com:8080", "example.com"),
+      ("127.0.0.1:3000", "127.0.0.1"),
+      ("[::1]", "[::1]"),
+      ("[::1]:443", "[::1]"),
+    ] {
+      assert_eq!(authority_host(&authority(value)).as_deref(), Some(expected));
+    }
+  }
+
+  #[test]
+  fn rejects_userinfo_invalid_ports_and_trailing_authority_data() {
+    for value in [
+      "user@example.com",
+      "user:pass@example.com",
+      "example.com:",
+      "example.com:invalid",
+      "example.com:65536",
+      "example.com:443:80",
+      "bad_host",
+      "example..com",
+      "-example.com",
+      "example-.com",
+    ] {
+      let Ok(authority) = value.parse::<Authority>() else {
+        continue;
+      };
+      assert_eq!(authority_host(&authority), None, "{value}");
+    }
+  }
+
+  #[test]
+  fn validates_dns_ip_and_bracketed_ipv6_hosts() {
+    for value in [
+      "localhost",
+      "example.com",
+      "a-b.c-d.example",
+      "127.0.0.1",
+      "[::1]",
+      "[2001:db8::1]",
+    ] {
+      assert!(valid_host(value), "{value}");
+    }
+    for value in [
+      "",
+      ".example.com",
+      "example..com",
+      "example.com.",
+      "exa mple.com",
+      "-example.com",
+      "example-.com",
+      "[not-an-ip]",
+      "[::1",
+    ] {
+      assert!(!valid_host(value), "{value}");
+    }
+  }
+}

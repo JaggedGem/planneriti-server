@@ -81,3 +81,25 @@ async fn run(config: Config, create_db: bool) -> Result<()> {
   }
   server_result.and(close_result)
 }
+
+#[cfg(test)]
+mod tests {
+  use super::Arguments;
+  use clap::Parser;
+  use pretty_assertions::assert_eq;
+  use std::path::PathBuf;
+
+  #[test]
+  fn parses_default_and_explicit_arguments() {
+    let defaults = Arguments::try_parse_from(["server"]).unwrap();
+    assert_eq!(defaults.env_path, None);
+    assert!(!defaults.create_db);
+
+    let explicit =
+      Arguments::try_parse_from(["server", "--env-path", "/tmp/test.env", "--create-db"]).unwrap();
+    assert_eq!(explicit.env_path, Some(PathBuf::from("/tmp/test.env")));
+    assert!(explicit.create_db);
+
+    assert!(Arguments::try_parse_from(["server", "--unknown"]).is_err());
+  }
+}

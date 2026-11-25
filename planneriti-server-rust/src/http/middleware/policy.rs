@@ -60,14 +60,61 @@ async fn trusted_host(State(config): State<Arc<Config>>, request: Request, next:
   next.run(request).await
 }
 
+const CACHE_CONTROL_NONE: &str = "no-store";
+const CACHE_CONTROL_ROOT: &str = "public, max-age=86400";
+const CACHE_CONTROL_STATIC: &str = "public, max-age=86400, stale-while-revalidate=604800";
+const CACHE_CONTROL_SCHEDULE: &str = "public, max-age=120, stale-while-revalidate=300";
+const CACHE_CONTROL_DOCUMENTS: &str = "public, max-age=300, stale-while-revalidate=600";
+
+fn normalize_path(path: &str) -> &str {
+  if path.len() > 1 {
+    path.trim_end_matches('/')
+  } else {
+    path
+  }
+}
+
+fn cache_control_for(method: &Method, path: &str) -> &'static str {
+  if !matches!(*method, Method::GET | Method::HEAD) {
+    return CACHE_CONTROL_NONE;
+  }
+
+  if path.starts_with("/auth") || path.starts_with("/secure") || path.starts_with("/admin") {
+    return CACHE_CONTROL_NONE;
+  }
+
+  if path.starts_with("/api/schedule/exams")
+    || path.starts_with("/api/schedule/theses")
+    || path.starts_with("/api/schedule/grafic-pe")
+  {
+    return CACHE_CONTROL_DOCUMENTS;
+  }
+
+  match path {
+    "/" => CACHE_CONTROL_ROOT,
+    "/privacy" => CACHE_CONTROL_STATIC,
+    "/api/keepalive" => CACHE_CONTROL_NONE,
+    "/api/schedule" | "/api/schedule/default" => CACHE_CONTROL_SCHEDULE,
+    _ => CACHE_CONTROL_NONE,
+  }
+}
+
 async fn response_policy(
   State(config): State<Arc<Config>>,
   request: Request,
   next: Next,
 ) -> Response {
-  let public_root =
-    matches!(*request.method(), Method::GET | Method::HEAD) && request.uri().path() == "/";
+  let method = request.method().clone();
+  let path = normalize_path(request.uri().path()).to_owned();
   let mut response = next.run(request).await;
+  // Only successful responses (and 304 Not Modified) may be cached; everything
+  // else falls back to no-store. Handlers that set their own policy win.
+  let cacheable = response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED;
+  let fallback = if cacheable {
+    cache_control_for(&method, &path)
+  } else {
+    CACHE_CONTROL_NONE
+  };
   let headers = response.headers_mut();
   headers.insert(
     "x-content-type-options",
@@ -85,15 +132,9 @@ async fn response_policy(
       HeaderValue::from_static("max-age=31536000; includeSubDomains"),
     );
   }
-  let cacheable = public_root && response.status().is_success();
-  response.headers_mut().insert(
-    header::CACHE_CONTROL,
-    HeaderValue::from_static(if cacheable {
-      "public, max-age=300"
-    } else {
-      "no-store"
-    }),
-  );
+  if !cacheable || !headers.contains_key(header::CACHE_CONTROL) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(fallback));
+  }
   response
 }
 
@@ -139,4 +180,68 @@ pub fn apply_policy(router: Router<AppState>, config: Arc<Config>) -> Router<App
     .layer(cors)
     .layer(from_fn_with_state(config.clone(), trusted_host))
     .layer(from_fn_with_state(config, response_policy))
+}
+
+#[cfg(test)]
+mod tests {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  #[test]
+  fn cache_control_policy_matches_endpoint_semantics() {
+    for method in [Method::GET, Method::HEAD] {
+      assert_eq!(cache_control_for(&method, "/"), CACHE_CONTROL_ROOT);
+      assert_eq!(cache_control_for(&method, "/privacy"), CACHE_CONTROL_STATIC);
+      assert_eq!(
+        cache_control_for(&method, "/api/keepalive"),
+        CACHE_CONTROL_NONE
+      );
+      assert_eq!(
+        cache_control_for(&method, "/api/schedule"),
+        CACHE_CONTROL_SCHEDULE
+      );
+      assert_eq!(
+        cache_control_for(&method, "/api/schedule/default"),
+        CACHE_CONTROL_SCHEDULE
+      );
+      assert_eq!(
+        cache_control_for(&method, "/api/schedule/exams"),
+        CACHE_CONTROL_DOCUMENTS
+      );
+      assert_eq!(
+        cache_control_for(&method, "/api/schedule/theses/historic"),
+        CACHE_CONTROL_DOCUMENTS
+      );
+      assert_eq!(
+        cache_control_for(&method, "/api/schedule/grafic-pe"),
+        CACHE_CONTROL_DOCUMENTS
+      );
+      assert_eq!(cache_control_for(&method, "/health"), CACHE_CONTROL_NONE);
+      assert_eq!(cache_control_for(&method, "/admin"), CACHE_CONTROL_NONE);
+      assert_eq!(
+        cache_control_for(&method, "/auth/login"),
+        CACHE_CONTROL_NONE
+      );
+      assert_eq!(cache_control_for(&method, "/missing"), CACHE_CONTROL_NONE);
+    }
+
+    for method in [Method::POST, Method::PUT, Method::DELETE] {
+      assert_eq!(cache_control_for(&method, "/"), CACHE_CONTROL_NONE);
+      assert_eq!(
+        cache_control_for(&method, "/api/schedule"),
+        CACHE_CONTROL_NONE
+      );
+    }
+  }
+
+  #[test]
+  fn path_normalization_ignores_trailing_slashes() {
+    assert_eq!(normalize_path("/"), "/");
+    assert_eq!(normalize_path("/api/schedule/"), "/api/schedule");
+    assert_eq!(
+      normalize_path("/api/schedule/default/"),
+      "/api/schedule/default"
+    );
+  }
 }

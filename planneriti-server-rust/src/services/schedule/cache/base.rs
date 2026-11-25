@@ -63,3 +63,88 @@ impl ScheduleCache {
     self.base.invalidate(&date).await;
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use chrono::{Datelike, NaiveDate, NaiveTime};
+  use pretty_assertions::{assert_eq, assert_ne};
+
+  use super::*;
+  use crate::{
+    domain::schedule::period::SchedulePeriod, http::dto::schedule::ByDateResponse,
+    services::schedule::cache::etag::generate_etag,
+  };
+
+  fn date() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 3, 18).unwrap()
+  }
+
+  fn response(periods: Vec<SchedulePeriod>) -> ByDateResponse {
+    ByDateResponse {
+      date: date(),
+      weekday: date().weekday(),
+      periods,
+      r#override: None,
+    }
+  }
+
+  fn period(start_hour: u32, end_hour: u32) -> SchedulePeriod {
+    SchedulePeriod::new(
+      0,
+      NaiveTime::from_hms_opt(start_hour, 0, 0).unwrap(),
+      NaiveTime::from_hms_opt(end_hour, 0, 0).unwrap(),
+    )
+    .unwrap()
+  }
+
+  #[tokio::test]
+  async fn caches_and_invalidates_schedules_per_date() {
+    let cache = ScheduleCache::new();
+    assert!(cache.get_base(date()).await.is_none());
+
+    let first = response(vec![period(8, 9)]);
+    let etag = cache.insert_base(date(), first.clone()).await.unwrap();
+    assert_eq!(
+      etag,
+      generate_etag(&ScheduleResponse::Date(first.clone())).unwrap()
+    );
+
+    let cached = cache.get_base(date()).await.unwrap();
+    assert_eq!(cached.schedule.date, first.date);
+    assert_eq!(cached.schedule.periods.len(), 1);
+    assert_eq!(
+      cached.schedule.periods[0].start_time,
+      first.periods[0].start_time
+    );
+    assert_eq!(cached.etag, etag);
+
+    let replacement = response(vec![period(10, 11), period(12, 13)]);
+    let replacement_etag = cache
+      .insert_base(date(), replacement.clone())
+      .await
+      .unwrap();
+    assert_ne!(replacement_etag, etag);
+    let cached = cache.get_base(date()).await.unwrap();
+    assert_eq!(cached.schedule.periods.len(), 2);
+    assert_eq!(cached.etag, replacement_etag);
+
+    cache.invalidate_base(date()).await;
+    assert!(cache.get_base(date()).await.is_none());
+  }
+
+  #[tokio::test]
+  async fn default_cache_is_empty_and_dates_are_independent() {
+    let cache = ScheduleCache::default();
+    let other = NaiveDate::from_ymd_opt(2026, 3, 19).unwrap();
+    cache
+      .insert_base(other, response(vec![period(8, 9)]))
+      .await
+      .unwrap();
+
+    assert!(cache.get_base(date()).await.is_none());
+    assert!(cache.get_base(other).await.is_some());
+
+    cache.invalidate_base(date()).await;
+    assert!(cache.get_base(other).await.is_some());
+  }
+}

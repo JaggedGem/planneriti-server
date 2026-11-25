@@ -45,6 +45,7 @@ uuid = { version = "1.29.0", features = ["v4"] }
 flate2 = "1.1"
 tempfile = "3.23"
 futures-util = "0.3.34"
+pretty_assertions = "1.4.1"
 
 [lints.rust]
 unsafe_code = "forbid"

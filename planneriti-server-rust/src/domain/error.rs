@@ -28,3 +28,44 @@ pub enum DomainError {
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;
+
+#[cfg(test)]
+mod tests {
+  use pretty_assertions::assert_eq;
+
+  use super::DomainError;
+
+  #[test]
+  fn messages_are_stable_and_safe_to_log() {
+    for (error, expected) in [
+      (
+        DomainError::InvalidPeriodNumber,
+        "The period number should be positive",
+      ),
+      (
+        DomainError::DuplicatePeriodNumber,
+        "The schedule contains duplicate period numbers",
+      ),
+      (
+        DomainError::InvalidStartEndTime,
+        "The end time should be after the start time",
+      ),
+      (DomainError::InvalidTimeFormat, "The time parsed is invalid"),
+      (
+        DomainError::InvalidOverrideMode,
+        "The override mode parsed is invalid",
+      ),
+      (
+        DomainError::InvalidOverrideSource,
+        "The override source parsed is invalid",
+      ),
+      (
+        DomainError::InvalidScheduleResponse,
+        "The schedule response parsed is invalid",
+      ),
+      (DomainError::InvalidEtag, "The etag generated is invalid"),
+    ] {
+      assert_eq!(error.to_string(), expected);
+    }
+  }
+}

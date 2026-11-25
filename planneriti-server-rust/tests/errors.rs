@@ -1,8 +1,12 @@
 use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
 use planneriti_server_rust::{
   db::{ConstraintKind, DatabaseError},
+  domain::error::DomainError,
   error::{AppError, NotFoundKind},
+  integrations::ceiti::error::CeitiError,
+  services::schedule::ScheduleServiceError,
 };
+use pretty_assertions::assert_eq;
 use serde_json::Value;
 
 #[tokio::test]
@@ -111,4 +115,135 @@ async fn domain_errors_have_stable_status_codes_and_fastapi_details() {
 
 fn io_error() -> std::io::Error {
   std::io::Error::other("postgres://user:secret-password@private-host/database")
+}
+
+#[tokio::test]
+async fn remaining_error_variants_map_to_the_public_contract() {
+  for (error, status, code, detail) in [
+    (
+      AppError::MethodNotAllowed,
+      StatusCode::METHOD_NOT_ALLOWED,
+      "METHOD_NOT_ALLOWED",
+      "Method Not Allowed",
+    ),
+    (
+      AppError::InvalidHost,
+      StatusCode::BAD_REQUEST,
+      "INVALID_HOST",
+      "Invalid host header",
+    ),
+    (
+      AppError::PayloadTooLarge,
+      StatusCode::PAYLOAD_TOO_LARGE,
+      "PAYLOAD_TOO_LARGE",
+      "Request body too large",
+    ),
+    (
+      AppError::RequestTimeout,
+      StatusCode::REQUEST_TIMEOUT,
+      "REQUEST_TIMEOUT",
+      "Request timed out",
+    ),
+    (
+      AppError::NotImplemented("Not ready"),
+      StatusCode::NOT_IMPLEMENTED,
+      "NOT_IMPLEMENTED",
+      "Not ready",
+    ),
+    (
+      AppError::not_found(NotFoundKind::Route, None),
+      StatusCode::NOT_FOUND,
+      "ROUTE_NOT_FOUND",
+      "Not Found",
+    ),
+    (
+      AppError::not_found(NotFoundKind::User, None),
+      StatusCode::NOT_FOUND,
+      "USER_NOT_FOUND",
+      "The requested user does not exist",
+    ),
+    (
+      AppError::bad_request("Bad input"),
+      StatusCode::BAD_REQUEST,
+      "BAD_REQUEST",
+      "Bad input",
+    ),
+    (
+      DatabaseError::InvalidConfiguration.into(),
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "INTERNAL_ERROR",
+      "An unexpected error occurred",
+    ),
+    (
+      DatabaseError::Unavailable {
+        source: sqlx::Error::PoolClosed,
+      }
+      .into(),
+      StatusCode::SERVICE_UNAVAILABLE,
+      "DATABASE_UNAVAILABLE",
+      "The database is temporarily unavailable",
+    ),
+    (
+      DatabaseError::NoPeriods.into(),
+      StatusCode::BAD_GATEWAY,
+      "UPSTREAM_ERROR",
+      "An upstream dependency didn't return the expected data",
+    ),
+    (
+      DatabaseError::Domain(DomainError::InvalidScheduleResponse).into(),
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "INTERNAL_ERROR",
+      "An unexpected error occurred",
+    ),
+    (
+      AppError::CeitiApi(CeitiError::InvalidJson { error: None }),
+      StatusCode::BAD_GATEWAY,
+      "UPSTREAM_ERROR",
+      "Received an invalid or unreadable response from an upstream dependency",
+    ),
+    (
+      AppError::CeitiApi(CeitiError::RequestFailed { error: None }),
+      StatusCode::BAD_GATEWAY,
+      "UPSTREAM_ERROR",
+      "Failed to connect to an upstream dependency",
+    ),
+    (
+      AppError::ScheduleService(ScheduleServiceError::Database(DatabaseError::Query {
+        source: sqlx::Error::RowNotFound,
+      })),
+      StatusCode::BAD_GATEWAY,
+      "DATABASE_UNAVAILABLE",
+      "An error occurred while trying to get the default schedule from the database",
+    ),
+    (
+      AppError::ScheduleService(ScheduleServiceError::Ceiti(CeitiError::RequestFailed {
+        error: None,
+      })),
+      StatusCode::BAD_GATEWAY,
+      "UPSTREAM_ERROR",
+      "Failed to connect to an upstream dependency",
+    ),
+    (
+      AppError::ScheduleService(ScheduleServiceError::Domain(
+        DomainError::InvalidScheduleResponse,
+      )),
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "INTERNAL_ERROR",
+      "An unexpected error occurred",
+    ),
+    (
+      AppError::from(DomainError::InvalidEtag),
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "INTERNAL_ERROR",
+      "An unexpected error occurred",
+    ),
+  ] {
+    let response = error.into_response();
+    assert_eq!(response.status(), status, "{code}");
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["code"], code);
+    assert_eq!(body["detail"], detail);
+    assert_eq!(body["message"], detail);
+  }
 }

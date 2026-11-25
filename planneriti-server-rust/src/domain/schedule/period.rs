@@ -185,6 +185,8 @@ impl EffectiveScheduleWeek {
 
 #[cfg(test)]
 mod tests {
+  use pretty_assertions::assert_eq;
+
   use super::*;
 
   #[test]
@@ -242,6 +244,126 @@ mod tests {
     assert!(matches!(
       OverrideSource::try_from("unknown".to_owned()),
       Err(DomainError::InvalidOverrideSource)
+    ));
+  }
+
+  #[test]
+  fn date_override_maps_known_modes_and_sources() {
+    let date = NaiveDate::from_ymd_opt(2026, 3, 18).unwrap();
+    let value = DateOverride::new(
+      42,
+      date,
+      "modify".into(),
+      "Exam period".into(),
+      true,
+      "manual".into(),
+    )
+    .unwrap();
+
+    assert_eq!(value.id.0, 42);
+    assert_eq!(value.date, date);
+    assert!(matches!(value.mode, OverrideMode::Modify));
+    assert!(matches!(value.source, OverrideSource::Manual));
+    assert_eq!(value.reason, "Exam period");
+    assert!(value.is_active);
+
+    assert!(matches!(
+      DateOverride::new(
+        1,
+        date,
+        "unknown".into(),
+        String::new(),
+        true,
+        "manual".into()
+      ),
+      Err(DomainError::InvalidOverrideMode)
+    ));
+    assert!(matches!(
+      DateOverride::new(
+        1,
+        date,
+        "modify".into(),
+        String::new(),
+        true,
+        "unknown".into()
+      ),
+      Err(DomainError::InvalidOverrideSource)
+    ));
+  }
+
+  #[test]
+  fn effective_schedule_accessors_and_override_construction() {
+    let date = NaiveDate::from_ymd_opt(2026, 3, 18).unwrap();
+    let period = SchedulePeriod::new(
+      0,
+      NaiveTime::from_hms_opt(8, 0, 0).unwrap(),
+      NaiveTime::from_hms_opt(9, 20, 0).unwrap(),
+    )
+    .unwrap();
+    let day = EffectiveScheduleDay {
+      date,
+      periods: vec![period.clone()],
+    };
+    assert_eq!(day.date(), date);
+    assert_eq!(day.periods().len(), 1);
+    assert_eq!(day.periods()[0].id.0, 0);
+
+    let week = EffectiveScheduleWeek {
+      days: vec![EffectiveScheduleDay {
+        date,
+        periods: vec![],
+      }],
+    };
+    assert_eq!(week.days().len(), 1);
+
+    let meta = DateOverride::new(
+      7,
+      date,
+      "replace".into(),
+      "Holiday".into(),
+      true,
+      "import".into(),
+    )
+    .unwrap();
+    let value = ScheduleOverride::new(
+      meta,
+      Some(RecoverySource::Date { date }),
+      vec![PeriodId::new(1)],
+      vec![period],
+    );
+    assert_eq!(value.id.0, 7);
+    assert!(matches!(value.mode, OverrideMode::Replace));
+    assert!(matches!(value.source, OverrideSource::Import));
+    assert_eq!(value.reason, "Holiday");
+    assert_eq!(
+      value
+        .removed_periods
+        .iter()
+        .map(|period| period.0)
+        .collect::<Vec<_>>(),
+      [1]
+    );
+    assert_eq!(value.overridden_periods.len(), 1);
+    assert!(matches!(
+      value.recovery_source,
+      Some(RecoverySource::Date { .. })
+    ));
+
+    let weekday_override = ScheduleOverride::new(
+      DateOverride::new(8, date, "empty".into(), String::new(), false, "ocr".into()).unwrap(),
+      Some(RecoverySource::Weekday {
+        weekday: Weekday::Mon,
+        week_type: Some(WeekType::Odd),
+      }),
+      vec![],
+      vec![],
+    );
+    assert!(matches!(
+      weekday_override.recovery_source,
+      Some(RecoverySource::Weekday {
+        weekday: Weekday::Mon,
+        week_type: Some(WeekType::Odd),
+      })
     ));
   }
 }

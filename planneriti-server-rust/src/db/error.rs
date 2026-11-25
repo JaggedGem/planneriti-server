@@ -93,3 +93,156 @@ impl From<SqlxError> for DatabaseError {
 }
 
 pub type DatabaseResult<T> = Result<T, DatabaseError>;
+
+#[cfg(test)]
+mod tests {
+  use std::{borrow::Cow, error::Error as _, fmt};
+
+  use pretty_assertions::assert_eq;
+  use sqlx::{Error as SqlxError, error::ErrorKind};
+
+  use super::*;
+
+  #[derive(Debug)]
+  struct FakeDatabaseError {
+    code: Option<&'static str>,
+  }
+
+  impl fmt::Display for FakeDatabaseError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      write!(formatter, "fake database error")
+    }
+  }
+
+  impl std::error::Error for FakeDatabaseError {}
+
+  impl sqlx::error::DatabaseError for FakeDatabaseError {
+    fn message(&self) -> &str {
+      "fake database error"
+    }
+
+    fn code(&self) -> Option<Cow<'_, str>> {
+      self.code.map(Cow::Borrowed)
+    }
+
+    fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+      self
+    }
+
+    fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+      self
+    }
+
+    fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+      self
+    }
+
+    fn kind(&self) -> ErrorKind {
+      match self.code {
+        Some("23505") => ErrorKind::UniqueViolation,
+        Some("23503") => ErrorKind::ForeignKeyViolation,
+        Some("23514") => ErrorKind::CheckViolation,
+        _ => ErrorKind::Other,
+      }
+    }
+  }
+
+  fn database_error(code: &'static str) -> DatabaseError {
+    SqlxError::Database(Box::new(FakeDatabaseError { code: Some(code) })).into()
+  }
+
+  #[test]
+  fn classifies_pool_and_connection_failures() {
+    assert!(matches!(
+      DatabaseError::from(SqlxError::PoolTimedOut),
+      DatabaseError::Timeout { .. }
+    ));
+    for error in [SqlxError::PoolClosed, SqlxError::WorkerCrashed] {
+      assert!(matches!(
+        DatabaseError::from(error),
+        DatabaseError::Unavailable { .. }
+      ));
+    }
+    for error in [
+      SqlxError::Io(std::io::Error::other("io")),
+      SqlxError::Tls(Box::new(std::io::Error::other("tls"))),
+      SqlxError::Protocol("protocol".into()),
+    ] {
+      assert!(matches!(
+        DatabaseError::from(error),
+        DatabaseError::Connection { .. }
+      ));
+    }
+  }
+
+  #[test]
+  fn classifies_unexpected_query_failures() {
+    for error in [
+      SqlxError::RowNotFound,
+      SqlxError::InvalidArgument("invalid".into()),
+      SqlxError::ColumnNotFound("missing".into()),
+      SqlxError::TypeNotFound {
+        type_name: "missing".into(),
+      },
+    ] {
+      assert!(matches!(
+        DatabaseError::from(error),
+        DatabaseError::Query { .. }
+      ));
+    }
+  }
+
+  #[test]
+  fn treats_temporary_database_codes_as_timeouts() {
+    for code in ["57014", "5", "6"] {
+      assert!(
+        matches!(database_error(code), DatabaseError::Timeout { .. }),
+        "{code}"
+      );
+    }
+  }
+
+  #[test]
+  fn classifies_constraint_violations() {
+    for (code, expected) in [
+      ("23505", ConstraintKind::Unique),
+      ("23503", ConstraintKind::ForeignKey),
+      ("23514", ConstraintKind::Check),
+    ] {
+      assert!(matches!(
+        database_error(code),
+        DatabaseError::Constraint { kind, .. } if kind == expected
+      ));
+    }
+    assert!(matches!(
+      database_error("99999"),
+      DatabaseError::Query { .. }
+    ));
+  }
+
+  #[test]
+  fn messages_are_stable_and_hide_sources() {
+    for (error, expected) in [
+      (
+        DatabaseError::InvalidConfiguration,
+        "Invalid database pool configuration",
+      ),
+      (DatabaseError::NoPeriods, "No periods provided for sync"),
+    ] {
+      assert_eq!(error.to_string(), expected);
+      assert!(
+        error.source().is_none(),
+        "{expected} unexpectedly had a source"
+      );
+    }
+    let error = DatabaseError::Domain(DomainError::InvalidScheduleResponse);
+    assert_eq!(
+      error.to_string(),
+      "Failed to convert database rows into domain representations"
+    );
+    assert!(error.source().is_some());
+    let error = database_error("99999");
+    assert_eq!(error.to_string(), "Database query failed");
+    assert!(format!("{error:?}").contains("FakeDatabaseError"));
+  }
+}

@@ -5,6 +5,7 @@ use std::{io, time::Duration};
 use anyhow::anyhow;
 use axum::{Router, routing::get};
 use planneriti_server_rust::{http::build_router, server::serve, shutdown};
+use pretty_assertions::assert_eq;
 use tokio::{
   io::{AsyncReadExt, AsyncWriteExt},
   net::{TcpListener, TcpStream},

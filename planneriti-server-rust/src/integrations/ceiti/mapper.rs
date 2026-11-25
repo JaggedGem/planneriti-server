@@ -51,6 +51,7 @@ pub fn try_into_domain(response: ScheduleResponse) -> DomainResult<Vec<ScheduleP
 mod tests {
   use super::*;
   use chrono::Utc;
+  use pretty_assertions::assert_eq;
 
   #[test]
   fn period_numbers_are_zero_based() {

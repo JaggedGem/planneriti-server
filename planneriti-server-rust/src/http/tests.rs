@@ -10,6 +10,7 @@ use axum::{
   http::{Request, StatusCode},
   routing::{get, post},
 };
+use pretty_assertions::assert_eq;
 use serde_json::Value;
 use tower::ServiceExt;
 

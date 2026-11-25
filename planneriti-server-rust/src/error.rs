@@ -448,6 +448,8 @@ pub type AppResult<T> = Result<AppResponse<T>, AppError>;
 
 #[cfg(test)]
 mod tests {
+  use pretty_assertions::assert_eq;
+
   use super::*;
 
   #[test]
@@ -472,6 +474,40 @@ mod tests {
 
     assert_eq!(code, ErrorCode::ResourceNotFound);
     assert_eq!(message, "Project was not found");
+  }
+
+  #[tokio::test]
+  async fn app_response_builders_preserve_status_headers_and_body() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+      HeaderName::from_static("x-existing"),
+      HeaderValue::from_static("present"),
+    );
+    let response = AppResponse::new(StatusCode::CREATED, "hello")
+      .with_headers(headers)
+      .with_header(
+        HeaderName::from_static("x-custom"),
+        HeaderValue::from_static("value"),
+      )
+      .map(|body| format!("{body}!"))
+      .into_response();
+
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.headers()["x-existing"], "present");
+    assert_eq!(response.headers()["x-custom"], "value");
+    let body = axum::body::to_bytes(response.into_body(), 1024)
+      .await
+      .unwrap();
+    assert_eq!(&body[..], b"hello!");
+
+    let empty = AppResponse::<()>::empty(StatusCode::NO_CONTENT).into_response();
+    assert_eq!(empty.status(), StatusCode::NO_CONTENT);
+    assert!(
+      axum::body::to_bytes(empty.into_body(), 1024)
+        .await
+        .unwrap()
+        .is_empty()
+    );
   }
 
   #[test]
