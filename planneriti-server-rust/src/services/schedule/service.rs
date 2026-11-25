@@ -6,7 +6,7 @@ use crate::{
     Database, models::schedule::ScheduleSyncStateRow,
     repositories::schedule_repository::ScheduleRepository,
   },
-  domain::{error::DomainResult, schedule::period::SchedulePeriod},
+  domain::schedule::period::SchedulePeriod,
   integrations::ceiti::{CeitiClient, mapper},
   services::schedule::error::{ScheduleServiceError, ScheduleServiceResult},
 };
@@ -55,12 +55,7 @@ impl ScheduleService {
   }
 
   async fn get_cached_schedule(&self) -> ScheduleServiceResult<Vec<SchedulePeriod>> {
-    let rows = self.db.get_default_schedule().await?;
-
-    let schedule = rows
-      .into_iter()
-      .map(SchedulePeriod::try_from)
-      .collect::<DomainResult<Vec<_>>>()?;
+    let schedule = self.db.get_default_schedule().await?;
 
     Ok(schedule)
   }
@@ -69,13 +64,7 @@ impl ScheduleService {
     let sync_state = self.db.get_sync_state().await?;
 
     let schedule: Vec<SchedulePeriod> = match &sync_state {
-      Some(row) if !self.is_expired(row.last_checked_at) => self
-        .db
-        .get_default_schedule()
-        .await?
-        .into_iter()
-        .map(SchedulePeriod::try_from)
-        .collect::<DomainResult<Vec<_>>>()?,
+      Some(row) if !self.is_expired(row.last_checked_at) => self.db.get_default_schedule().await?,
       _ => {
         let res = self.ceiti_client.get_default_schedule().await;
 
@@ -112,15 +101,7 @@ impl ScheduleService {
                 .await?;
             } else {
               self.db.touch_sync_state(Utc::now()).await?;
-              return Ok(
-                self
-                  .db
-                  .get_default_schedule()
-                  .await?
-                  .into_iter()
-                  .map(SchedulePeriod::try_from)
-                  .collect::<DomainResult<Vec<_>>>()?,
-              );
+              return Ok(self.db.get_default_schedule().await?);
             }
 
             periods
@@ -330,7 +311,7 @@ mod tests {
     assert_eq!(sync_state.published_at, published_at);
     let stored = database.get_default_schedule().await.unwrap();
     assert_eq!(
-      stored.iter().map(|row| row.number).collect::<Vec<_>>(),
+      stored.iter().map(|row| row.id.0).collect::<Vec<_>>(),
       [0, 1]
     );
     database.close().await;

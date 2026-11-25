@@ -6,17 +6,20 @@ use crate::{
     Database, DatabaseError, DatabaseResult,
     models::schedule::{SchedulePeriodRow, ScheduleSyncStateRow},
   },
-  domain::schedule::period::SchedulePeriod,
+  domain::{
+    error::{DomainError, DomainResult},
+    schedule::period::{SchedulePeriod, ScheduleSyncState},
+  },
 };
 
 pub trait ScheduleRepository {
   fn get_default_schedule(
     &self,
-  ) -> impl Future<Output = DatabaseResult<Vec<SchedulePeriodRow>>> + Send;
+  ) -> impl Future<Output = DatabaseResult<Vec<SchedulePeriod>>> + Send;
 
   fn get_sync_state(
     &self,
-  ) -> impl Future<Output = DatabaseResult<Option<ScheduleSyncStateRow>>> + Send;
+  ) -> impl Future<Output = DatabaseResult<Option<ScheduleSyncState>>> + Send;
 
   fn touch_sync_state(
     &self,
@@ -31,20 +34,30 @@ pub trait ScheduleRepository {
 }
 
 impl ScheduleRepository for Pool<Sqlite> {
-  async fn get_default_schedule(&self) -> DatabaseResult<Vec<SchedulePeriodRow>> {
+  async fn get_default_schedule(&self) -> DatabaseResult<Vec<SchedulePeriod>> {
     let mut query = QueryBuilder::<Sqlite>::new(
       "SELECT number, start_time, end_time FROM schedule_periods WHERE schedule_id = 1",
     );
 
-    let data = query
+    let rows = query
       .build_query_as::<SchedulePeriodRow>()
       .fetch_all(self)
       .await?;
 
-    Ok(data)
+    let periods: DomainResult<Vec<SchedulePeriod>> = rows
+      .into_iter()
+      .map(|row| {
+        let id = u16::try_from(row.number).map_err(|_| DomainError::InvalidPeriodNumber)?;
+        let period = SchedulePeriod::new(id, row.start_time, row.end_time)?;
+
+        Ok(period)
+      })
+      .collect();
+
+    Ok(periods?)
   }
 
-  async fn get_sync_state(&self) -> DatabaseResult<Option<ScheduleSyncStateRow>> {
+  async fn get_sync_state(&self) -> DatabaseResult<Option<ScheduleSyncState>> {
     let mut query = QueryBuilder::<Sqlite>::new(
       "SELECT import_id, published_at, last_checked_at FROM default_schedule WHERE id = 1",
     );
@@ -54,7 +67,11 @@ impl ScheduleRepository for Pool<Sqlite> {
       .fetch_optional(self)
       .await?;
 
-    Ok(data)
+    Ok(data.map(|row| ScheduleSyncState {
+      import_id: row.import_id,
+      published_at: row.published_at,
+      last_checked_at: row.last_checked_at,
+    }))
   }
 
   async fn touch_sync_state(&self, last_checked_at: DateTime<Utc>) -> DatabaseResult<()> {
@@ -144,20 +161,30 @@ impl ScheduleRepository for Pool<Sqlite> {
 }
 
 impl ScheduleRepository for Pool<Postgres> {
-  async fn get_default_schedule(&self) -> DatabaseResult<Vec<SchedulePeriodRow>> {
+  async fn get_default_schedule(&self) -> DatabaseResult<Vec<SchedulePeriod>> {
     let mut query = QueryBuilder::<Postgres>::new(
       "SELECT number, start_time, end_time FROM schedule_periods WHERE schedule_id = 1",
     );
 
-    let data = query
+    let rows = query
       .build_query_as::<SchedulePeriodRow>()
       .fetch_all(self)
       .await?;
 
-    Ok(data)
+    let periods: DomainResult<Vec<SchedulePeriod>> = rows
+      .into_iter()
+      .map(|row| {
+        let id = u16::try_from(row.number).map_err(|_| DomainError::InvalidPeriodNumber)?;
+        let period = SchedulePeriod::new(id, row.start_time, row.end_time)?;
+
+        Ok(period)
+      })
+      .collect();
+
+    Ok(periods?)
   }
 
-  async fn get_sync_state(&self) -> DatabaseResult<Option<ScheduleSyncStateRow>> {
+  async fn get_sync_state(&self) -> DatabaseResult<Option<ScheduleSyncState>> {
     let mut query = QueryBuilder::<Postgres>::new(
       "SELECT import_id, published_at, last_checked_at FROM default_schedule WHERE id = 1",
     );
@@ -167,7 +194,11 @@ impl ScheduleRepository for Pool<Postgres> {
       .fetch_optional(self)
       .await?;
 
-    Ok(data)
+    Ok(data.map(|row| ScheduleSyncState {
+      import_id: row.import_id,
+      published_at: row.published_at,
+      last_checked_at: row.last_checked_at,
+    }))
   }
 
   async fn touch_sync_state(&self, last_checked_at: DateTime<Utc>) -> DatabaseResult<()> {
@@ -249,14 +280,14 @@ impl ScheduleRepository for Pool<Postgres> {
 }
 
 impl ScheduleRepository for Database {
-  async fn get_default_schedule(&self) -> DatabaseResult<Vec<SchedulePeriodRow>> {
+  async fn get_default_schedule(&self) -> DatabaseResult<Vec<SchedulePeriod>> {
     match self {
       Self::Postgres(pool) => pool.get_default_schedule().await,
       Self::SQLite(pool) => pool.get_default_schedule().await,
     }
   }
 
-  async fn get_sync_state(&self) -> DatabaseResult<Option<ScheduleSyncStateRow>> {
+  async fn get_sync_state(&self) -> DatabaseResult<Option<ScheduleSyncState>> {
     match self {
       Self::Postgres(pool) => pool.get_sync_state().await,
       Self::SQLite(pool) => pool.get_sync_state().await,

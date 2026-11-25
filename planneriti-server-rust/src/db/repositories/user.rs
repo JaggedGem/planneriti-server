@@ -3,6 +3,7 @@ use sqlx::{Pool, Postgres, Sqlite};
 
 use crate::db::{Database, DatabaseResult, models::user::UserRow};
 
+// todo: return the domain struct
 pub trait UserRepository {
   fn get_user_by_email(
     &self,

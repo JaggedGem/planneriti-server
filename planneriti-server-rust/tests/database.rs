@@ -1388,7 +1388,7 @@ async fn schedule_repository_enforces_monotonic_sync_state() {
       .await
       .unwrap()
       .iter()
-      .map(|row| row.number)
+      .map(|row| row.id.0)
       .collect::<Vec<_>>(),
     [0]
   );

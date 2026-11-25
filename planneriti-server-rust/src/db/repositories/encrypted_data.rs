@@ -5,6 +5,7 @@ use crate::db::{
   models::encrypted_data::{EncryptedDataLabelAndData, EncryptedDataRow},
 };
 
+// todo: return the domain struct
 pub trait EncryptedDataRepository {
   fn get_encrypted_data_id_by_data_label(
     &self,

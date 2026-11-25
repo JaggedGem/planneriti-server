@@ -18,6 +18,7 @@ pub struct HistoricDocumentInput<'a> {
   pub payload_json: &'a str,
 }
 
+// todo: return the domain struct
 pub trait ExamThesisDocumentsRepository {
   fn get_document_by_id(
     &self,

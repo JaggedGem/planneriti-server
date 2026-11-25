@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, NaiveTime, Weekday};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc, Weekday};
 
 use super::{OverrideId, PeriodId};
 use crate::common::serde::time::minute_precision;
@@ -181,6 +181,12 @@ impl EffectiveScheduleWeek {
   pub fn days(&self) -> &[EffectiveScheduleDay] {
     &self.days
   }
+}
+
+pub struct ScheduleSyncState {
+  pub import_id: String,
+  pub published_at: DateTime<Utc>,
+  pub last_checked_at: DateTime<Utc>,
 }
 
 #[cfg(test)]
