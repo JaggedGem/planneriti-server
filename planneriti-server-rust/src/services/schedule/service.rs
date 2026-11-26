@@ -6,7 +6,7 @@ use crate::{
   db::{
     Database,
     models::schedule::ScheduleSyncStateRow,
-    repositories::{schedule::DateOverrideRepository, schedule_repository::ScheduleRepository},
+    repositories::{default_schedule::ScheduleRepository, schedule::DateOverrideRepository},
   },
   domain::schedule::period::{SchedulePeriod, ScheduleSyncState},
   http::dto::schedule::{ByDateResponse, OverrideResponse},
@@ -357,7 +357,7 @@ impl ScheduleService {
 
 #[cfg(test)]
 mod tests {
-  use chrono::{NaiveTime, TimeDelta, Utc};
+  use chrono::{Duration, NaiveTime, TimeDelta, Utc};
   use pretty_assertions::assert_eq;
   use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -366,8 +366,11 @@ mod tests {
 
   use super::*;
   use crate::{
-    config::{Config, DatabaseConfig, HttpConfig, PoolConfig, SecurityConfig, ServerConfig},
-    db::repositories::schedule_repository::ScheduleRepository,
+    config::{
+      AdminAuthConfig, AdminConfig, AdminSessionConfig, Config, DatabaseConfig, HttpConfig,
+      PoolConfig, SecurityConfig, ServerConfig,
+    },
+    db::repositories::default_schedule::ScheduleRepository,
     domain::error::DomainError,
   };
 
@@ -395,6 +398,18 @@ mod tests {
         max_body_bytes: 1024,
       },
       schedule_expiry_ms: expiry_ms,
+      admin: AdminConfig {
+        auth: AdminAuthConfig {
+          username: "admin".into(),
+          password_hash: "test-password-hash".into(),
+        },
+        session: AdminSessionConfig {
+          idle_timeout: Duration::minutes(30),
+          max_lifetime: Duration::hours(8),
+          retention: Duration::days(30),
+          last_used_update_interval: Duration::minutes(5),
+        },
+      },
     }
   }
 

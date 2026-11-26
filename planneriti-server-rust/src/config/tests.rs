@@ -1,3 +1,4 @@
+use chrono::Duration;
 use pretty_assertions::assert_eq;
 
 use super::*;
@@ -7,6 +8,12 @@ fn config(values: &[(&str, &str)]) -> Result<Config> {
     ("DB_ENGINE", "sqlite"),
     ("SQLITE_PATH", "dev.db"),
     ("API_KEY", "a-reproducible-test-key-with-32-characters"),
+    ("ADMIN_SESSION_IDLE_TIMEOUT", "30m"),
+    ("ADMIN_SESSION_MAX_LIFETIME", "8h"),
+    ("ADMIN_SESSION_RETENTION", "30d"),
+    ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m"),
+    ("ADMIN_USERNAME", "admin"),
+    ("ADMIN_PASSWORD_HASH", "hash"),
   ]);
   source.extend(values.iter().copied());
   Config::from_source(|name| Ok(source.get(name).map(|value| (*value).to_owned())))
@@ -20,8 +27,14 @@ fn development_requires_only_implemented_subsystems() {
   assert_eq!(value.server.port, 3000);
   assert_eq!(value.database.pool().max_connections, 5);
   assert_eq!(value.http.max_body_bytes, 1024 * 1024);
-  // No admin/email/JWT implementation exists, so their credentials aren't loaded
-  // and no production JWT secret is silently generated.
+  assert_eq!(value.admin.auth.username, "admin");
+  assert_eq!(value.admin.session.idle_timeout, Duration::minutes(30));
+  assert_eq!(value.admin.session.max_lifetime, Duration::hours(8));
+  assert_eq!(value.admin.session.retention, Duration::days(30));
+  assert_eq!(
+    value.admin.session.last_used_update_interval,
+    Duration::minutes(5)
+  );
 }
 
 #[test]

@@ -7,10 +7,10 @@ use planneriti_server_rust::{
     ConstraintKind, Database, DatabaseError, DatabaseTransaction,
     models::schedule::ScheduleSyncStateRow,
     repositories::{
+      default_schedule::ScheduleRepository,
       document::{ExamThesisDocumentsRepository, HistoricDocumentInput},
       encrypted_data::EncryptedDataRepository,
       schedule::DateOverrideRepository,
-      schedule_repository::ScheduleRepository,
       user::UserRepository,
     },
   },
@@ -48,6 +48,7 @@ async fn sqlite_migrations_create_all_application_tables() {
   assert_eq!(
     tables,
     vec![
+      "admin_sessions",
       "date_override_periods",
       "date_override_removed_periods",
       "date_overrides",

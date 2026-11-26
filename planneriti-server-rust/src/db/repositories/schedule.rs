@@ -33,7 +33,6 @@ pub trait DateOverrideRepository {
     date: NaiveDate,
   ) -> impl Future<Output = DatabaseResult<Option<DateOverride>>> + Send;
 
-  //todo: change this to a domain type
   fn list_date_overrides_for_period_paged(
     &self,
     start_date: Option<NaiveDate>,

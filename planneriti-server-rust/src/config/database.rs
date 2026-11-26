@@ -4,7 +4,9 @@ use anyhow::{Result, bail, ensure};
 
 use super::env::Environment;
 
-#[derive(Clone)]
+use secrecy::SecretString;
+
+#[derive(Debug, Clone)]
 pub enum DatabaseConfig {
   Sqlite {
     path: PathBuf,
@@ -14,8 +16,8 @@ pub enum DatabaseConfig {
     host: String,
     port: u16,
     name: String,
-    user: String,
-    password: String,
+    user: SecretString,
+    password: SecretString,
     tls: PostgresTls,
     root_cert: Option<PathBuf>,
     pool: PoolConfig,
@@ -141,8 +143,8 @@ impl DatabaseConfig {
           host: env.required("DB_HOST")?,
           port,
           name: env.required("DB_NAME")?,
-          user: env.required("DB_USER")?,
-          password: env.required("DB_PASSWORD")?,
+          user: env.required("DB_USER")?.into(),
+          password: env.required("DB_PASSWORD")?.into(),
           tls,
           root_cert,
           pool,

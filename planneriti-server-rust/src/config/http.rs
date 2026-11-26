@@ -5,7 +5,7 @@ use axum::http::{HeaderValue, uri::Authority};
 
 use super::env::Environment;
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct HttpConfig {
   pub allowed_hosts: Vec<String>,
   pub allowed_origins: Vec<HeaderValue>,

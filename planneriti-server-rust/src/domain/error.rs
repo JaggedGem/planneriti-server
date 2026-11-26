@@ -25,6 +25,9 @@ pub enum DomainError {
 
   #[error("The etag generated is invalid")]
   InvalidEtag,
+
+  #[error("The session id parsed is invalid")]
+  InvalidAdminSessionId,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

@@ -1,7 +1,11 @@
 use std::sync::Arc;
 
+use chrono::Duration;
 use planneriti_server_rust::{
-  config::{Config, DatabaseConfig, HttpConfig, PoolConfig, SecurityConfig, ServerConfig},
+  config::{
+    AdminAuthConfig, AdminConfig, AdminSessionConfig, Config, DatabaseConfig, HttpConfig,
+    PoolConfig, SecurityConfig, ServerConfig,
+  },
   db::Database,
   http::{AppState, ScheduleState},
   integrations::ceiti::CeitiClient,
@@ -37,6 +41,18 @@ pub fn config() -> Config {
       max_body_bytes: 1024,
     },
     schedule_expiry_ms: 5 * 60 * 1000,
+    admin: AdminConfig {
+      auth: AdminAuthConfig {
+        username: "admin".into(),
+        password_hash: "test-password-hash".into(),
+      },
+      session: AdminSessionConfig {
+        idle_timeout: Duration::minutes(30),
+        max_lifetime: Duration::hours(8),
+        retention: Duration::days(30),
+        last_used_update_interval: Duration::minutes(5),
+      },
+    },
   }
 }
 

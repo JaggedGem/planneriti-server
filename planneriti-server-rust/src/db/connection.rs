@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use secrecy::ExposeSecret;
 use sqlx::{
   ConnectOptions,
   postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
@@ -81,8 +82,8 @@ impl Database {
           .host(host)
           .port(*port)
           .database(name.as_str())
-          .username(user.as_str())
-          .password(password)
+          .username(user.expose_secret())
+          .password(password.expose_secret())
           .ssl_mode(match tls {
             PostgresTls::VerifyFull => PgSslMode::VerifyFull,
             PostgresTls::Disable => PgSslMode::Disable,

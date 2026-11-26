@@ -9,10 +9,10 @@ use chrono::{NaiveDate, Utc};
 use planneriti_server_rust::http::build_router;
 use planneriti_server_rust::{
   db::Database, db::models::schedule::ScheduleSyncStateRow,
-  db::repositories::schedule_repository::ScheduleRepository,
-  domain::schedule::period::SchedulePeriod,
+  db::repositories::default_schedule::ScheduleRepository, domain::schedule::period::SchedulePeriod,
 };
 use pretty_assertions::assert_eq;
+use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -111,7 +111,7 @@ async fn api_key_cannot_be_omitted_forged_or_duplicated() {
     assert_eq!(body["code"], "UNAUTHORIZED");
   }
   let mut req = request("GET", "/health")
-    .header("api-key", &key)
+    .header("api-key", key.expose_secret())
     .body(Body::empty())
     .unwrap();
   req
@@ -125,7 +125,7 @@ async fn api_key_cannot_be_omitted_forged_or_duplicated() {
     .clone()
     .oneshot(
       request("GET", "/health")
-        .header("api-key", &key)
+        .header("api-key", key.expose_secret())
         .body(Body::empty())
         .unwrap(),
     )
@@ -138,7 +138,7 @@ async fn api_key_cannot_be_omitted_forged_or_duplicated() {
   let response = router
     .oneshot(
       request("GET", "/health")
-        .header("api-key", key)
+        .header("api-key", key.expose_secret())
         .body(Body::empty())
         .unwrap(),
     )

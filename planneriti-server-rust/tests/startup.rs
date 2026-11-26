@@ -7,7 +7,13 @@ fn command(directory: &std::path::Path) -> Command {
     .env_clear()
     .env("DB_ENGINE", "sqlite")
     .env("SQLITE_PATH", directory.join("test.db"))
-    .env("API_KEY", "local-test-api-key-with-32-characters");
+    .env("API_KEY", "local-test-api-key-with-32-characters")
+    .env("ADMIN_SESSION_IDLE_TIMEOUT", "30m")
+    .env("ADMIN_SESSION_MAX_LIFETIME", "8h")
+    .env("ADMIN_SESSION_RETENTION", "30d")
+    .env("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m")
+    .env("ADMIN_USERNAME", "admin")
+    .env("ADMIN_PASSWORD_HASH", "hash");
   command
 }
 
