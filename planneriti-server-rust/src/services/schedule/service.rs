@@ -1,16 +1,18 @@
 use axum_extra::headers::ETag;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 
 use crate::{
   config::Config,
   db::{
-    Database, models::schedule::ScheduleSyncStateRow,
-    repositories::schedule_repository::ScheduleRepository,
+    Database,
+    models::schedule::ScheduleSyncStateRow,
+    repositories::{schedule::DateOverrideRepository, schedule_repository::ScheduleRepository},
   },
   domain::schedule::period::{SchedulePeriod, ScheduleSyncState},
+  http::dto::schedule::{ByDateResponse, OverrideResponse},
   integrations::ceiti::{CeitiClient, mapper},
   services::schedule::{
-    cache::ScheduleCache,
+    cache::{CachedDate, ScheduleCache},
     error::{ScheduleServiceError, ScheduleServiceResult},
   },
 };
@@ -253,6 +255,103 @@ impl ScheduleService {
     };
 
     Ok(schedule)
+  }
+
+  pub async fn get_schedule_by_date_with_periods(
+    &self,
+    date: NaiveDate,
+    mut periods: Vec<SchedulePeriod>,
+  ) -> ScheduleServiceResult<CachedDate> {
+    if let Some(res) = self.cache.get_base(date).await {
+      return Ok(CachedDate {
+        response: res.schedule.clone(),
+        etag: Some(res.etag.clone()),
+      });
+    }
+
+    let r#override = match self.db.find_date_override(date).await {
+      Ok(val) => val,
+      Err(error) => return Err(error.into()),
+    };
+
+    match r#override {
+      Some(val) if val.is_active => {
+        let r#override = OverrideResponse {
+          id: val.id.0,
+          mode: val.mode,
+          reason: val.reason,
+          source: val.source,
+        };
+
+        let period_overrides = self
+          .db
+          .list_period_overrides_by_date_override_id(r#override.id)
+          .await?;
+
+        let period_removals = self
+          .db
+          .list_period_removals_by_date_override_id(r#override.id)
+          .await?;
+
+        periods.retain(|period| {
+          !period_removals
+            .iter()
+            .any(|removed| removed.0 == period.id.0)
+        });
+
+        for period in periods.iter_mut() {
+          if let Some(override_period) = period_overrides
+            .iter()
+            .find(|override_period| override_period.id.0 == period.id.0)
+          {
+            *period = override_period.clone();
+          }
+        }
+
+        let response = ByDateResponse {
+          date,
+          r#override: Some(r#override),
+          periods,
+          weekday: date.weekday(),
+        };
+
+        let etag = match self.cache.insert_base(date, response.clone()).await {
+          Ok(val) => Some(val),
+          Err(error) => {
+            tracing::warn!(
+              error = ?error,
+              "Response could not be cached"
+            );
+
+            None
+          }
+        };
+
+        Ok(CachedDate { response, etag })
+      }
+      _ => {
+        let response = ByDateResponse {
+          date,
+          weekday: date.weekday(),
+          periods,
+          r#override: None,
+        };
+
+        let etag = match self.cache.insert_base(date, response.clone()).await {
+          Ok(val) => Some(val),
+          Err(error) => {
+            tracing::warn!(
+              error = ?error,
+              "Response could not be cached"
+            );
+
+            None
+          }
+        };
+
+        Ok(CachedDate { response, etag })
+      }
+    }
   }
 }
 

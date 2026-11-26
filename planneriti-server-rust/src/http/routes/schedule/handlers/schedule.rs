@@ -13,7 +13,6 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-  db::Database,
   domain::schedule::period::SchedulePeriod,
   error::{AppResponse, AppResult},
   http::{
@@ -58,12 +57,11 @@ pub async fn default_schedule(
 pub async fn schedule(
   Query(params): Query<ScheduleParams>,
   State(schedule): State<ScheduleState>,
-  State(db): State<Database>,
   if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> AppResult<Json<ScheduleResponse>> {
   match params.date {
     Some(date) => {
-      let data = get_schedule_by_date(date, &db, schedule.service, schedule.cache).await?;
+      let data = get_schedule_by_date(date, schedule.service).await?;
 
       if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
         (if_none_match, data.headers.typed_get::<ETag>())
@@ -75,14 +73,8 @@ pub async fn schedule(
       Ok(data.map(|body| Json(ScheduleResponse::Date(body))))
     }
     None => {
-      let data = get_schedule_by_week(
-        params.week_offset,
-        params.anchor_date,
-        &db,
-        schedule.service,
-        schedule.cache,
-      )
-      .await?;
+      let data =
+        get_schedule_by_week(params.week_offset, params.anchor_date, schedule.service).await?;
 
       if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
         (if_none_match, data.headers.typed_get::<ETag>())

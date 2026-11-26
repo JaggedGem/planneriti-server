@@ -22,6 +22,11 @@ pub struct CachedDefaultSchedule {
   pub etag: ETag,
 }
 
+pub struct CachedDate {
+  pub response: ByDateResponse,
+  pub etag: Option<ETag>,
+}
+
 #[derive(Clone)]
 pub struct ScheduleCache {
   base: Cache<NaiveDate, Arc<CachedBaseSchedule>>,
