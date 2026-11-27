@@ -19,10 +19,14 @@ Rust hardening baseline: rewrite commit
   bounded acquisition/readiness/query waits, typed errors, transactional APIs,
   and startup schema migrations are implemented and tested. New business-data
   endpoints are not yet complete.
-- Later phases: schedule/admin endpoints remain 501 placeholders; account,
-  encrypted storage, document parsing and legacy database migration have not
-  been ported to Rust. Do not switch production traffic to this foundation as
-  though endpoint parity were complete.
+- Phase 2.2: admin session persistence (SQLite/PostgreSQL schema and
+  repository), Argon2id credential verification, and the login/authenticate/
+  logout service are implemented and unit/integration tested. The HTTP endpoints
+  are not wired yet; `/admin` still returns 501.
+- Later phases: remaining schedule/admin endpoints remain 501 placeholders;
+  account, encrypted storage, document parsing and legacy database migration
+  have not been ported to Rust. Do not switch production traffic to this
+  foundation as though endpoint parity were complete.
 
 See [production-hardening.md](production-hardening.md) for configuration,
 operational bounds, test commands, remaining limitations and CI behavior.

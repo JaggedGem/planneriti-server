@@ -31,17 +31,12 @@ pub struct ScheduleResult<T> {
 }
 
 impl ScheduleService {
-  pub fn new(
-    ceiti_client: CeitiClient,
-    db: Database,
-    config: Config,
-    cache: ScheduleCache,
-  ) -> Self {
+  pub fn new(ceiti_client: CeitiClient, db: Database, config: Config) -> Self {
     Self {
       ceiti_client,
       db,
       config,
-      cache,
+      cache: ScheduleCache::new(),
     }
   }
 
@@ -491,19 +486,13 @@ mod tests {
       CeitiClient::with_base_url(base_url),
       database.clone(),
       config.clone(),
-      ScheduleCache::new(),
     )
   }
 
   #[tokio::test]
   async fn expiry_uses_the_configured_window() {
     let (base_config, database) = state(1_000).await;
-    let service = ScheduleService::new(
-      CeitiClient::new(),
-      database.clone(),
-      base_config,
-      ScheduleCache::new(),
-    );
+    let service = ScheduleService::new(CeitiClient::new(), database.clone(), base_config);
     let now = Utc::now();
 
     assert!(!service.is_expired(now));
@@ -513,12 +502,7 @@ mod tests {
 
     let mut config = config(1_000);
     config.schedule_expiry_ms = u64::MAX;
-    let service = ScheduleService::new(
-      CeitiClient::new(),
-      database.clone(),
-      config,
-      ScheduleCache::new(),
-    );
+    let service = ScheduleService::new(CeitiClient::new(), database.clone(), config);
     assert!(service.is_expired(now));
     database.close().await;
   }

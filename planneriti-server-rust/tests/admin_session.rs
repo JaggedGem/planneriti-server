@@ -6,6 +6,7 @@ use planneriti_server_rust::{
   domain::admin::session::NewAdminSession,
 };
 use pretty_assertions::assert_eq;
+use secrecy::ExposeSecret;
 use tempfile::tempdir;
 use uuid::Uuid;
 
@@ -39,6 +40,7 @@ fn new_session(
   last_used_at: DateTime<Utc>,
 ) -> NewAdminSession {
   NewAdminSession {
+    id: Uuid::new_v4(),
     username: username.into(),
     token_hash: token_hash.into(),
     created_at,
@@ -47,24 +49,24 @@ fn new_session(
 }
 
 #[tokio::test]
-async fn create_assigns_a_new_session_id() {
+async fn create_persists_the_provided_session_id() {
   let (_directory, database) = setup().await;
   let now = Utc::now();
-  database
-    .create(new_session("alice", "token-a", now, now))
-    .await
-    .unwrap();
+  let session = new_session("alice", "token-a", now, now);
+  let id = session.id;
+  database.create(session).await.unwrap();
 
   let found = database
     .find_valid("token-a", &policy())
     .await
     .unwrap()
     .unwrap();
+  assert_eq!(found.id, id);
+  assert_ne!(found.id, Uuid::nil());
   assert_eq!(found.username, "alice");
-  assert_eq!(found.token_hash, "token-a");
+  assert_eq!(found.token_hash.expose_secret(), "token-a");
   assert_eq!(found.created_at, now);
   assert_eq!(found.last_used_at, now);
-  assert_ne!(found.id, Uuid::nil());
   database.close().await;
 }
 

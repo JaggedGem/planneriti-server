@@ -6,7 +6,7 @@ use axum::{
 use std::sync::Arc;
 
 use crate::http::routes::schedule;
-use crate::{db::Database, http::ScheduleState, services::schedule::ScheduleService};
+use crate::{db::Database, services::schedule::ScheduleService};
 
 use super::handlers::{favicon, keepalive, root};
 
@@ -15,7 +15,6 @@ where
   S: Clone + Send + Sync + 'static,
   Database: FromRef<S>,
   Arc<ScheduleService>: FromRef<S>,
-  ScheduleState: FromRef<S>,
 {
   Router::new()
     .route("/", get(root))

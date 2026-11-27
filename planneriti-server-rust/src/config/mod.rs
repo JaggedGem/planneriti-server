@@ -103,25 +103,38 @@ impl Config {
     );
 
     let admin_session = AdminSessionConfig {
-      idle_timeout: match parse_chrono(env.required("ADMIN_SESSION_IDLE_TIMEOUT")?) {
-        Ok(val) => val,
-        Err(error) => bail!(error),
-      },
-      max_lifetime: match parse_chrono(env.required("ADMIN_SESSION_MAX_LIFETIME")?) {
-        Ok(val) => val,
-        Err(error) => bail!(error),
-      },
-      retention: match parse_chrono(env.required("ADMIN_SESSION_RETENTION")?) {
-        Ok(val) => val,
-        Err(error) => bail!(error),
-      },
-      last_used_update_interval: match parse_chrono(
-        env.required("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL")?,
-      ) {
-        Ok(val) => val,
-        Err(error) => bail!(error),
-      },
+      idle_timeout: required_duration(&env, "ADMIN_SESSION_IDLE_TIMEOUT")?,
+      max_lifetime: required_duration(&env, "ADMIN_SESSION_MAX_LIFETIME")?,
+      retention: required_duration(&env, "ADMIN_SESSION_RETENTION")?,
+      last_used_update_interval: required_duration(
+        &env,
+        "ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL",
+      )?,
     };
+    ensure!(
+      admin_session.idle_timeout > Duration::zero(),
+      "ADMIN_SESSION_IDLE_TIMEOUT must be positive"
+    );
+    ensure!(
+      admin_session.max_lifetime > Duration::zero(),
+      "ADMIN_SESSION_MAX_LIFETIME must be positive"
+    );
+    ensure!(
+      admin_session.retention > Duration::zero(),
+      "ADMIN_SESSION_RETENTION must be positive"
+    );
+    ensure!(
+      admin_session.last_used_update_interval > Duration::zero(),
+      "ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL must be positive"
+    );
+    ensure!(
+      admin_session.idle_timeout <= admin_session.max_lifetime,
+      "ADMIN_SESSION_IDLE_TIMEOUT cannot exceed ADMIN_SESSION_MAX_LIFETIME"
+    );
+    ensure!(
+      admin_session.last_used_update_interval <= admin_session.idle_timeout,
+      "ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL cannot exceed ADMIN_SESSION_IDLE_TIMEOUT"
+    );
 
     let admin_auth = AdminAuthConfig {
       username: env.required("ADMIN_USERNAME")?,
@@ -146,6 +159,15 @@ impl Config {
       },
     })
   }
+}
+
+/// Reads a required variable and parses it as a human-readable duration such as
+/// `30m`, `8h` or `30d`. The offending value is never echoed in the error.
+fn required_duration(env: &Environment<'_>, name: &str) -> Result<Duration> {
+  let value = env.required(name)?;
+
+  parse_chrono(&value)
+    .map_err(|_| anyhow::anyhow!("Invalid {name}: expected a duration such as 30m, 8h or 30d"))
 }
 
 #[cfg(test)]

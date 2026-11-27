@@ -7,9 +7,9 @@ use planneriti_server_rust::{
     PoolConfig, SecurityConfig, ServerConfig,
   },
   db::Database,
-  http::{AppState, ScheduleState},
+  http::AppState,
   integrations::ceiti::CeitiClient,
-  services::schedule::{ScheduleService, cache::ScheduleCache},
+  services::{admin::AdminAuthService, schedule::ScheduleService},
 };
 
 pub fn config() -> Config {
@@ -60,19 +60,16 @@ pub async fn state() -> AppState {
   let config = config();
   let database = Database::connect(&config.database, true).await.unwrap();
   database.migrate().await.unwrap();
-  let cache = ScheduleCache::new();
   let schedule_service = Arc::new(ScheduleService::new(
     CeitiClient::new(),
     database.clone(),
     config.clone(),
-    cache.clone(),
   ));
+  let admin_auth_service = AdminAuthService::new(database.clone(), config.clone().admin);
   AppState {
     config: Arc::new(config),
     database,
-    schedule: ScheduleState {
-      service: schedule_service,
-      cache,
-    },
+    schedule: schedule_service,
+    admin: Arc::new(admin_auth_service),
   }
 }

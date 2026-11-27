@@ -20,7 +20,7 @@ fn config(values: &[(&str, &str)]) -> Result<Config> {
 }
 
 #[test]
-fn development_requires_only_implemented_subsystems() {
+fn development_applies_defaults_and_parses_admin_settings() {
   let value = config(&[]).unwrap();
   assert!(!value.production);
   assert_eq!(value.server.host, IpAddr::from([127, 0, 0, 1]));
@@ -64,6 +64,17 @@ fn rejects_invalid_settings_without_echoing_values() {
     ("HTTP_MAX_BODY_BYTES", "16777217"),
     ("SCHEDULE_EXPIRY_MS", "0"),
     ("SCHEDULE_EXPIRY_MS", "604800001"),
+    ("ADMIN_SESSION_IDLE_TIMEOUT", "secret-invalid-duration"),
+    ("ADMIN_SESSION_IDLE_TIMEOUT", "0m"),
+    ("ADMIN_SESSION_MAX_LIFETIME", "-1h"),
+    ("ADMIN_SESSION_RETENTION", "0d"),
+    ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "0s"),
+    // idle_timeout (10h) exceeds max_lifetime (8h).
+    ("ADMIN_SESSION_IDLE_TIMEOUT", "10h"),
+    // last_used_update_interval (1h) exceeds idle_timeout (30m).
+    ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "1h"),
+    ("ADMIN_USERNAME", ""),
+    ("ADMIN_PASSWORD_HASH", ""),
     ("ALLOWED_HOSTS", "*"),
     ("ALLOWED_HOSTS", "https://example.com"),
     ("ALLOWED_HOSTS", "example.com:443"),

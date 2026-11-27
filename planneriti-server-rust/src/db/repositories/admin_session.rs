@@ -10,11 +10,16 @@ use crate::{
   },
 };
 
+/// Session lifetime policy shared by the repository and the in-memory cache.
 #[derive(Clone, Debug)]
 pub struct SessionPolicy {
+  /// Maximum idle gap before a session is considered expired.
   pub idle_timeout: Duration,
+  /// Absolute maximum session age, regardless of activity.
   pub max_lifetime: Duration,
+  /// How long revoked sessions are retained before `delete_expired` purges them.
   pub retention: Duration,
+  /// Minimum interval between `last_used_at` write-backs for a session.
   pub last_used_update_interval: Duration,
 }
 
@@ -33,6 +38,8 @@ pub trait AdminSessionRepository {
     &self,
     policy: &SessionPolicy,
   ) -> impl Future<Output = DatabaseResult<()>> + Send;
+
+  fn update_last_used_at(&self, id: &str) -> impl Future<Output = DatabaseResult<u64>> + Send;
 }
 
 macro_rules! impl_admin_session_repository {
@@ -45,7 +52,7 @@ macro_rules! impl_admin_session_repository {
           VALUES ($1, $2, $3, $4, $5)
         "#,
         )
-        .bind(Uuid::new_v4().to_string())
+        .bind(session.id.to_string())
         .bind(session.username)
         .bind(session.token_hash)
         .bind(session.created_at)
@@ -85,64 +92,45 @@ macro_rules! impl_admin_session_repository {
         "#,
         );
 
-        let row = query
+        let Some(row) = query
           .push_bind(token_hash)
           .build_query_as::<AdminSessionRow>()
           .fetch_optional(self)
-          .await?;
-
-        let session = match row {
-          Some(row) => {
-            let now = Utc::now();
-
-            if row.revoked_at.is_none()
-              && row.created_at > now - policy.max_lifetime
-              && row.last_used_at > now - policy.idle_timeout
-            {
-              let uuid =
-                Uuid::parse_str(&row.id).map_err(|_| DomainError::InvalidAdminSessionId)?;
-
-              let mut updated_last_used_at = false;
-
-              if row.last_used_at <= now - policy.last_used_update_interval {
-                let mut update_query =
-                  QueryBuilder::<$database>::new("UPDATE admin_sessions SET last_used_at = ");
-
-                update_query
-                  .push_bind(now)
-                  .push(" WHERE id = ")
-                  .push_bind(&row.id)
-                  .push(" AND revoked_at IS NULL");
-
-                let result = update_query.build().execute(self).await?;
-
-                if result.rows_affected() == 0 {
-                  return Ok(None);
-                }
-
-                updated_last_used_at = true;
-              }
-
-              Some(AdminSession {
-                id: uuid,
-                username: row.username,
-                token_hash: row.token_hash,
-                created_at: row.created_at,
-                last_used_at: if updated_last_used_at {
-                  now
-                } else {
-                  row.last_used_at
-                },
-              })
-            } else {
-              None
-            }
-          }
-
-          None => None,
+          .await?
+        else {
+          return Ok(None);
         };
 
-        Ok(session)
+        let now = Utc::now();
+
+        if row.revoked_at.is_some()
+          || row.created_at <= now - policy.max_lifetime
+          || row.last_used_at <= now - policy.idle_timeout
+        {
+          return Ok(None);
+        }
+
+        let id = Uuid::parse_str(&row.id).map_err(|_| DomainError::InvalidAdminSessionId)?;
+
+        let mut last_used_at = row.last_used_at;
+
+        // Throttle writes: only advance `last_used_at` once per interval. A
+        // zero-row update means the session was revoked concurrently.
+        if last_used_at <= now - policy.last_used_update_interval {
+          if self.update_last_used_at(&row.id).await? == 0 {
+            return Ok(None);
+          }
+
+          last_used_at = now;
+        }
+
+        Ok(Some(AdminSession {
+          id,
+          username: row.username,
+          token_hash: row.token_hash.into(),
+          created_at: row.created_at,
+          last_used_at,
+        }))
       }
 
       async fn revoke(&self, session_id: Uuid) -> DatabaseResult<()> {
@@ -163,6 +151,22 @@ macro_rules! impl_admin_session_repository {
           .await?;
 
         Ok(())
+      }
+
+      async fn update_last_used_at(&self, id: &str) -> DatabaseResult<u64> {
+        let mut query = QueryBuilder::<$database>::new("UPDATE admin_sessions SET last_used_at = ");
+
+        let now = Utc::now();
+
+        query
+          .push_bind(now)
+          .push(" WHERE id = ")
+          .push_bind(id)
+          .push(" AND revoked_at IS NULL");
+
+        let result = query.build().execute(self).await?;
+
+        Ok(result.rows_affected())
       }
     }
   };
@@ -201,6 +205,13 @@ impl AdminSessionRepository for Database {
     match self {
       Self::Postgres(pool) => pool.revoke(session_id).await,
       Self::SQLite(pool) => pool.revoke(session_id).await,
+    }
+  }
+
+  async fn update_last_used_at(&self, id: &str) -> DatabaseResult<u64> {
+    match self {
+      Self::Postgres(pool) => pool.update_last_used_at(id).await,
+      Self::SQLite(pool) => pool.update_last_used_at(id).await,
     }
   }
 }

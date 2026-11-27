@@ -10,8 +10,8 @@ use axum::extract::FromRef;
 use crate::db::Database;
 use crate::http::middleware::apply_api_key_auth;
 use crate::http::routes::{admin_router, protected_router, public_router};
+use crate::services::admin::AdminAuthService;
 use crate::services::schedule::ScheduleService;
-use crate::services::schedule::cache::ScheduleCache;
 use crate::{config::Config, http::routes::not_found};
 use middleware::{apply_observability, apply_policy};
 
@@ -19,13 +19,8 @@ use middleware::{apply_observability, apply_policy};
 pub struct AppState {
   pub config: Arc<Config>,
   pub database: Database,
-  pub schedule: ScheduleState,
-}
-
-#[derive(Clone, FromRef)]
-pub struct ScheduleState {
-  pub service: Arc<ScheduleService>,
-  pub cache: ScheduleCache,
+  pub schedule: Arc<ScheduleService>,
+  pub admin: Arc<AdminAuthService>,
 }
 
 pub fn build_router(state: AppState) -> Router<()> {

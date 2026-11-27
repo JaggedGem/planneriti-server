@@ -14,7 +14,9 @@ From `planneriti-server-rust/`:
 
 ```sh
 cp .env.example .env
-# Replace API_KEY, then explicitly create a disposable local SQLite file:
+# Generate an Argon2id hash for ADMIN_PASSWORD_HASH (password read from stdin):
+cargo run --locked -- --hash-password
+# Then, with API_KEY and ADMIN_* set, create a disposable local SQLite file:
 cargo run --locked -- --create-db
 ```
 
@@ -23,10 +25,16 @@ creates tables, migrates schema, changes journal mode, or rewrites application
 data. Without the flag a missing database fails startup. Use the sanitized SQL
 fixture in `python-implementation/tests/fixtures/` to prepare sample tables.
 
+`--hash-password` reads a single password from stdin, prints its Argon2id PHC
+hash and exits without loading configuration or opening a database. Use its
+output as `ADMIN_PASSWORD_HASH`.
+
 Dotenv is loaded before Tokio starts worker threads. Process environment takes precedence over dotenv. `--env-path FILE` loads that
 file explicitly; an absent/malformed explicit file is fatal. Startup errors name
 invalid settings without printing their values or malformed dotenv source lines.
-Configuration types holding credentials deliberately do not implement `Debug`.
+Configuration types holding credentials implement `Debug`, but every secret
+(`API_KEY`, database credentials, `ADMIN_PASSWORD_HASH`) is a `secrecy`
+`SecretString` whose `Debug` output is redacted.
 
 | Variable | Default / validation |
 |---|---|
@@ -48,12 +56,21 @@ Configuration types holding credentials deliberately do not implement `Debug`.
 | `HTTP_REQUEST_TIMEOUT` | 15 seconds; range 1–25, below the 30-second HTTP shutdown deadline |
 | `HTTP_MAX_BODY_BYTES` | 1 MiB; range 1 byte–16 MiB |
 | `SCHEDULE_EXPIRY_MS` | 300000 ms; range 1–604800000 ms (7 days) |
+| `ADMIN_USERNAME` | Required, nonempty; compared in constant time at login |
+| `ADMIN_PASSWORD_HASH` | Required Argon2id PHC string; generate it with `cargo run --locked -- --hash-password` (reads the password from stdin). A malformed hash fails every login closed |
+| `ADMIN_SESSION_IDLE_TIMEOUT` | Required duration (e.g. `30m`); positive and ≤ `ADMIN_SESSION_MAX_LIFETIME` |
+| `ADMIN_SESSION_MAX_LIFETIME` | Required duration (e.g. `8h`); positive |
+| `ADMIN_SESSION_RETENTION` | Required duration (e.g. `30d`); positive; how long revoked sessions are retained |
+| `ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL` | Required duration (e.g. `5m`); positive and ≤ `ADMIN_SESSION_IDLE_TIMEOUT`; also bounds how long a revoked session may remain cached |
 | `DEBUG` | Optional boolean, forbidden when true in production |
 | `RUST_LOG` | `info,tower_http=info`; standard tracing filter |
 
-Unimplemented email/admin/JWT features no longer force foundation startup to
-supply unrelated credentials. No JWT secret is generated. When those features
-are implemented, their required production secrets must be validated explicitly.
+The admin authentication service (login, session-token authentication and
+logout) is implemented over `admin_sessions`, but its HTTP route is still the
+`GET /admin` 501 placeholder. `ADMIN_PASSWORD_HASH` is stored as a `secrecy`
+secret and parsed once at startup; no JWT secret is generated. Remaining
+unimplemented email/JWT features must validate their production secrets
+explicitly when added.
 
 In production set `APP_ENV=production`, provide a random API key, configure
 `ALLOWED_HOSTS`, and use an HTTPS reverse proxy. The binary listens on loopback by

@@ -1,19 +1,16 @@
 use axum_extra::headers::ETag;
 use serde::Serialize;
 
-use crate::domain::error::DomainError;
-use crate::services::schedule::cache::error::ScheduleCacheResult;
+use super::error::{CacheError, CacheResult};
 
-pub fn generate_etag<T: Serialize>(value: &T) -> ScheduleCacheResult<ETag> {
-  let bytes = serde_json::to_vec(value).map_err(|_| DomainError::InvalidScheduleResponse)?;
+pub fn generate_etag<T: Serialize>(value: &T) -> CacheResult<ETag> {
+  let bytes = serde_json::to_vec(value).map_err(CacheError::Serialization)?;
 
   let hash = blake3::hash(&bytes);
 
-  Ok(
-    format!("\"{}\"", hash.to_hex())
-      .parse()
-      .map_err(|_| DomainError::InvalidEtag)?,
-  )
+  format!("\"{}\"", hash.to_hex())
+    .parse()
+    .map_err(|_| CacheError::InvalidEtag)
 }
 
 #[cfg(test)]

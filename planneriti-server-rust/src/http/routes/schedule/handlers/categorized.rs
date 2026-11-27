@@ -4,10 +4,11 @@ use chrono::{Datelike, NaiveDate, TimeDelta, Utc};
 use std::sync::Arc;
 
 use crate::{
+  common::generate_etag,
   domain::schedule::period::SchedulePeriod,
   error::{AppResponse, AppResult},
   http::dto::schedule::{ByDateResponse, ByWeekResponse, ScheduleResponse},
-  services::schedule::{ScheduleService, cache::generate_etag},
+  services::schedule::ScheduleService,
 };
 
 pub async fn get_schedule_by_date(

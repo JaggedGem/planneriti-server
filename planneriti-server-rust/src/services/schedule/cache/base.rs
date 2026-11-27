@@ -6,9 +6,9 @@ use moka::future::Cache;
 use tokio::sync::RwLock;
 
 use crate::{
+  common::{CacheResult, generate_etag},
   domain::schedule::period::{SchedulePeriod, ScheduleSyncState},
   http::dto::schedule::{ByDateResponse, ScheduleResponse},
-  services::schedule::cache::{error::ScheduleCacheResult, etag::generate_etag},
 };
 
 pub struct CachedBaseSchedule {
@@ -54,11 +54,7 @@ impl ScheduleCache {
     self.base.get(&date).await
   }
 
-  pub async fn insert_base(
-    &self,
-    date: NaiveDate,
-    schedule: ByDateResponse,
-  ) -> ScheduleCacheResult<ETag> {
+  pub async fn insert_base(&self, date: NaiveDate, schedule: ByDateResponse) -> CacheResult<ETag> {
     let etag = generate_etag(&ScheduleResponse::Date(schedule.clone()))?;
 
     self
@@ -87,7 +83,7 @@ impl ScheduleCache {
     &self,
     mut schedule: Vec<SchedulePeriod>,
     sync_state: ScheduleSyncState,
-  ) -> ScheduleCacheResult<ETag> {
+  ) -> CacheResult<ETag> {
     schedule.sort_by_key(|a| a.id.0);
     let etag = generate_etag(&schedule)?;
 
@@ -114,7 +110,6 @@ mod tests {
   use crate::{
     domain::schedule::period::{SchedulePeriod, ScheduleSyncState},
     http::dto::schedule::ByDateResponse,
-    services::schedule::cache::etag::generate_etag,
   };
 
   fn date() -> NaiveDate {
