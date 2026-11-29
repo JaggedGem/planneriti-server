@@ -1,12 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
-use axum_extra::headers::ETag;
 use chrono::Utc;
 use moka::future::Cache;
 
 use crate::{
-  common::{CacheResult, generate_etag},
+  common::CacheResult,
   db::{
     Database,
     repositories::admin_session::{AdminSessionRepository, SessionPolicy},
@@ -24,7 +23,6 @@ const FALLBACK_TTL: StdDuration = StdDuration::from_secs(60);
 
 pub struct CachedAdminSession {
   pub session: AdminSession,
-  pub etag: ETag,
 }
 
 #[derive(Clone)]
@@ -95,44 +93,28 @@ impl AdminSessionCache {
       }
     }
 
-    let etag = match self
+    if let Err(error) = self
       .insert_session(token_hash.to_owned(), session.clone())
       .await
     {
-      Ok(etag) => etag,
-      Err(error) => {
-        tracing::warn!(
-          error = ?error,
-          "Failed to refresh the cached admin session"
-        );
+      tracing::warn!(
+        error = ?error,
+        "Failed to refresh the cached admin session"
+      );
 
-        self.invalidate_session(token_hash).await;
-        return None;
-      }
-    };
+      self.invalidate_session(token_hash).await;
+    }
 
-    Some(Arc::new(CachedAdminSession { session, etag }))
+    Some(Arc::new(CachedAdminSession { session }))
   }
 
-  pub async fn insert_session(
-    &self,
-    token_hash: String,
-    session: AdminSession,
-  ) -> CacheResult<ETag> {
-    let etag = generate_etag(&session)?;
-
+  pub async fn insert_session(&self, token_hash: String, session: AdminSession) -> CacheResult<()> {
     self
       .sessions
-      .insert(
-        token_hash,
-        Arc::new(CachedAdminSession {
-          session,
-          etag: etag.clone(),
-        }),
-      )
+      .insert(token_hash, Arc::new(CachedAdminSession { session }))
       .await;
 
-    Ok(etag)
+    Ok(())
   }
 
   pub async fn invalidate_session(&self, token_hash: &str) {

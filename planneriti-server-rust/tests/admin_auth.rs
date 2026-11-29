@@ -57,10 +57,9 @@ async fn login_returns_a_token_that_authenticates() {
 
   let login = service.login(credentials(PASSWORD)).await.unwrap();
 
-  let authenticated = service.authenticate(&login.token).await.unwrap();
-  assert_eq!(authenticated.session.id, login.session.id);
-  assert_eq!(authenticated.session.username, USERNAME);
-  assert!(authenticated.etag.is_some());
+  let session = service.authenticate(&login.token).await.unwrap();
+  assert_eq!(session.id, login.session.id);
+  assert_eq!(session.username, USERNAME);
 
   let other = AdminAuthService::new(
     database.clone(),

@@ -24,9 +24,9 @@ async fn require_admin_auth(
     .map(|cookie| SecretString::from(cookie.value().to_owned()))
     .ok_or(AppError::Unauthorized)?;
 
-  let auth = admin.authenticate(&provided).await?;
+  let session = admin.authenticate(&provided).await?;
 
-  request.extensions_mut().insert(auth.session);
+  request.extensions_mut().insert(session);
 
   Ok(next.run(request).await)
 }

@@ -1,4 +1,3 @@
-use axum_extra::headers::ETag;
 use chrono::Utc;
 use getrandom::getrandom;
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroize};
@@ -12,7 +11,7 @@ use crate::{
   },
   domain::admin::{
     credentials::AdminCredentials,
-    session::{AdminAuthResult, AdminLoginResult, AdminSession, NewAdminSession},
+    session::{AdminLoginResult, AdminSession, NewAdminSession},
   },
   services::admin::{
     cache::AdminSessionCache,
@@ -63,17 +62,12 @@ impl AdminAuthService {
     Ok(token)
   }
 
-  async fn cache_session(&self, token_hash: String, session: AdminSession) -> Option<ETag> {
-    match self.cache.insert_session(token_hash, session).await {
-      Ok(etag) => Some(etag),
-      Err(error) => {
-        tracing::warn!(
-          error = ?error,
-          "The admin session could not be cached"
-        );
-
-        None
-      }
+  async fn cache_session(&self, token_hash: String, session: AdminSession) -> () {
+    if let Err(error) = self.cache.insert_session(token_hash, session).await {
+      tracing::warn!(
+        error = ?error,
+        "The admin session could not be cached"
+      );
     }
   }
 
@@ -110,26 +104,16 @@ impl AdminAuthService {
       })
       .await?;
 
-    let etag = self.cache_session(token_hash, session.clone()).await;
+    self.cache_session(token_hash, session.clone()).await;
 
-    Ok(AdminLoginResult {
-      session,
-      token,
-      etag,
-    })
+    Ok(AdminLoginResult { session, token })
   }
 
-  pub async fn authenticate(
-    &self,
-    token: &SecretString,
-  ) -> AdminAuthServiceResult<AdminAuthResult> {
+  pub async fn authenticate(&self, token: &SecretString) -> AdminAuthServiceResult<AdminSession> {
     let token_hash = Self::hash_token(token);
 
     if let Some(cached) = self.cache.get_session(&token_hash).await {
-      return Ok(AdminAuthResult {
-        session: cached.session.clone(),
-        etag: Some(cached.etag.clone()),
-      });
+      return Ok(cached.session.clone());
     }
 
     let session = self
@@ -138,9 +122,9 @@ impl AdminAuthService {
       .await?
       .ok_or(AdminAuthServiceError::InvalidToken)?;
 
-    let etag = self.cache_session(token_hash, session.clone()).await;
+    self.cache_session(token_hash, session.clone()).await;
 
-    Ok(AdminAuthResult { session, etag })
+    Ok(session)
   }
 
   pub async fn logout(&self, token: &SecretString) -> AdminAuthServiceResult<()> {

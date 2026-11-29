@@ -1,4 +1,3 @@
-use axum_extra::headers::ETag;
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use serde::Serialize;
@@ -26,12 +25,6 @@ pub struct NewAdminSession {
 pub struct AdminLoginResult {
   pub session: AdminSession,
   pub token: SecretString,
-  pub etag: Option<ETag>,
-}
-
-pub struct AdminAuthResult {
-  pub session: AdminSession,
-  pub etag: Option<ETag>,
 }
 
 #[cfg(test)]
