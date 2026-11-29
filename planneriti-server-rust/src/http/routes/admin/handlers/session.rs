@@ -8,7 +8,7 @@ use crate::{
   domain::admin::{credentials::AdminCredentials, session::AdminSession},
   error::{AppError, AppResponse, AppResult},
   http::{
-    cookies::admin_session_cookie,
+    cookies::{admin_session_cookie, reset_admin_session_cookie},
     dto::admin::{LoginPayload, LoginResponse},
   },
   services::admin::AdminAuthService,
@@ -18,8 +18,16 @@ pub async fn get_session(Extension(_session): Extension<AdminSession>) -> AppRes
   Err(crate::error::AppError::NotImplemented(""))
 }
 
-pub async fn logout(Extension(_session): Extension<AdminSession>) -> AppResult<()> {
-  Err(crate::error::AppError::NotImplemented(""))
+pub async fn logout(
+  Extension(session): Extension<AdminSession>,
+  State(admin): State<Arc<AdminAuthService>>,
+) -> AppResult<()> {
+  admin.logout(&session.token_hash).await?;
+
+  let response =
+    AppResponse::empty(StatusCode::NO_CONTENT).with_cookie(reset_admin_session_cookie())?;
+
+  Ok(response)
 }
 
 pub async fn login(

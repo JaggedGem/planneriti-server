@@ -11,3 +11,13 @@ pub fn admin_session_cookie(token: SecretString) -> Cookie<'static> {
     .path("/")
     .build()
 }
+
+pub fn reset_admin_session_cookie() -> Cookie<'static> {
+  Cookie::build((ADMIN_SESSION_COOKIE, ""))
+    .http_only(true)
+    .secure(true)
+    .same_site(SameSite::Lax)
+    .path("/")
+    .removal()
+    .build()
+}

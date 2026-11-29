@@ -136,12 +136,10 @@ impl AdminAuthService {
     Ok(session)
   }
 
-  pub async fn logout(&self, token: &SecretString) -> AdminAuthServiceResult<()> {
-    let token_hash: SecretString = Self::hash_token(token).into();
-
-    let session = match self.cache.get_session(&token_hash).await {
+  pub async fn logout(&self, token_hash: &SecretString) -> AdminAuthServiceResult<()> {
+    let session = match self.cache.get_session(token_hash).await {
       Some(cached) => Some(cached.session.clone()),
-      None => self.db.find_valid(&token_hash, self.cache.policy()).await?,
+      None => self.db.find_valid(token_hash, self.cache.policy()).await?,
     };
 
     let Some(session) = session else {
@@ -151,7 +149,7 @@ impl AdminAuthService {
     // Revoke before invalidating the cache: a concurrent `authenticate` must not
     // be able to re-cache a session that is already revoked in the database.
     self.db.revoke(session.id).await?;
-    self.cache.invalidate_session(&token_hash).await;
+    self.cache.invalidate_session(token_hash).await;
 
     Ok(())
   }
