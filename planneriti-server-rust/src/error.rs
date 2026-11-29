@@ -11,7 +11,8 @@ use axum::{
   http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
   response::{IntoResponse, Response},
 };
-use axum_extra::headers::HeaderMapExt;
+use axum_extra::{extract::cookie::Cookie, headers::HeaderMapExt};
+use reqwest::header::SET_COOKIE;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -441,6 +442,35 @@ impl<T> AppResponse<T> {
   pub fn with_typed_header<H: axum_extra::headers::Header>(mut self, header: H) -> Self {
     self.headers.typed_insert(header);
     self
+  }
+
+  pub fn with_cookie(mut self, cookie: Cookie<'static>) -> Result<Self, AppError> {
+    let cookie =
+      HeaderValue::from_str(&cookie.to_string()).map_err(|source| AppError::Internal {
+        context: "Failed to serialize the cookie into a valid header",
+        source: source.into(),
+      })?;
+
+    self.headers.append(SET_COOKIE, cookie);
+
+    Ok(self)
+  }
+
+  pub fn with_cookies(
+    mut self,
+    cookies: impl IntoIterator<Item = Cookie<'static>>,
+  ) -> Result<Self, AppError> {
+    for cookie in cookies {
+      let cookie =
+        HeaderValue::from_str(&cookie.to_string()).map_err(|source| AppError::Internal {
+          context: "Failed to serialize the cookie into a valid header",
+          source: source.into(),
+        })?;
+
+      self.headers.append(SET_COOKIE, cookie);
+    }
+
+    Ok(self)
   }
 }
 

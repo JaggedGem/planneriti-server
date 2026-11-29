@@ -15,9 +15,9 @@ use crate::{
 };
 
 pub fn router(admin: Arc<AdminAuthService>) -> Router<AppState> {
-  let public_router = Router::new().route("/login", post(login));
+  let public_router = Router::<AppState>::new().route("/login", post(login));
 
-  let protected_router = Router::new()
+  let protected_router = Router::<AppState>::new()
     .route("/session", get(get_session))
     .route("/logout", post(logout));
 

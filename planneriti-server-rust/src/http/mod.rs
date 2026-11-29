@@ -1,3 +1,4 @@
+mod cookies;
 pub mod dto;
 mod middleware;
 mod routes;
