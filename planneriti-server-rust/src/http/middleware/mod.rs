@@ -1,3 +1,4 @@
+mod admin_auth;
 mod api_key;
 mod request_id;
 

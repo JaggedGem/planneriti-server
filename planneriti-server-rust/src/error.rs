@@ -4,7 +4,7 @@ use crate::{
   db::{ConstraintKind, DatabaseError},
   domain::error::DomainError,
   integrations::ceiti::error::CeitiError,
-  services::schedule::ScheduleServiceError,
+  services::{admin::error::AdminAuthServiceError, schedule::ScheduleServiceError},
 };
 use axum::{
   Json,
@@ -379,6 +379,21 @@ impl IntoResponse for AppError {
 impl From<DomainError> for AppError {
   fn from(error: DomainError) -> Self {
     Self::internal("Domain operation failed", error)
+  }
+}
+
+impl From<AdminAuthServiceError> for AppError {
+  fn from(value: AdminAuthServiceError) -> Self {
+    match value {
+      AdminAuthServiceError::Database(source) => source.into(),
+      AdminAuthServiceError::Domain(source) => source.into(),
+      AdminAuthServiceError::InvalidCredentials => Self::InvalidCredentials,
+      AdminAuthServiceError::InvalidToken => Self::Unauthorized,
+      AdminAuthServiceError::TokenGeneration(source) => Self::Internal {
+        context: "Failed to generate an admin session token",
+        source: source.into(),
+      },
+    }
   }
 }
 

@@ -1,6 +1,6 @@
 mod cache;
 pub mod credentials;
-mod error;
+pub mod error;
 mod service;
 
 pub use service::AdminAuthService;
