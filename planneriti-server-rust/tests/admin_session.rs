@@ -6,7 +6,7 @@ use planneriti_server_rust::{
   domain::admin::session::NewAdminSession,
 };
 use pretty_assertions::assert_eq;
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use tempfile::tempdir;
 use uuid::Uuid;
 
@@ -16,6 +16,7 @@ fn policy() -> SessionPolicy {
     max_lifetime: Duration::hours(8),
     retention: Duration::days(30),
     last_used_update_interval: Duration::minutes(5),
+    max_active_sessions: 3,
   }
 }
 
@@ -54,10 +55,10 @@ async fn create_persists_the_provided_session_id() {
   let now = Utc::now();
   let session = new_session("alice", "token-a", now, now);
   let id = session.id;
-  database.create(session).await.unwrap();
+  database.create(session, &policy()).await.unwrap();
 
   let found = database
-    .find_valid("token-a", &policy())
+    .find_valid(&SecretString::from("token-a".to_string()), &policy())
     .await
     .unwrap()
     .unwrap();
@@ -73,7 +74,10 @@ async fn create_persists_the_provided_session_id() {
 #[tokio::test]
 async fn find_valid_returns_none_for_unknown_token() {
   let (_directory, database) = setup().await;
-  let found = database.find_valid("unknown", &policy()).await.unwrap();
+  let found = database
+    .find_valid(&SecretString::from("unknown".to_string()), &policy())
+    .await
+    .unwrap();
   assert!(found.is_none());
   database.close().await;
 }
@@ -83,11 +87,11 @@ async fn revoked_session_is_not_valid() {
   let (_directory, database) = setup().await;
   let now = Utc::now();
   database
-    .create(new_session("alice", "token-a", now, now))
+    .create(new_session("alice", "token-a", now, now), &policy())
     .await
     .unwrap();
   let id = database
-    .find_valid("token-a", &policy())
+    .find_valid(&SecretString::from("token-a".to_string()), &policy())
     .await
     .unwrap()
     .unwrap()
@@ -95,7 +99,10 @@ async fn revoked_session_is_not_valid() {
 
   database.revoke(id).await.unwrap();
 
-  let found = database.find_valid("token-a", &policy()).await.unwrap();
+  let found = database
+    .find_valid(&SecretString::from("token-a".to_string()), &policy())
+    .await
+    .unwrap();
   assert!(found.is_none());
   database.close().await;
 }
@@ -105,11 +112,11 @@ async fn revoke_only_marks_non_revoked_sessions() {
   let (_directory, database) = setup().await;
   let now = Utc::now();
   database
-    .create(new_session("alice", "token-a", now, now))
+    .create(new_session("alice", "token-a", now, now), &policy())
     .await
     .unwrap();
   let id = database
-    .find_valid("token-a", &policy())
+    .find_valid(&SecretString::from("token-a".to_string()), &policy())
     .await
     .unwrap()
     .unwrap()
@@ -118,7 +125,10 @@ async fn revoke_only_marks_non_revoked_sessions() {
   database.revoke(id).await.unwrap();
   database.revoke(id).await.unwrap();
 
-  let found = database.find_valid("token-a", &policy()).await.unwrap();
+  let found = database
+    .find_valid(&SecretString::from("token-a".to_string()), &policy())
+    .await
+    .unwrap();
   assert!(found.is_none());
   database.close().await;
 }
@@ -129,11 +139,14 @@ async fn session_older_than_max_lifetime_is_not_valid() {
   let now = Utc::now();
   let expired = now - policy().max_lifetime - Duration::seconds(1);
   database
-    .create(new_session("alice", "token-old", expired, now))
+    .create(new_session("alice", "token-old", expired, now), &policy())
     .await
     .unwrap();
 
-  let found = database.find_valid("token-old", &policy()).await.unwrap();
+  let found = database
+    .find_valid(&SecretString::from("token-old".to_string()), &policy())
+    .await
+    .unwrap();
   assert!(found.is_none());
   database.close().await;
 }
@@ -144,12 +157,15 @@ async fn session_at_exact_max_lifetime_is_not_valid() {
   let now = Utc::now();
   let boundary = now - policy().max_lifetime;
   database
-    .create(new_session("alice", "token-boundary", boundary, now))
+    .create(
+      new_session("alice", "token-boundary", boundary, now),
+      &policy(),
+    )
     .await
     .unwrap();
 
   let found = database
-    .find_valid("token-boundary", &policy())
+    .find_valid(&SecretString::from("token-boundary".to_string()), &policy())
     .await
     .unwrap();
   assert!(found.is_none());
@@ -162,12 +178,12 @@ async fn session_just_within_max_lifetime_is_valid() {
   let now = Utc::now();
   let created = now - policy().max_lifetime + Duration::seconds(1);
   database
-    .create(new_session("alice", "token-valid", created, now))
+    .create(new_session("alice", "token-valid", created, now), &policy())
     .await
     .unwrap();
 
   let found = database
-    .find_valid("token-valid", &policy())
+    .find_valid(&SecretString::from("token-valid".to_string()), &policy())
     .await
     .unwrap()
     .unwrap();
@@ -181,11 +197,17 @@ async fn session_idle_longer_than_idle_timeout_is_not_valid() {
   let now = Utc::now();
   let last_used = now - policy().idle_timeout - Duration::seconds(1);
   database
-    .create(new_session("alice", "token-idle", now, last_used))
+    .create(
+      new_session("alice", "token-idle", now, last_used),
+      &policy(),
+    )
     .await
     .unwrap();
 
-  let found = database.find_valid("token-idle", &policy()).await.unwrap();
+  let found = database
+    .find_valid(&SecretString::from("token-idle".to_string()), &policy())
+    .await
+    .unwrap();
   assert!(found.is_none());
   database.close().await;
 }
@@ -196,12 +218,15 @@ async fn session_at_exact_idle_timeout_is_not_valid() {
   let now = Utc::now();
   let boundary = now - policy().idle_timeout;
   database
-    .create(new_session("alice", "token-boundary", now, boundary))
+    .create(
+      new_session("alice", "token-boundary", now, boundary),
+      &policy(),
+    )
     .await
     .unwrap();
 
   let found = database
-    .find_valid("token-boundary", &policy())
+    .find_valid(&SecretString::from("token-boundary".to_string()), &policy())
     .await
     .unwrap();
   assert!(found.is_none());
@@ -214,12 +239,12 @@ async fn find_valid_updates_last_used_when_stale_beyond_interval() {
   let now = Utc::now();
   let stale = now - Duration::minutes(10);
   database
-    .create(new_session("alice", "token-stale", now, stale))
+    .create(new_session("alice", "token-stale", now, stale), &policy())
     .await
     .unwrap();
 
   let found = database
-    .find_valid("token-stale", &policy())
+    .find_valid(&SecretString::from("token-stale".to_string()), &policy())
     .await
     .unwrap()
     .unwrap();
@@ -234,12 +259,12 @@ async fn find_valid_keeps_last_used_within_update_interval() {
   let now = Utc::now();
   let fresh = now - Duration::minutes(1);
   database
-    .create(new_session("alice", "token-fresh", now, fresh))
+    .create(new_session("alice", "token-fresh", now, fresh), &policy())
     .await
     .unwrap();
 
   let found = database
-    .find_valid("token-fresh", &policy())
+    .find_valid(&SecretString::from("token-fresh".to_string()), &policy())
     .await
     .unwrap()
     .unwrap();
@@ -256,11 +281,11 @@ async fn delete_expired_removes_only_revoked_sessions_past_retention() {
   let mut ids = Vec::new();
   for token in ["t1", "t2", "t3"] {
     database
-      .create(new_session("alice", token, now, now))
+      .create(new_session("alice", token, now, now), &policy())
       .await
       .unwrap();
     let id = database
-      .find_valid(token, &policy())
+      .find_valid(&SecretString::from(token.to_string()), &policy())
       .await
       .unwrap()
       .unwrap()
@@ -298,13 +323,16 @@ async fn delete_expired_keeps_non_revoked_sessions() {
   let now = Utc::now();
   let old = now - Duration::days(31);
   database
-    .create(new_session("alice", "active", old, old))
+    .create(new_session("alice", "active", old, old), &policy())
     .await
     .unwrap();
 
   database.delete_expired(&policy()).await.unwrap();
 
-  let found = database.find_valid("active", &policy()).await.unwrap();
+  let found = database
+    .find_valid(&SecretString::from("active".to_string()), &policy())
+    .await
+    .unwrap();
   assert!(found.is_none());
   let Database::SQLite(pool) = &database else {
     unreachable!()

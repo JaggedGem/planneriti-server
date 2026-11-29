@@ -36,6 +36,7 @@ impl AdminAuthService {
       max_lifetime: config.session.max_lifetime,
       retention: config.session.retention,
       last_used_update_interval: config.session.last_used_update_interval,
+      max_active_sessions: config.session.max_active_sessions,
     };
 
     Self {
@@ -62,7 +63,7 @@ impl AdminAuthService {
     Ok(token)
   }
 
-  async fn cache_session(&self, token_hash: String, session: AdminSession) -> () {
+  async fn cache_session(&self, token_hash: SecretString, session: AdminSession) -> () {
     if let Err(error) = self.cache.insert_session(token_hash, session).await {
       tracing::warn!(
         error = ?error,
@@ -83,26 +84,34 @@ impl AdminAuthService {
     }
 
     let token = Self::generate_token()?;
-    let token_hash = Self::hash_token(&token);
+    let token_hash: SecretString = Self::hash_token(&token).into();
     let now = Utc::now();
     let session = AdminSession {
       id: Uuid::new_v4(),
       username: credentials.username,
-      token_hash: token_hash.clone().into(),
+      token_hash: token_hash.clone(),
       created_at: now,
       last_used_at: now,
     };
 
-    self
+    let revoked = self
       .db
-      .create(NewAdminSession {
-        id: session.id,
-        username: session.username.clone(),
-        token_hash: token_hash.clone(),
-        created_at: now,
-        last_used_at: now,
-      })
+      .create(
+        NewAdminSession {
+          id: session.id,
+          username: session.username.clone(),
+          token_hash: token_hash.clone(),
+          created_at: now,
+          last_used_at: now,
+        },
+        self.cache.policy(),
+      )
       .await?;
+
+    for session in revoked {
+      tracing::info!("Revoking token hash: {}", session.expose_secret());
+      self.cache.invalidate_session(&session).await;
+    }
 
     self.cache_session(token_hash, session.clone()).await;
 
@@ -110,7 +119,7 @@ impl AdminAuthService {
   }
 
   pub async fn authenticate(&self, token: &SecretString) -> AdminAuthServiceResult<AdminSession> {
-    let token_hash = Self::hash_token(token);
+    let token_hash: SecretString = Self::hash_token(token).into();
 
     if let Some(cached) = self.cache.get_session(&token_hash).await {
       return Ok(cached.session.clone());
@@ -128,7 +137,7 @@ impl AdminAuthService {
   }
 
   pub async fn logout(&self, token: &SecretString) -> AdminAuthServiceResult<()> {
-    let token_hash = Self::hash_token(token);
+    let token_hash: SecretString = Self::hash_token(token).into();
 
     let session = match self.cache.get_session(&token_hash).await {
       Some(cached) => Some(cached.session.clone()),

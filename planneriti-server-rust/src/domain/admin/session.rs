@@ -17,7 +17,7 @@ pub struct AdminSession {
 pub struct NewAdminSession {
   pub id: Uuid,
   pub username: String,
-  pub token_hash: String,
+  pub token_hash: SecretString,
   pub created_at: DateTime<Utc>,
   pub last_used_at: DateTime<Utc>,
 }

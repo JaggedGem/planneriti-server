@@ -54,6 +54,7 @@ pub struct AdminSessionConfig {
   pub max_lifetime: Duration,
   pub retention: Duration,
   pub last_used_update_interval: Duration,
+  pub max_active_sessions: i64,
 }
 
 impl Config {
@@ -110,6 +111,7 @@ impl Config {
         &env,
         "ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL",
       )?,
+      max_active_sessions: env.parse_or("ADMIN_MAX_ACTIVE_SESSIONS", 3)?,
     };
     ensure!(
       admin_session.idle_timeout > Duration::zero(),

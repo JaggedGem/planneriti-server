@@ -1,9 +1,13 @@
 use chrono::{Duration, Utc};
-use sqlx::{Pool, Postgres, QueryBuilder, Sqlite, query};
+use secrecy::{ExposeSecret, SecretString};
+use sqlx::{Pool, Postgres, QueryBuilder, Sqlite};
 use uuid::Uuid;
 
 use crate::{
-  db::{Database, DatabaseResult, models::admin_session::AdminSessionRow},
+  db::{
+    Database, DatabaseResult,
+    models::admin_session::{AdminSessionRow, AdminSessionTruncatedRow},
+  },
   domain::{
     admin::session::{AdminSession, NewAdminSession},
     error::DomainError,
@@ -21,14 +25,20 @@ pub struct SessionPolicy {
   pub retention: Duration,
   /// Minimum interval between `last_used_at` write-backs for a session.
   pub last_used_update_interval: Duration,
+
+  pub max_active_sessions: i64,
 }
 
 pub trait AdminSessionRepository {
-  fn create(&self, session: NewAdminSession) -> impl Future<Output = DatabaseResult<()>> + Send;
+  fn create(
+    &self,
+    session: NewAdminSession,
+    policy: &SessionPolicy,
+  ) -> impl Future<Output = DatabaseResult<Vec<SecretString>>> + Send;
 
   fn find_valid(
     &self,
-    token_hash: &str,
+    token_hash: &SecretString,
     policy: &SessionPolicy,
   ) -> impl Future<Output = DatabaseResult<Option<AdminSession>>> + Send;
 
@@ -45,22 +55,100 @@ pub trait AdminSessionRepository {
 macro_rules! impl_admin_session_repository {
   ($database:ty) => {
     impl AdminSessionRepository for Pool<$database> {
-      async fn create(&self, session: NewAdminSession) -> DatabaseResult<()> {
-        query(
-          r#"
-        INSERT INTO admin_sessions (id, username, token_hash, created_at, last_used_at)
-          VALUES ($1, $2, $3, $4, $5)
-        "#,
-        )
-        .bind(session.id.to_string())
-        .bind(session.username)
-        .bind(session.token_hash)
-        .bind(session.created_at)
-        .bind(session.last_used_at)
-        .execute(self)
-        .await?;
+      async fn create(
+        &self,
+        session: NewAdminSession,
+        policy: &SessionPolicy,
+      ) -> DatabaseResult<Vec<SecretString>> {
+        let mut tx = self.begin().await?;
 
-        Ok(())
+        let now = Utc::now();
+
+        let mut select_query = QueryBuilder::<$database>::new(
+          r#"
+        WITH ranked_sessions AS (
+          SELECT
+            id,
+            token_hash,
+            ROW_NUMBER() OVER (
+                ORDER BY last_used_at ASC, created_at ASC, id ASC
+            ) AS rn,
+            COUNT(*) OVER () AS total
+          FROM admin_sessions
+          WHERE username =
+        "#,
+        );
+
+        select_query
+          .push_bind(&session.username)
+          .push(" AND revoked_at IS NULL AND created_at > ")
+          .push_bind(now - policy.max_lifetime)
+          .push(" AND last_used_at > ")
+          .push_bind(now - policy.idle_timeout)
+          .push(
+            r#"
+        )
+        SELECT id, token_hash
+        FROM ranked_sessions
+        WHERE total >=
+        "#,
+          )
+          .push_bind(policy.max_active_sessions)
+          .push(" AND rn <= total - ")
+          .push_bind(policy.max_active_sessions)
+          .push(" + 1 ORDER BY rn");
+
+        let extra_sessions: Vec<AdminSessionTruncatedRow> =
+          select_query.build_query_as().fetch_all(&mut *tx).await?;
+
+        if !extra_sessions.is_empty() {
+          let mut revoke_query =
+            QueryBuilder::<$database>::new("UPDATE admin_sessions SET revoked_at = ");
+
+          revoke_query.push_bind(now).push(" WHERE id IN (");
+
+          let mut separated = revoke_query.separated(", ");
+
+          for revoked in &extra_sessions {
+            separated.push_bind(&revoked.id);
+          }
+
+          separated.push_unseparated(")");
+
+          revoke_query.build().execute(&mut *tx).await?;
+        }
+
+        let mut insert_query = QueryBuilder::<$database>::new(
+          r#"
+        INSERT INTO admin_sessions (
+            id,
+            username,
+            token_hash,
+            created_at,
+            last_used_at
+        ) VALUES (
+        "#,
+        );
+
+        insert_query
+          .separated(", ")
+          .push_bind(session.id.to_string())
+          .push_bind(session.username)
+          .push_bind(session.token_hash.expose_secret())
+          .push_bind(session.created_at)
+          .push_bind(session.last_used_at)
+          .push_unseparated(")");
+
+        insert_query.build().execute(&mut *tx).await?;
+
+        tx.commit().await?;
+
+        Ok(
+          extra_sessions
+            .into_iter()
+            .map(|revoked| SecretString::from(revoked.token_hash))
+            .collect(),
+        )
       }
 
       async fn delete_expired(&self, policy: &SessionPolicy) -> DatabaseResult<()> {
@@ -81,7 +169,7 @@ macro_rules! impl_admin_session_repository {
 
       async fn find_valid(
         &self,
-        token_hash: &str,
+        token_hash: &SecretString,
         policy: &SessionPolicy,
       ) -> DatabaseResult<Option<AdminSession>> {
         let mut query = QueryBuilder::<$database>::new(
@@ -93,7 +181,7 @@ macro_rules! impl_admin_session_repository {
         );
 
         let Some(row) = query
-          .push_bind(token_hash)
+          .push_bind(token_hash.expose_secret())
           .build_query_as::<AdminSessionRow>()
           .fetch_optional(self)
           .await?
@@ -176,10 +264,14 @@ impl_admin_session_repository!(Postgres);
 impl_admin_session_repository!(Sqlite);
 
 impl AdminSessionRepository for Database {
-  async fn create(&self, session: NewAdminSession) -> DatabaseResult<()> {
+  async fn create(
+    &self,
+    session: NewAdminSession,
+    policy: &SessionPolicy,
+  ) -> DatabaseResult<Vec<SecretString>> {
     match self {
-      Self::Postgres(pool) => pool.create(session).await,
-      Self::SQLite(pool) => pool.create(session).await,
+      Self::Postgres(pool) => pool.create(session, policy).await,
+      Self::SQLite(pool) => pool.create(session, policy).await,
     }
   }
 
@@ -192,7 +284,7 @@ impl AdminSessionRepository for Database {
 
   async fn find_valid(
     &self,
-    token_hash: &str,
+    token_hash: &SecretString,
     policy: &SessionPolicy,
   ) -> DatabaseResult<Option<AdminSession>> {
     match self {

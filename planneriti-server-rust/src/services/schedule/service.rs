@@ -403,6 +403,7 @@ mod tests {
           max_lifetime: Duration::hours(8),
           retention: Duration::days(30),
           last_used_update_interval: Duration::minutes(5),
+          max_active_sessions: 3,
         },
       },
     }

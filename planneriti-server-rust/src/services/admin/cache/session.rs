@@ -3,6 +3,7 @@ use std::time::Duration as StdDuration;
 
 use chrono::Utc;
 use moka::future::Cache;
+use secrecy::{ExposeSecret, SecretString};
 
 use crate::{
   common::CacheResult,
@@ -56,8 +57,8 @@ impl AdminSessionCache {
     &self.policy
   }
 
-  pub async fn get_session(&self, token_hash: &str) -> Option<Arc<CachedAdminSession>> {
-    let cached = self.sessions.get(token_hash).await?;
+  pub async fn get_session(&self, token_hash: &SecretString) -> Option<Arc<CachedAdminSession>> {
+    let cached = self.sessions.get(token_hash.expose_secret()).await?;
     let now = Utc::now();
 
     let expired = cached.session.created_at <= now - self.policy.max_lifetime
@@ -108,16 +109,23 @@ impl AdminSessionCache {
     Some(Arc::new(CachedAdminSession { session }))
   }
 
-  pub async fn insert_session(&self, token_hash: String, session: AdminSession) -> CacheResult<()> {
+  pub async fn insert_session(
+    &self,
+    token_hash: SecretString,
+    session: AdminSession,
+  ) -> CacheResult<()> {
     self
       .sessions
-      .insert(token_hash, Arc::new(CachedAdminSession { session }))
+      .insert(
+        token_hash.expose_secret().to_string(),
+        Arc::new(CachedAdminSession { session }),
+      )
       .await;
 
     Ok(())
   }
 
-  pub async fn invalidate_session(&self, token_hash: &str) {
-    self.sessions.invalidate(token_hash).await;
+  pub async fn invalidate_session(&self, token_hash: &SecretString) {
+    self.sessions.invalidate(token_hash.expose_secret()).await;
   }
 }

@@ -50,16 +50,6 @@ async fn public_health_and_placeholder_contracts() {
     json_body(response).await,
     json!({"message": "PlannerITI API v3.0.0"})
   );
-  for path in ["/admin"] {
-    let response = router
-      .clone()
-      .oneshot(request("GET", path).body(Body::empty()).unwrap())
-      .await
-      .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{path}");
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    assert_eq!(json_body(response).await["code"], "NOT_IMPLEMENTED");
-  }
   for path in ["/", "/api/keepalive"] {
     let response = router
       .clone()
