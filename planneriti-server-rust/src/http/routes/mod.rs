@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::db::Database;
 use crate::http::AppState;
+use crate::services::admin::AdminAuthService;
 use crate::services::schedule::ScheduleService;
 pub use handlers::not_found;
 
@@ -26,9 +27,6 @@ pub fn protected_router() -> Router<AppState> {
   protected::router()
 }
 
-pub fn admin_router<S>() -> Router<S>
-where
-  S: Clone + Send + Sync + 'static,
-{
-  admin::router()
+pub fn admin_router(admin: Arc<AdminAuthService>) -> Router<AppState> {
+  admin::router(admin)
 }

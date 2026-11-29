@@ -28,9 +28,9 @@ pub fn build_router(state: AppState) -> Router<()> {
 
   let protected_router = apply_api_key_auth(protected_router(), state.config.clone());
 
-  let admin_router = admin_router();
+  let admin_router = admin_router(state.admin.clone());
 
-  let merged_router = public_router.merge(protected_router.merge(admin_router));
+  let merged_router = public_router.merge(protected_router.nest("/admin", admin_router));
 
   let router = merged_router
     .fallback(not_found)
