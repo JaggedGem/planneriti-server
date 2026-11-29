@@ -346,6 +346,121 @@ async fn delete_expired_keeps_non_revoked_sessions() {
 }
 
 #[tokio::test]
+async fn create_revokes_oldest_sessions_when_exceeding_max_active_sessions() {
+  let (_directory, database) = setup().await;
+  let now = Utc::now();
+  let mut ids = Vec::new();
+  for (index, token) in ["t0", "t1", "t2"].iter().enumerate() {
+    let created = now - Duration::seconds(index as i64);
+    database
+      .create(new_session("alice", token, created, created), &policy())
+      .await
+      .unwrap();
+    let id = database
+      .find_valid(&SecretString::from(token.to_string()), &policy())
+      .await
+      .unwrap()
+      .unwrap()
+      .id;
+    ids.push(id);
+  }
+
+  // The policy allows 3 active sessions, so a fourth revokes the oldest one
+  // (t2 was created and last used first).
+  let revoked = database
+    .create(new_session("alice", "t3", now, now), &policy())
+    .await
+    .unwrap();
+  assert_eq!(
+    revoked
+      .iter()
+      .map(|hash| hash.expose_secret().to_owned())
+      .collect::<Vec<_>>(),
+    vec!["t2".to_owned()]
+  );
+  assert!(
+    database
+      .find_valid(&SecretString::from("t2".to_string()), &policy())
+      .await
+      .unwrap()
+      .is_none()
+  );
+  for token in ["t0", "t1", "t3"] {
+    assert!(
+      database
+        .find_valid(&SecretString::from(token.to_string()), &policy())
+        .await
+        .unwrap()
+        .is_some(),
+      "{token}"
+    );
+  }
+  database.close().await;
+}
+
+#[tokio::test]
+async fn create_within_the_limit_revokes_nothing() {
+  let (_directory, database) = setup().await;
+  let now = Utc::now();
+  for (index, token) in ["t0", "t1"].iter().enumerate() {
+    let created = now - Duration::seconds(index as i64);
+    let revoked = database
+      .create(new_session("alice", token, created, created), &policy())
+      .await
+      .unwrap();
+    assert!(revoked.is_empty());
+  }
+  database.close().await;
+}
+
+#[tokio::test]
+async fn create_does_not_count_expired_sessions_against_the_limit() {
+  let (_directory, database) = setup().await;
+  let now = Utc::now();
+  // Two idle-expired sessions exist, so they must not force a revocation.
+  for index in 0..2 {
+    let idle = now - policy().idle_timeout - Duration::seconds(10 - index);
+    database
+      .create(
+        new_session("alice", &format!("expired-{index}"), now, idle),
+        &policy(),
+      )
+      .await
+      .unwrap();
+  }
+
+  let revoked = database
+    .create(new_session("alice", "fresh", now, now), &policy())
+    .await
+    .unwrap();
+  assert!(revoked.is_empty());
+  assert!(
+    database
+      .find_valid(&SecretString::from("fresh".to_string()), &policy())
+      .await
+      .unwrap()
+      .is_some()
+  );
+  database.close().await;
+}
+
+#[tokio::test]
+async fn sessions_are_scoped_per_username() {
+  let (_directory, database) = setup().await;
+  let now = Utc::now();
+  for (index, username) in ["alice", "bob", "carol", "dave"].iter().enumerate() {
+    let created = now - Duration::seconds(index as i64);
+    let token = format!("token-{username}");
+    let revoked = database
+      .create(new_session(username, &token, created, created), &policy())
+      .await
+      .unwrap();
+    assert!(revoked.is_empty(), "{username}");
+  }
+  database.close().await;
+}
+
+#[tokio::test]
 async fn delete_expired_with_no_sessions_is_a_noop() {
   let (_directory, database) = setup().await;
   database.delete_expired(&policy()).await.unwrap();

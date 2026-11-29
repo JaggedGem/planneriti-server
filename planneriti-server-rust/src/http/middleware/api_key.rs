@@ -20,7 +20,7 @@ async fn require_api_key(
     .headers()
     .get("api-key")
     .and_then(|val| val.to_str().ok())
-    .ok_or(crate::error::AppError::Unauthorized)?;
+    .ok_or(AppError::Unauthorized)?;
 
   let expected = config.security.api_key.expose_secret().as_bytes();
 
@@ -30,7 +30,7 @@ async fn require_api_key(
   {
     Ok(next.run(request).await)
   } else {
-    Err(crate::error::AppError::Unauthorized)
+    Err(AppError::Unauthorized)
   }
 }
 

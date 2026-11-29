@@ -22,7 +22,7 @@ async fn require_admin_auth(
   let provided = jar
     .get(ADMIN_SESSION_COOKIE)
     .map(|cookie| SecretString::from(cookie.value().to_owned()))
-    .ok_or(AppError::Unauthorized)?;
+    .ok_or(AppError::AdminSessionRequired)?;
 
   let session = admin.authenticate(&provided).await?;
 

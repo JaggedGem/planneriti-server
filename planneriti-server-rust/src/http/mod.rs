@@ -27,11 +27,16 @@ pub struct AppState {
 pub fn build_router(state: AppState) -> Router<()> {
   let public_router = public_router();
 
+  // The API key guards server-to-server traffic only. Admin routes are
+  // browser-facing and rely on session cookies plus the trusted-origin policy,
+  // so they must not inherit the API key requirement.
   let protected_router = apply_api_key_auth(protected_router(), state.config.clone());
 
-  let admin_router = admin_router(state.admin.clone());
+  let admin_router = admin_router(state.admin.clone(), state.config.clone());
 
-  let merged_router = public_router.merge(protected_router.nest("/admin", admin_router));
+  let merged_router = public_router
+    .merge(protected_router)
+    .nest("/admin", admin_router);
 
   let router = merged_router
     .fallback(not_found)

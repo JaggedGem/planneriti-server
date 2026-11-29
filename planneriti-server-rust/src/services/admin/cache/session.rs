@@ -127,5 +127,9 @@ impl AdminSessionCache {
 
   pub async fn invalidate_session(&self, token_hash: &SecretString) {
     self.sessions.invalidate(token_hash.expose_secret()).await;
+    // moka applies write operations asynchronously; force them so a revocation
+    // is immediately visible to subsequent authentications instead of staying
+    // readable from the cache until the housekeeper runs.
+    self.sessions.run_pending_tasks().await;
   }
 }

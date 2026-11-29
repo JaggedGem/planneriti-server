@@ -8,6 +8,7 @@ use axum::Router;
 use axum::extract::FromRef;
 use std::sync::Arc;
 
+use crate::config::Config;
 use crate::db::Database;
 use crate::http::AppState;
 use crate::services::admin::AdminAuthService;
@@ -27,6 +28,6 @@ pub fn protected_router() -> Router<AppState> {
   protected::router()
 }
 
-pub fn admin_router(admin: Arc<AdminAuthService>) -> Router<AppState> {
-  admin::router(admin)
+pub fn admin_router(admin: Arc<AdminAuthService>, config: Arc<Config>) -> Router<AppState> {
+  admin::router(admin, config)
 }

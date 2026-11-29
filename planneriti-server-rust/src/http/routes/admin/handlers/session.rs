@@ -47,14 +47,15 @@ pub async fn login(
   State(admin): State<Arc<AdminAuthService>>,
   Json(payload): Json<LoginPayload>,
 ) -> AppResult<Json<LoginResponse>> {
-  if payload.password.expose_secret().is_empty() || payload.username.trim().is_empty() {
+  let username = payload.username.trim().to_owned();
+  if payload.password.expose_secret().is_empty() || username.is_empty() {
     return Err(AppError::BadRequest {
       message: "Expected an username and a password".to_string(),
     });
   }
 
   let credentials = AdminCredentials {
-    username: payload.username,
+    username,
     password: payload.password,
   };
 

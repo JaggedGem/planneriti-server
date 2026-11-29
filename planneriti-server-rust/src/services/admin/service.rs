@@ -108,9 +108,8 @@ impl AdminAuthService {
       )
       .await?;
 
-    for session in revoked {
-      tracing::info!("Revoking token hash: {}", session.expose_secret());
-      self.cache.invalidate_session(&session).await;
+    for token_hash in revoked {
+      self.cache.invalidate_session(&token_hash).await;
     }
 
     self.cache_session(token_hash, session.clone()).await;

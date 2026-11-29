@@ -8,7 +8,10 @@ use super::env::Environment;
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
   pub allowed_hosts: Vec<String>,
-  pub allowed_origins: Vec<HeaderValue>,
+  /// The exact, single frontend origin allowed to make credentialed (cookie)
+  /// cross-origin requests and required on browser-facing state-changing
+  /// requests. `None` in development falls back to same-origin-only checks.
+  pub frontend_origin: Option<HeaderValue>,
   pub request_timeout_secs: u64,
   pub max_body_bytes: usize,
 }
@@ -73,25 +76,29 @@ impl HttpConfig {
         "ALLOWED_HOSTS must contain DNS names, IP addresses, or *.domain patterns without ports"
       );
     }
-    let mut allowed_origins = Vec::new();
-    for origin in env.list("CORS_ALLOW_ORIGINS")? {
-      let uri: axum::http::Uri = origin
-        .parse()
-        .map_err(|_| anyhow::anyhow!("Invalid CORS_ALLOW_ORIGINS"))?;
-      ensure!(
-        matches!(uri.scheme_str(), Some("http" | "https"))
-          && uri.authority().is_some()
-          && uri.authority().and_then(authority_host).is_some()
-          && uri.path() == "/"
-          && uri.query().is_none()
-          && !origin.ends_with('/'),
-        "CORS_ALLOW_ORIGINS must contain exact HTTP(S) origins without paths or trailing slashes"
-      );
-      allowed_origins.push(
-        HeaderValue::from_str(&origin)
-          .map_err(|_| anyhow::anyhow!("Invalid CORS_ALLOW_ORIGINS"))?,
-      );
-    }
+    let frontend_origin = match env.optional("FRONTEND_ORIGIN")? {
+      Some(origin) => {
+        let uri: axum::http::Uri = origin
+          .parse()
+          .map_err(|_| anyhow::anyhow!("Invalid FRONTEND_ORIGIN"))?;
+        ensure!(
+          matches!(uri.scheme_str(), Some("http" | "https"))
+            && uri.authority().is_some()
+            && uri.authority().and_then(authority_host).is_some()
+            && uri.path() == "/"
+            && uri.query().is_none()
+            && !origin.ends_with('/'),
+          "FRONTEND_ORIGIN must be an exact HTTP(S) origin without paths or trailing slashes"
+        );
+        Some(
+          HeaderValue::from_str(&origin).map_err(|_| anyhow::anyhow!("Invalid FRONTEND_ORIGIN"))?,
+        )
+      }
+      None => {
+        ensure!(!production, "FRONTEND_ORIGIN is required in production");
+        None
+      }
+    };
     let request_timeout_secs = env.parse_or("HTTP_REQUEST_TIMEOUT", 15)?;
     ensure!(
       (1..=25).contains(&request_timeout_secs),
@@ -104,7 +111,7 @@ impl HttpConfig {
     );
     Ok(Self {
       allowed_hosts,
-      allowed_origins,
+      frontend_origin,
       request_timeout_secs,
       max_body_bytes,
     })

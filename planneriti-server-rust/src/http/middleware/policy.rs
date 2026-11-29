@@ -150,14 +150,19 @@ async fn normalize_rejections(request: Request, next: Next) -> Response {
 }
 
 pub fn apply_policy(router: Router<AppState>, config: Arc<Config>) -> Router<AppState> {
+  // Cross-origin credentialed access is granted to the exact frontend origin
+  // only; without one, CORS stays disabled.
   let cors = CorsLayer::new()
-    .allow_origin(config.http.allowed_origins.clone())
-    .allow_credentials(!config.http.allowed_origins.is_empty())
+    .allow_origin(tower_http::cors::AllowOrigin::list(
+      config.http.frontend_origin.iter().cloned(),
+    ))
+    .allow_credentials(config.http.frontend_origin.is_some())
     .allow_methods([
       Method::GET,
       Method::HEAD,
       Method::POST,
       Method::PUT,
+      Method::PATCH,
       Method::DELETE,
       Method::OPTIONS,
     ])

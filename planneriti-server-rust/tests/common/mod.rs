@@ -1,3 +1,5 @@
+#![allow(dead_code)] // shared fixture; not every test binary uses every helper
+
 use std::sync::Arc;
 
 use chrono::Duration;
@@ -9,8 +11,11 @@ use planneriti_server_rust::{
   db::Database,
   http::AppState,
   integrations::ceiti::CeitiClient,
-  services::{admin::AdminAuthService, schedule::ScheduleService},
+  services::{
+    admin::AdminAuthService, admin::credentials::hash_password, schedule::ScheduleService,
+  },
 };
+use secrecy::SecretString;
 
 pub fn config() -> Config {
   Config {
@@ -36,7 +41,7 @@ pub fn config() -> Config {
         "[::1]".into(),
         "*.school.example".into(),
       ],
-      allowed_origins: vec!["https://app.example.com".parse().unwrap()],
+      frontend_origin: Some("https://app.example.com".parse().unwrap()),
       request_timeout_secs: 1,
       max_body_bytes: 1024,
     },
@@ -58,7 +63,15 @@ pub fn config() -> Config {
 }
 
 pub async fn state() -> AppState {
-  let config = config();
+  state_with(|_| {}).await
+}
+
+/// Builds the application state with the admin password hashed for real and
+/// lets tests adjust the configuration before the services are constructed.
+pub async fn state_with(mut mutate: impl FnMut(&mut Config)) -> AppState {
+  let mut config = config();
+  mutate(&mut config);
+
   let database = Database::connect(&config.database, true).await.unwrap();
   database.migrate().await.unwrap();
   let schedule_service = Arc::new(ScheduleService::new(
@@ -73,4 +86,26 @@ pub async fn state() -> AppState {
     schedule: schedule_service,
     admin: Arc::new(admin_auth_service),
   }
+}
+
+/// The same as `state`, but with a working Argon2id password hash so that the
+/// admin login flow can be exercised end to end.
+pub async fn admin_state(admin_password: &str) -> AppState {
+  admin_state_with(|_| {}, admin_password).await
+}
+
+/// The same as `admin_state`, with extra configuration adjustments.
+pub async fn admin_state_with(
+  mut mutate: impl FnMut(&mut Config),
+  admin_password: &str,
+) -> AppState {
+  state_with(|config| {
+    mutate(config);
+    // Argon2id verification is deliberately expensive; the 1-second request
+    // timeout used by other fixtures can otherwise make these tests flaky.
+    config.http.request_timeout_secs = 15;
+    let hash = hash_password(&SecretString::from(admin_password)).unwrap();
+    config.admin.auth.password_hash = hash.into();
+  })
+  .await
 }

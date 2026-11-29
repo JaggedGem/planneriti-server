@@ -80,15 +80,12 @@ fn rejects_invalid_settings_without_echoing_values() {
     ("ALLOWED_HOSTS", "example.com:443"),
     ("ALLOWED_HOSTS", "foo..com"),
     ("ALLOWED_HOSTS", "user@example.com"),
-    ("CORS_ALLOW_ORIGINS", "*"),
-    ("CORS_ALLOW_ORIGINS", "https://example.com/"),
-    ("CORS_ALLOW_ORIGINS", "https://example.com/path"),
-    (
-      "CORS_ALLOW_ORIGINS",
-      "https://example.com?token=secret-token",
-    ),
-    ("CORS_ALLOW_ORIGINS", "https://user:secret@example.com"),
-    ("CORS_ALLOW_ORIGINS", "file:///tmp/file"),
+    ("FRONTEND_ORIGIN", "*"),
+    ("FRONTEND_ORIGIN", "https://example.com/"),
+    ("FRONTEND_ORIGIN", "https://example.com/path"),
+    ("FRONTEND_ORIGIN", "https://example.com?token=secret-token"),
+    ("FRONTEND_ORIGIN", "https://user:secret@example.com"),
+    ("FRONTEND_ORIGIN", "file:///tmp/file"),
   ] {
     let error = config(&[(name, value)])
       .err()
@@ -120,10 +117,7 @@ fn production_requires_hosts_and_strong_api_key() {
   let value = config(&[
     ("APP_ENV", "production"),
     ("ALLOWED_HOSTS", "API.example.com,*.school.example"),
-    (
-      "CORS_ALLOW_ORIGINS",
-      "https://app.example.com,http://localhost:5173",
-    ),
+    ("FRONTEND_ORIGIN", "https://app.example.com"),
   ])
   .unwrap();
   assert!(value.production);
@@ -131,7 +125,45 @@ fn production_requires_hosts_and_strong_api_key() {
     value.http.allowed_hosts,
     ["api.example.com", "*.school.example"]
   );
-  assert_eq!(value.http.allowed_origins.len(), 2);
+  assert_eq!(
+    value
+      .http
+      .frontend_origin
+      .as_ref()
+      .map(|origin| origin.to_str().unwrap()),
+    Some("https://app.example.com")
+  );
+}
+
+#[test]
+fn frontend_origin_is_required_only_in_production() {
+  let development = config(&[]).unwrap();
+  assert_eq!(development.http.frontend_origin, None);
+
+  let error = config(&[
+    ("APP_ENV", "production"),
+    ("ALLOWED_HOSTS", "api.example.com"),
+  ])
+  .err()
+  .unwrap();
+  assert!(error.to_string().contains("FRONTEND_ORIGIN"));
+
+  let production = config(&[
+    ("APP_ENV", "production"),
+    ("ALLOWED_HOSTS", "api.example.com"),
+    ("FRONTEND_ORIGIN", "https://admin.jagged.site"),
+  ])
+  .unwrap();
+  assert_eq!(
+    production
+      .http
+      .frontend_origin
+      .as_ref()
+      .unwrap()
+      .to_str()
+      .unwrap(),
+    "https://admin.jagged.site"
+  );
 }
 
 #[test]

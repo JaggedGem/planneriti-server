@@ -388,7 +388,7 @@ mod tests {
       },
       http: HttpConfig {
         allowed_hosts: vec!["localhost".into()],
-        allowed_origins: vec![],
+        frontend_origin: None,
         request_timeout_secs: 1,
         max_body_bytes: 1024,
       },

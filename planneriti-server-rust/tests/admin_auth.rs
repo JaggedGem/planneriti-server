@@ -99,12 +99,28 @@ async fn login_issues_distinct_tokens_for_each_session() {
 }
 
 #[tokio::test]
+async fn logging_in_beyond_the_active_session_limit_revokes_the_oldest() {
+  let (_directory, database, service) = setup().await;
+
+  let first = service.login(credentials(PASSWORD)).await.unwrap();
+  let second = service.login(credentials(PASSWORD)).await.unwrap();
+  let third = service.login(credentials(PASSWORD)).await.unwrap();
+  let fourth = service.login(credentials(PASSWORD)).await.unwrap();
+
+  assert!(service.authenticate(&first.token).await.is_err());
+  assert!(service.authenticate(&second.token).await.is_ok());
+  assert!(service.authenticate(&third.token).await.is_ok());
+  assert!(service.authenticate(&fourth.token).await.is_ok());
+  database.close().await;
+}
+
+#[tokio::test]
 async fn logout_revokes_the_session_everywhere() {
   let (_directory, database, service) = setup().await;
   let login = service.login(credentials(PASSWORD)).await.unwrap();
 
   assert!(service.authenticate(&login.token).await.is_ok());
-  service.logout(&login.token).await.unwrap();
+  service.logout(&login.session.token_hash).await.unwrap();
   assert!(service.authenticate(&login.token).await.is_err());
 
   // A different instance with an empty cache must reject the revoked token,
@@ -134,8 +150,8 @@ async fn logout_is_idempotent_and_ignores_unknown_tokens() {
   let (_directory, database, service) = setup().await;
   let login = service.login(credentials(PASSWORD)).await.unwrap();
 
-  service.logout(&login.token).await.unwrap();
-  service.logout(&login.token).await.unwrap();
+  service.logout(&login.session.token_hash).await.unwrap();
+  service.logout(&login.session.token_hash).await.unwrap();
   service
     .logout(&SecretString::from("unknown-token"))
     .await

@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::{
   Json,
-  http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
+  http::{HeaderMap, HeaderValue, StatusCode},
   response::{IntoResponse, Response},
 };
 use axum_extra::{extract::cookie::Cookie, headers::HeaderMapExt};
@@ -36,6 +36,7 @@ fn format_error_chain(error: &dyn StdError) -> String {
 pub enum ErrorCode {
   MethodNotAllowed,
   InvalidHost,
+  InvalidOrigin,
   PayloadTooLarge,
   RequestTimeout,
   NotImplemented,
@@ -79,6 +80,8 @@ pub enum AppError {
   MethodNotAllowed,
   #[error("Invalid host header")]
   InvalidHost,
+  #[error("Cross-origin request blocked")]
+  InvalidOrigin,
   #[error("Request body too large")]
   PayloadTooLarge,
   #[error("Request timed out")]
@@ -103,6 +106,9 @@ pub enum AppError {
 
   #[error("Unauthorized")]
   Unauthorized,
+
+  #[error("Admin authentication required")]
+  AdminSessionRequired,
 
   #[error("Forbidden")]
   Forbidden,
@@ -178,6 +184,11 @@ impl AppError {
         ErrorCode::InvalidHost,
         "Invalid host header".into(),
       ),
+      Self::InvalidOrigin => (
+        StatusCode::FORBIDDEN,
+        ErrorCode::InvalidOrigin,
+        "Cross-origin request blocked".into(),
+      ),
       Self::PayloadTooLarge => (
         StatusCode::PAYLOAD_TOO_LARGE,
         ErrorCode::PayloadTooLarge,
@@ -228,6 +239,12 @@ impl AppError {
         StatusCode::UNAUTHORIZED,
         ErrorCode::Unauthorized,
         "Invalid or missing API key".to_owned(),
+      ),
+
+      Self::AdminSessionRequired => (
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::Unauthorized,
+        "Admin authentication required".to_owned(),
       ),
 
       Self::Forbidden => (
@@ -421,11 +438,6 @@ impl<T> AppResponse<T> {
     }
   }
 
-  pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-    self.headers.insert(name, value);
-    self
-  }
-
   pub fn with_headers(mut self, headers: HeaderMap) -> Self {
     self.headers = headers;
     self
@@ -455,36 +467,16 @@ impl<T> AppResponse<T> {
 
     Ok(self)
   }
-
-  pub fn with_cookies(
-    mut self,
-    cookies: impl IntoIterator<Item = Cookie<'static>>,
-  ) -> Result<Self, AppError> {
-    for cookie in cookies {
-      let cookie =
-        HeaderValue::from_str(&cookie.to_string()).map_err(|source| AppError::Internal {
-          context: "Failed to serialize the cookie into a valid header",
-          source: source.into(),
-        })?;
-
-      self.headers.append(SET_COOKIE, cookie);
-    }
-
-    Ok(self)
-  }
 }
 
 impl<T: IntoResponse> IntoResponse for AppResponse<T> {
   fn into_response(self) -> Response {
-    let mut response = match self.body {
-      Some(body) => (self.status, self.headers.clone(), body).into_response(),
-      None => (self.status, self.headers.clone()).into_response(),
-    };
-
-    *response.status_mut() = self.status;
-    response.headers_mut().extend(self.headers);
-
-    response
+    // The tuple form inserts the headers once; appending them again would
+    // duplicate multi-valued headers such as Set-Cookie.
+    match self.body {
+      Some(body) => (self.status, self.headers, body).into_response(),
+      None => (self.status, self.headers).into_response(),
+    }
   }
 }
 
@@ -496,6 +488,7 @@ mod tests {
   use pretty_assertions::assert_eq;
 
   use super::*;
+  use axum::http::HeaderName;
 
   #[test]
   fn not_found_maps_to_404() {
@@ -528,12 +521,12 @@ mod tests {
       HeaderName::from_static("x-existing"),
       HeaderValue::from_static("present"),
     );
+    headers.insert(
+      HeaderName::from_static("x-custom"),
+      HeaderValue::from_static("value"),
+    );
     let response = AppResponse::new(StatusCode::CREATED, "hello")
       .with_headers(headers)
-      .with_header(
-        HeaderName::from_static("x-custom"),
-        HeaderValue::from_static("value"),
-      )
       .map(|body| format!("{body}!"))
       .into_response();
 
