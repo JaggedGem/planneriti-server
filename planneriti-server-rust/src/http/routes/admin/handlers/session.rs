@@ -5,17 +5,30 @@ use reqwest::StatusCode;
 use secrecy::ExposeSecret;
 
 use crate::{
+  config::Config,
   domain::admin::{credentials::AdminCredentials, session::AdminSession},
   error::{AppError, AppResponse, AppResult},
   http::{
     cookies::{admin_session_cookie, reset_admin_session_cookie},
-    dto::admin::{LoginPayload, LoginResponse},
+    dto::admin::{GetSessionResponse, LoginPayload, LoginResponse},
   },
   services::admin::AdminAuthService,
 };
 
-pub async fn get_session(Extension(_session): Extension<AdminSession>) -> AppResult<()> {
-  Err(crate::error::AppError::NotImplemented(""))
+pub async fn get_session(
+  Extension(session): Extension<AdminSession>,
+  State(config): State<Arc<Config>>,
+) -> AppResult<Json<GetSessionResponse>> {
+  let expires_at = session.created_at + config.admin.session.max_lifetime;
+
+  Ok(AppResponse::new(
+    StatusCode::OK,
+    Json(GetSessionResponse {
+      username: session.username,
+      authenticated: true,
+      expires_at,
+    }),
+  ))
 }
 
 pub async fn logout(
