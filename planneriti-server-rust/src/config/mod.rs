@@ -25,6 +25,7 @@ pub struct Config {
   pub admin: AdminConfig,
   pub production: bool,
   pub schedule_expiry_ms: u64,
+  pub cleanup_retry_interval: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +162,7 @@ impl Config {
         auth: admin_auth,
         session: admin_session,
       },
+      cleanup_retry_interval: required_duration(&env, "ADMIN_SESSION_CLEANUP_RETRY_INTERVAL")?,
     })
   }
 }

@@ -314,6 +314,7 @@ pub fn config() -> Config {
         max_active_sessions: 3,
       },
     },
+    cleanup_retry_interval: Duration::minutes(5),
   }
 }
 

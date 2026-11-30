@@ -1,10 +1,11 @@
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use planneriti_server_rust::{
+  cleanup::spawn_cleanup_task,
   config::Config,
-  db::Database,
+  db::{Database, repositories::admin_session::SessionPolicy},
   http::{AppState, build_router},
   integrations::ceiti::CeitiClient,
   logging, server,
@@ -93,13 +94,29 @@ async fn run(config: Config) -> Result<()> {
     .await
     .context("Failed to initialize database schema")?;
   tracing::info!("Database connected successfully");
+
+  let cleanup_task = spawn_cleanup_task(
+    Arc::new(database.clone()),
+    SessionPolicy {
+      idle_timeout: config.admin.session.idle_timeout,
+      last_used_update_interval: config.admin.session.last_used_update_interval,
+      max_lifetime: config.admin.session.max_lifetime,
+      retention: config.admin.session.retention,
+      max_active_sessions: config.admin.session.max_active_sessions,
+    },
+    config
+      .cleanup_retry_interval
+      .to_std()
+      .unwrap_or(Duration::ZERO),
+  );
   let server_result = run_server(config, database.clone()).await;
-  let close_result = shutdown::close_database(&database).await;
+  let cleanup_abort = shutdown::abort_cleanup(cleanup_task).await;
+  let db_close_result = shutdown::close_database(&database).await;
   // Preserve the original server failure even when closing the pool also fails.
-  if let Err(error) = &close_result {
+  if let Err(error) = &db_close_result {
     tracing::error!(%error, "Database shutdown failed");
   }
-  server_result.and(close_result)
+  server_result.and(db_close_result).and(cleanup_abort)
 }
 
 #[cfg(test)]

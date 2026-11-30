@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use tokio::{
   signal,
+  task::JoinHandle,
   time::{Duration, timeout},
 };
 
@@ -31,5 +32,11 @@ pub async fn close_database(database: &Database) -> Result<()> {
     .await
     .context("Database pool shutdown timed out")?;
   tracing::info!("Database connection pool closed");
+  Ok(())
+}
+
+pub async fn abort_cleanup(task: JoinHandle<()>) -> Result<()> {
+  task.abort();
+  tracing::info!("Aborted cleanup task");
   Ok(())
 }
