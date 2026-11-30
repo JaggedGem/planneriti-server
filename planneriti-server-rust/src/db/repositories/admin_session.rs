@@ -6,13 +6,15 @@ use uuid::Uuid;
 use crate::{
   db::{
     Database, DatabaseResult,
-    models::admin_session::{AdminSessionRow, AdminSessionTruncatedRow},
+    models::admin_session::{AdminSessionRow, AdminSessionTruncatedRow, ExpiredAdminSessionRow},
   },
   domain::{
     admin::session::{AdminSession, NewAdminSession},
     error::DomainError,
   },
 };
+
+const SESSION_CLEANUP_BATCH_SIZE: i64 = 200;
 
 /// Session lifetime policy shared by the repository and the in-memory cache.
 #[derive(Clone, Debug)]
@@ -155,46 +157,72 @@ impl AdminSessionRepository for Database {
     let idle_cutoff = now - policy.idle_timeout;
     let retention_cutoff = now - policy.retention;
 
-    // todo: select for update and merge the updates
+    loop {
+      let mut tx = self.0.begin().await?;
 
-    // Find every session that has expired (by absolute lifetime or idle
-    // timeout) but has not been revoked yet.
-    let expired: Vec<AdminSessionRow> = QueryBuilder::<Postgres>::new(
-      "SELECT id, username, token_hash, created_at, last_used_at, revoked_at
-      FROM admin_sessions
-      WHERE revoked_at IS NULL AND (created_at <= ",
-    )
-    .push_bind(lifetime_cutoff)
-    .push(" OR last_used_at <= ")
-    .push_bind(idle_cutoff)
-    .push(")")
-    .build_query_as::<AdminSessionRow>()
-    .fetch_all(&self.0)
-    .await?;
+      // Lock a bounded number of expired sessions. SKIP LOCKED allows
+      // multiple cleanup workers to process different sessions concurrently.
+      let expired: Vec<ExpiredAdminSessionRow> = QueryBuilder::<Postgres>::new(
+        "
+        SELECT id, created_at, last_used_at
+         FROM admin_sessions
+         WHERE revoked_at IS NULL
+           AND (created_at <= ",
+      )
+      .push_bind(lifetime_cutoff)
+      .push(" OR last_used_at <= ")
+      .push_bind(idle_cutoff)
+      .push(
+        ")
+         LIMIT ",
+      )
+      .push_bind(SESSION_CLEANUP_BATCH_SIZE)
+      .push(" FOR UPDATE SKIP LOCKED")
+      .build_query_as()
+      .fetch_all(&mut *tx)
+      .await?;
 
-    // Backdate revoked_at to when each session actually expired, so they
-    // are excluded from active-session accounting and validity checks
-    // immediately. Re-check revoked_at IS NULL to survive concurrent runs.
-    for row in expired {
-      let revoked_at = if row.created_at <= lifetime_cutoff {
-        row.created_at + policy.max_lifetime
-      } else {
-        row.last_used_at + policy.idle_timeout
-      };
+      if expired.is_empty() {
+        tx.commit().await?;
+        break;
+      }
 
-      QueryBuilder::<Postgres>::new("UPDATE admin_sessions SET revoked_at = ")
-        .push_bind(revoked_at)
-        .push(" WHERE id = ")
-        .push_bind(&row.id)
-        .push(" AND revoked_at IS NULL")
-        .build()
-        .execute(&self.0)
-        .await?;
+      // Calculate the actual expiration timestamp in Rust and update
+      // all selected sessions with a single PostgreSQL statement.
+      let mut update = QueryBuilder::<Postgres>::new(
+        "
+        UPDATE admin_sessions AS s
+         SET revoked_at = v.revoked_at
+         FROM (",
+      );
+
+      update.push_values(expired.iter(), |mut values, row| {
+        let lifetime_expiry = row.created_at + policy.max_lifetime;
+
+        let idle_expiry = row.last_used_at + policy.idle_timeout;
+
+        let revoked_at = lifetime_expiry.min(idle_expiry);
+
+        values.push_bind(&row.id).push_bind(revoked_at);
+      });
+
+      update.push(
+        ") AS v(id, revoked_at)
+         WHERE s.id = v.id
+           AND s.revoked_at IS NULL",
+      );
+
+      update.build().execute(&mut *tx).await?;
+
+      // Release row locks before processing the next batch.
+      tx.commit().await?;
     }
 
     // Hard-delete sessions whose revocation is past the retention window.
     QueryBuilder::<Postgres>::new(
-      "DELETE FROM admin_sessions WHERE revoked_at IS NOT NULL AND revoked_at <= ",
+      "
+      DELETE FROM admin_sessions
+       WHERE revoked_at <= ",
     )
     .push_bind(retention_cutoff)
     .build()
