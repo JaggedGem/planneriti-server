@@ -15,10 +15,16 @@ pub struct RateLimit {
 }
 
 #[derive(Debug, Clone)]
+pub struct AdminSessionRateLimit {
+  pub ip: RateLimit,
+  pub session_id: RateLimit,
+}
+
+#[derive(Debug, Clone)]
 pub struct RateLimitPolicy {
   pub general: RateLimit,
   pub admin_auth: RateLimit,
-  pub admin_session: RateLimit,
+  pub admin_session: AdminSessionRateLimit,
   pub expensive: RateLimit,
 }
 
@@ -86,13 +92,17 @@ impl HttpConfig {
   fn read_rate_limit_policy(env: &Environment<'_>) -> Result<RateLimitPolicy> {
     let general = Self::read_rate_limit(env, "GENERAL", 60)?;
     let admin_auth = Self::read_rate_limit(env, "ADMIN_AUTH", 60)?;
-    let admin_session = Self::read_rate_limit(env, "ADMIN_SESSION", 60)?;
+    let admin_session_ip = Self::read_rate_limit(env, "ADMIN_SESSION_IP", 60)?;
+    let admin_session_id = Self::read_rate_limit(env, "ADMIN_SESSION_ID", 60)?;
     let expensive = Self::read_rate_limit(env, "EXPENSIVE", 60)?;
 
     Ok(RateLimitPolicy {
       general,
       admin_auth,
-      admin_session,
+      admin_session: AdminSessionRateLimit {
+        ip: admin_session_ip,
+        session_id: admin_session_id,
+      },
       expensive,
     })
   }

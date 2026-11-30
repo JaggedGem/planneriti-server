@@ -2,6 +2,7 @@ mod common;
 
 use axum::{
   body::{Body, to_bytes},
+  extract::ConnectInfo,
   http::{HeaderValue, Request, StatusCode},
   response::Response,
 };
@@ -14,13 +15,17 @@ use planneriti_server_rust::{
 use pretty_assertions::assert_eq;
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tower::ServiceExt;
+
+const TESTSERVER_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 3000);
 
 fn request(method: &str, path: &str) -> axum::http::request::Builder {
   Request::builder()
     .method(method)
     .uri(path)
     .header("host", "testserver")
+    .extension(ConnectInfo(TESTSERVER_ADDR))
 }
 
 async fn json_body(response: Response) -> Value {
@@ -185,6 +190,7 @@ async fn host_policy_checks_ports_wildcard_boundaries_and_ambiguous_headers() {
         Request::builder()
           .uri("/")
           .header("host", host)
+          .extension(ConnectInfo(TESTSERVER_ADDR))
           .body(Body::empty())
           .unwrap(),
       )
@@ -203,7 +209,9 @@ async fn host_policy_checks_ports_wildcard_boundaries_and_ambiguous_headers() {
     Some("testserver:65536"),
     Some("testserver,evil.example"),
   ] {
-    let mut req = Request::builder().uri("/");
+    let mut req = Request::builder()
+      .uri("/")
+      .extension(ConnectInfo(TESTSERVER_ADDR));
     if let Some(host) = host {
       req = req.header("host", host);
     }

@@ -14,6 +14,16 @@ fn config(values: &[(&str, &str)]) -> Result<Config> {
     ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m"),
     ("ADMIN_USERNAME", "admin"),
     ("ADMIN_PASSWORD_HASH", "hash"),
+    ("RATE_LIMIT_GENERAL_BURST", "60"),
+    ("RATE_LIMIT_GENERAL_REPLENISH", "12s"),
+    ("RATE_LIMIT_ADMIN_AUTH_BURST", "60"),
+    ("RATE_LIMIT_ADMIN_AUTH_REPLENISH", "12s"),
+    ("RATE_LIMIT_ADMIN_SESSION_IP_BURST", "30"),
+    ("RATE_LIMIT_ADMIN_SESSION_IP_REPLENISH", "2s"),
+    ("RATE_LIMIT_ADMIN_SESSION_ID_BURST", "15"),
+    ("RATE_LIMIT_ADMIN_SESSION_ID_REPLENISH", "4s"),
+    ("RATE_LIMIT_EXPENSIVE_BURST", "5"),
+    ("RATE_LIMIT_EXPENSIVE_REPLENISH", "12s"),
   ]);
   source.extend(values.iter().copied());
   Config::from_source(|name| Ok(source.get(name).map(|value| (*value).to_owned())))

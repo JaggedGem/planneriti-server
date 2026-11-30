@@ -1,5 +1,6 @@
 use std::{
   future::{Future, IntoFuture},
+  net::SocketAddr,
   time::Duration,
 };
 
@@ -18,11 +19,14 @@ pub async fn serve(
   drain_timeout: Duration,
 ) -> Result<()> {
   let (stop_tx, stop_rx) = oneshot::channel();
-  let server = axum::serve(listener, router)
-    .with_graceful_shutdown(async {
-      let _ = stop_rx.await;
-    })
-    .into_future();
+  let server = axum::serve(
+    listener,
+    router.into_make_service_with_connect_info::<SocketAddr>(),
+  )
+  .with_graceful_shutdown(async {
+    let _ = stop_rx.await;
+  })
+  .into_future();
   tokio::pin!(server, shutdown);
 
   tokio::select! {

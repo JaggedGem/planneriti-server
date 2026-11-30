@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::config::Config;
 use crate::http::AppState;
+use crate::http::middleware::rate_limit::AdminSessionRateLimitLayer;
 use crate::services::admin::AdminAuthService;
 pub use handlers::not_found;
 
@@ -26,7 +27,7 @@ pub fn admin_router(
   admin: Arc<AdminAuthService>,
   config: Arc<Config>,
   admin_auth: GovernorLayer<IpAddr>,
-  admin_session: GovernorLayer<IpAddr>,
+  admin_session: AdminSessionRateLimitLayer,
 ) -> Router<AppState> {
   admin::router(admin, config, admin_auth, admin_session)
 }

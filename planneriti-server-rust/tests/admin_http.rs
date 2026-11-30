@@ -2,6 +2,7 @@ mod common;
 
 use axum::{
   body::{Body, to_bytes},
+  extract::ConnectInfo,
   http::{HeaderValue, Request, StatusCode},
   response::Response,
 };
@@ -9,6 +10,7 @@ use chrono::{Duration, Utc};
 use planneriti_server_rust::http::build_router;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tower::ServiceExt;
 
 const FRONTEND_ORIGIN: &str = "https://app.example.com";
@@ -20,6 +22,10 @@ fn request(method: &str, path: &str) -> axum::http::request::Builder {
     .method(method)
     .uri(path)
     .header("host", "testserver")
+    .extension(ConnectInfo(SocketAddr::new(
+      IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+      3000,
+    )))
 }
 
 async fn json_body(response: Response) -> Value {

@@ -364,8 +364,9 @@ mod tests {
   use super::*;
   use crate::{
     config::{
-      AdminAuthConfig, AdminConfig, AdminSessionConfig, Config, DatabaseConfig, HttpConfig,
-      PoolConfig, RateLimit, RateLimitPolicy, SecurityConfig, ServerConfig,
+      AdminAuthConfig, AdminConfig, AdminSessionConfig, AdminSessionRateLimit, Config,
+      DatabaseConfig, HttpConfig, PoolConfig, RateLimit, RateLimitPolicy, SecurityConfig,
+      ServerConfig,
     },
     db::repositories::default_schedule::ScheduleRepository,
     domain::error::DomainError,
@@ -402,10 +403,18 @@ mod tests {
             burst: NonZeroU32::try_from(5).unwrap(),
             replenish: Duration::seconds(12),
           },
-          admin_session: RateLimit {
-            burst: NonZeroU32::try_from(20).unwrap(),
-            replenish: Duration::seconds(3),
+          admin_session: AdminSessionRateLimit {
+            ip: RateLimit {
+              burst: NonZeroU32::new(30).unwrap(),
+              replenish: Duration::seconds(2),
+            },
+
+            session_id: RateLimit {
+              burst: NonZeroU32::new(15).unwrap(),
+              replenish: Duration::seconds(4),
+            },
           },
+
           expensive: RateLimit {
             burst: NonZeroU32::try_from(5).unwrap(),
             replenish: Duration::seconds(12),

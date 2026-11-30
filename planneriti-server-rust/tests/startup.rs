@@ -13,7 +13,17 @@ fn command(directory: &std::path::Path) -> Command {
     .env("ADMIN_SESSION_RETENTION", "30d")
     .env("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m")
     .env("ADMIN_USERNAME", "admin")
-    .env("ADMIN_PASSWORD_HASH", "hash");
+    .env("ADMIN_PASSWORD_HASH", "hash")
+    .env("RATE_LIMIT_GENERAL_REPLENISH", "12s")
+    .env("RATE_LIMIT_GENERAL_BURST", "60")
+    .env("RATE_LIMIT_ADMIN_AUTH_REPLENISH", "12s")
+    .env("RATE_LIMIT_ADMIN_AUTH_BURST", "60")
+    .env("RATE_LIMIT_ADMIN_SESSION_IP_REPLENISH", "2s")
+    .env("RATE_LIMIT_ADMIN_SESSION_IP_BURST", "30")
+    .env("RATE_LIMIT_ADMIN_SESSION_ID_REPLENISH", "4s")
+    .env("RATE_LIMIT_ADMIN_SESSION_ID_BURST", "15")
+    .env("RATE_LIMIT_EXPENSIVE_REPLENISH", "12s")
+    .env("RATE_LIMIT_EXPENSIVE_BURST", "5");
   command
 }
 

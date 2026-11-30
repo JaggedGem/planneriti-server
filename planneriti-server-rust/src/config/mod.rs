@@ -12,7 +12,7 @@ use std::{io::ErrorKind, net::IpAddr, path::Path};
 
 pub use database::{DatabaseConfig, PoolConfig, PostgresTls};
 pub(crate) use http::authority_host;
-pub use http::{HttpConfig, RateLimit, RateLimitPolicy};
+pub use http::{AdminSessionRateLimit, HttpConfig, RateLimit, RateLimitPolicy};
 
 use crate::config::common::required_duration;
 

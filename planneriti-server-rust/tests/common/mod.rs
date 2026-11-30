@@ -5,8 +5,9 @@ use std::{num::NonZeroU32, sync::Arc};
 use chrono::Duration;
 use planneriti_server_rust::{
   config::{
-    AdminAuthConfig, AdminConfig, AdminSessionConfig, Config, DatabaseConfig, HttpConfig,
-    PoolConfig, RateLimit, RateLimitPolicy, SecurityConfig, ServerConfig,
+    AdminAuthConfig, AdminConfig, AdminSessionConfig, AdminSessionRateLimit, Config,
+    DatabaseConfig, HttpConfig, PoolConfig, RateLimit, RateLimitPolicy, SecurityConfig,
+    ServerConfig,
   },
   db::Database,
   http::AppState,
@@ -53,9 +54,16 @@ pub fn config() -> Config {
           burst: NonZeroU32::try_from(5).unwrap(),
           replenish: Duration::seconds(12),
         },
-        admin_session: RateLimit {
-          burst: NonZeroU32::try_from(20).unwrap(),
-          replenish: Duration::seconds(3),
+        admin_session: AdminSessionRateLimit {
+          ip: RateLimit {
+            burst: NonZeroU32::new(30).unwrap(),
+            replenish: Duration::seconds(2),
+          },
+
+          session_id: RateLimit {
+            burst: NonZeroU32::new(15).unwrap(),
+            replenish: Duration::seconds(4),
+          },
         },
         expensive: RateLimit {
           burst: NonZeroU32::try_from(5).unwrap(),
