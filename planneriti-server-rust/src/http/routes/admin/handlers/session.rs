@@ -43,14 +43,27 @@ pub async fn logout(
   Ok(response)
 }
 
+/// Username is compared in constant time by the verifier, so no length-based
+/// timing leak. A cap bounds memory and keeps verification cheap.
+const MAX_USERNAME_LEN: usize = 64;
+/// Argon2 can hash arbitrarily long passwords, but hashing multi-megabyte
+/// inputs on every login is a denial-of-service vector. Cap at 128 bytes.
+const MAX_PASSWORD_LEN: usize = 128;
+
 pub async fn login(
   State(admin): State<Arc<AdminAuthService>>,
   Json(payload): Json<LoginPayload>,
 ) -> AppResult<Json<LoginResponse>> {
+  let password = payload.password.expose_secret();
   let username = payload.username.trim().to_owned();
-  if payload.password.expose_secret().is_empty() || username.is_empty() {
+
+  if username.is_empty()
+    || password.is_empty()
+    || username.len() > MAX_USERNAME_LEN
+    || password.len() > MAX_PASSWORD_LEN
+  {
     return Err(AppError::BadRequest {
-      message: "Expected an username and a password".to_string(),
+      message: "Expected a valid username and password".to_string(),
     });
   }
 

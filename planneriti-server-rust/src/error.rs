@@ -407,6 +407,10 @@ impl From<AdminAuthServiceError> for AppError {
       AdminAuthServiceError::Domain(source) => source.into(),
       AdminAuthServiceError::InvalidCredentials => Self::InvalidCredentials,
       AdminAuthServiceError::InvalidToken => Self::Unauthorized,
+      AdminAuthServiceError::Cache(source) => Self::Internal {
+        context: "Failed to access the admin session cache",
+        source,
+      },
       AdminAuthServiceError::TokenGeneration(source) => Self::Internal {
         context: "Failed to generate an admin session token",
         source: source.into(),

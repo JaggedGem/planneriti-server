@@ -152,17 +152,55 @@ macro_rules! impl_admin_session_repository {
       }
 
       async fn delete_expired(&self, policy: &SessionPolicy) -> DatabaseResult<()> {
-        let mut query = QueryBuilder::<$database>::new(
-          r#"
-          DELETE FROM admin_sessions
-          WHERE revoked_at IS NOT NULL
-            AND revoked_at <=
-        "#,
-        );
+        let now = Utc::now();
+        let lifetime_cutoff = now - policy.max_lifetime;
+        let idle_cutoff = now - policy.idle_timeout;
+        let retention_cutoff = now - policy.retention;
 
-        let cutoff = Utc::now() - policy.retention;
+        // Find every session that has expired (by absolute lifetime or idle
+        // timeout) but has not been revoked yet. Timestamp arithmetic is done
+        // in Rust so the statement stays portable across Postgres and SQLite.
+        let expired: Vec<AdminSessionRow> = QueryBuilder::<$database>::new(
+          "SELECT id, username, token_hash, created_at, last_used_at, revoked_at
+          FROM admin_sessions
+          WHERE revoked_at IS NULL AND (created_at <= ",
+        )
+        .push_bind(lifetime_cutoff)
+        .push(" OR last_used_at <= ")
+        .push_bind(idle_cutoff)
+        .push(")")
+        .build_query_as::<AdminSessionRow>()
+        .fetch_all(self)
+        .await?;
 
-        query.push_bind(cutoff).build().execute(self).await?;
+        // Backdate revoked_at to when each session actually expired, so they
+        // are excluded from active-session accounting and validity checks
+        // immediately. Re-check revoked_at IS NULL to survive concurrent runs.
+        for row in expired {
+          let revoked_at = if row.created_at <= lifetime_cutoff {
+            row.created_at + policy.max_lifetime
+          } else {
+            row.last_used_at + policy.idle_timeout
+          };
+
+          QueryBuilder::<$database>::new("UPDATE admin_sessions SET revoked_at = ")
+            .push_bind(revoked_at)
+            .push(" WHERE id = ")
+            .push_bind(&row.id)
+            .push(" AND revoked_at IS NULL")
+            .build()
+            .execute(self)
+            .await?;
+        }
+
+        // Hard-delete sessions whose revocation is past the retention window.
+        QueryBuilder::<$database>::new(
+          "DELETE FROM admin_sessions WHERE revoked_at IS NOT NULL AND revoked_at <= ",
+        )
+        .push_bind(retention_cutoff)
+        .build()
+        .execute(self)
+        .await?;
 
         Ok(())
       }

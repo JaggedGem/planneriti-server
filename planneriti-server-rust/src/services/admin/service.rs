@@ -63,13 +63,16 @@ impl AdminAuthService {
     Ok(token)
   }
 
-  async fn cache_session(&self, token_hash: SecretString, session: AdminSession) -> () {
-    if let Err(error) = self.cache.insert_session(token_hash, session).await {
-      tracing::warn!(
-        error = ?error,
-        "The admin session could not be cached"
-      );
-    }
+  async fn cache_session(
+    &self,
+    token_hash: SecretString,
+    session: AdminSession,
+  ) -> AdminAuthServiceResult<()> {
+    self
+      .cache
+      .insert_session(token_hash, session)
+      .await
+      .map_err(AdminAuthServiceError::from)
   }
 
   pub async fn login(
@@ -112,7 +115,12 @@ impl AdminAuthService {
       self.cache.invalidate_session(&token_hash).await;
     }
 
-    self.cache_session(token_hash, session.clone()).await;
+    if let Err(error) = self.cache_session(token_hash, session.clone()).await {
+      tracing::error!(
+        error = ?error,
+        "Failed to cache the newly created admin session"
+      );
+    }
 
     Ok(AdminLoginResult { session, token })
   }
@@ -130,7 +138,12 @@ impl AdminAuthService {
       .await?
       .ok_or(AdminAuthServiceError::InvalidToken)?;
 
-    self.cache_session(token_hash, session.clone()).await;
+    if let Err(error) = self.cache_session(token_hash, session.clone()).await {
+      tracing::error!(
+        error = ?error,
+        "Failed to cache the authenticated admin session"
+      );
+    }
 
     Ok(session)
   }

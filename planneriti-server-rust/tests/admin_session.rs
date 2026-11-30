@@ -318,9 +318,10 @@ async fn delete_expired_removes_only_revoked_sessions_past_retention() {
 }
 
 #[tokio::test]
-async fn delete_expired_keeps_non_revoked_sessions() {
+async fn delete_expired_purges_non_revoked_expired_sessions() {
   let (_directory, database) = setup().await;
   let now = Utc::now();
+  // 31 days old: past both max_lifetime (8h) and idle_timeout (30m).
   let old = now - Duration::days(31);
   database
     .create(new_session("alice", "active", old, old), &policy())
@@ -337,11 +338,12 @@ async fn delete_expired_keeps_non_revoked_sessions() {
   let Database::SQLite(pool) = &database else {
     unreachable!()
   };
+  // Expired non-revoked sessions are purged, not retained.
   let count: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_sessions")
     .fetch_one(pool)
     .await
     .unwrap();
-  assert_eq!(count, 1);
+  assert_eq!(count, 0);
   database.close().await;
 }
 

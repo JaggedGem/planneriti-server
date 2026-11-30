@@ -18,11 +18,16 @@ const ARGON2_PARALLELISM: u32 = 1;
 pub struct AdminCredentialsVerifier {
   username: String,
   password_hash: Option<PasswordHash>,
+  argon2: Argon2<'static>,
 }
 
 impl AdminCredentialsVerifier {
   /// Parses the configured password hash once. A malformed hash is logged and
   /// stored as `None`, which makes every verification fail closed.
+  ///
+  /// The Argon2 hasher is constructed once here (with the pinned cost
+  /// parameters) and reused for every verification, rather than being rebuilt
+  /// on each call.
   pub fn new(auth: AdminAuthConfig) -> Self {
     let password_hash = match auth.password_hash.expose_secret().parse::<PasswordHash>() {
       Ok(hash) => Some(hash),
@@ -32,9 +37,18 @@ impl AdminCredentialsVerifier {
       }
     };
 
+    let params = Params::new(
+      ARGON2_MEMORY_KIB,
+      ARGON2_ITERATIONS,
+      ARGON2_PARALLELISM,
+      None,
+    )
+    .expect("the pinned Argon2 parameters are valid");
+
     Self {
       username: auth.username,
       password_hash,
+      argon2: Argon2::new(Algorithm::Argon2id, Version::V0x13, params),
     }
   }
 
@@ -49,7 +63,8 @@ impl AdminCredentialsVerifier {
     let username_matches = self.username.as_bytes().ct_eq(username.as_bytes());
 
     let password_matches = self.password_hash.as_ref().is_some_and(|hash| {
-      Argon2::default()
+      self
+        .argon2
         .verify_password(password.expose_secret().as_bytes(), hash)
         .is_ok()
     });
