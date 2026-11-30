@@ -1,18 +1,13 @@
 mod connection;
 pub mod error;
 mod health;
-mod migrations;
-mod transaction;
-pub use transaction::DatabaseTransaction;
 pub mod mapper;
+mod migrations;
 pub mod models;
 pub mod repositories;
 
 pub use error::{ConstraintKind, DatabaseError, DatabaseResult};
-use sqlx::{Pool, Postgres, Sqlite};
+use sqlx::{Pool, Postgres};
 
 #[derive(Debug, Clone)]
-pub enum Database {
-  Postgres(Pool<Postgres>),
-  SQLite(Pool<Sqlite>),
-}
+pub struct Database(pub Pool<Postgres>);

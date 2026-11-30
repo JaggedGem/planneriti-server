@@ -6,6 +6,7 @@ use anyhow::anyhow;
 use axum::{Router, routing::get};
 use planneriti_server_rust::{http::build_router, server::serve, shutdown};
 use pretty_assertions::assert_eq;
+use secrecy::ExposeSecret;
 use tokio::{
   io::{AsyncReadExt, AsyncWriteExt},
   net::{TcpListener, TcpStream},
@@ -189,12 +190,25 @@ async fn binary_handles_sigterm_and_closes_its_pool() {
   let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = reservation.local_addr().unwrap();
   drop(reservation);
+
+  let mut database = common::postgres_config();
+  database.name = common::fresh_database_name();
+  database.pool.max_connections = 5;
+  common::create_database(&database).await;
+  let envs = vec![
+    ("DB_HOST", database.host.clone()),
+    ("DB_PORT", database.port.to_string()),
+    ("DB_NAME", database.name.clone()),
+    ("DB_USER", database.user.expose_secret().to_owned()),
+    ("DB_PASSWORD", database.password.expose_secret().to_owned()),
+    ("DB_SSL_MODE", "disable".to_owned()),
+    ("API_KEY", "disposable-local-signal-test-key".to_owned()),
+  ];
+
   let mut child = Command::new(env!("CARGO_BIN_EXE_planneriti-server-rust"))
     .current_dir(directory.path())
     .env_clear()
-    .env("DB_ENGINE", "sqlite")
-    .env("SQLITE_PATH", directory.path().join("signal.db"))
-    .env("API_KEY", "disposable-local-signal-test-key")
+    .envs(envs)
     .env("ADMIN_SESSION_IDLE_TIMEOUT", "30m")
     .env("ADMIN_SESSION_MAX_LIFETIME", "8h")
     .env("ADMIN_SESSION_RETENTION", "30d")
@@ -212,7 +226,6 @@ async fn binary_handles_sigterm_and_closes_its_pool() {
     .env("RATE_LIMIT_ADMIN_SESSION_ID_BURST", "15")
     .env("RATE_LIMIT_EXPENSIVE_REPLENISH", "12s")
     .env("RATE_LIMIT_EXPENSIVE_BURST", "5")
-    .arg("--create-db")
     .kill_on_drop(true)
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -258,4 +271,5 @@ async fn binary_handles_sigterm_and_closes_its_pool() {
   }
   assert!(pool_closed);
   assert!(TcpStream::connect(address).await.is_err());
+  common::drop_database(&database).await;
 }

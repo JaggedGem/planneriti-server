@@ -5,8 +5,14 @@ fn command(directory: &std::path::Path) -> Command {
   command
     .current_dir(directory)
     .env_clear()
-    .env("DB_ENGINE", "sqlite")
-    .env("SQLITE_PATH", directory.join("test.db"))
+    // Port 1 is closed on loopback, so any database connection fails fast.
+    .env("DB_HOST", "127.0.0.1")
+    .env("DB_PORT", "1")
+    .env("DB_NAME", "planneriti_test")
+    .env("DB_USER", "planneriti_test")
+    .env("DB_PASSWORD", "disposable-test-password")
+    .env("DB_SSL_MODE", "disable")
+    .env("DB_ACQUIRE_TIMEOUT", "1")
     .env("API_KEY", "local-test-api-key-with-32-characters")
     .env("ADMIN_SESSION_IDLE_TIMEOUT", "30m")
     .env("ADMIN_SESSION_MAX_LIFETIME", "8h")
@@ -46,7 +52,6 @@ fn startup_rejects_invalid_config_before_opening_database() {
     .output()
     .unwrap();
   assert_redacted_failure(output, "SERVER_PORT");
-  assert!(!directory.path().join("test.db").exists());
 }
 
 #[test]
@@ -73,5 +78,4 @@ fn missing_environment_file_and_missing_database_fail_closed() {
   assert_redacted_failure(output, "Failed to load environment file");
   let output = command(directory.path()).output().unwrap();
   assert_redacted_failure(output, "Failed to initialize database");
-  assert!(!directory.path().join("test.db").exists());
 }

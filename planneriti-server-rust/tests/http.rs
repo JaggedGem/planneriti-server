@@ -9,7 +9,7 @@ use axum::{
 use chrono::{NaiveDate, Utc};
 use planneriti_server_rust::http::build_router;
 use planneriti_server_rust::{
-  db::Database, db::models::schedule::ScheduleSyncStateRow,
+  db::models::schedule::ScheduleSyncStateRow,
   db::repositories::default_schedule::ScheduleRepository, domain::schedule::period::SchedulePeriod,
 };
 use pretty_assertions::assert_eq;
@@ -370,9 +370,7 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
     .await
     .unwrap();
 
-  let planneriti_server_rust::db::Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   let override_id: i64 = sqlx::query_scalar(
     "INSERT INTO date_overrides (date, mode, reason, source, is_active)
      VALUES ('2026-03-18', 'modify', 'Exam period', 'manual', TRUE)
@@ -383,7 +381,7 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
   .unwrap();
   sqlx::query(
     "INSERT INTO date_override_periods (override_id, period_index, start_time, end_time)
-     VALUES (?, 0, '08:15', '09:35')",
+     VALUES ($1, 0, '08:15', '09:35')",
   )
   .bind(override_id)
   .execute(pool)
@@ -391,7 +389,7 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
   .unwrap();
   sqlx::query(
     "INSERT INTO date_override_removed_periods (override_id, period_index)
-     VALUES (?, 1)",
+     VALUES ($1, 1)",
   )
   .bind(override_id)
   .execute(pool)
@@ -702,9 +700,7 @@ async fn invalid_schedule_query_values_are_rejected() {
 async fn week_defaults_to_today_and_inactive_overrides_are_ignored() {
   let state = common::state().await;
   seed_schedule(&state).await;
-  let Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   sqlx::query(
     "INSERT INTO date_overrides (date, mode, reason, source, is_active)
      VALUES ('2026-03-19', 'empty', 'Disabled', 'manual', FALSE)",

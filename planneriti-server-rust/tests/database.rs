@@ -1,10 +1,10 @@
 mod common;
 
-use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound, Utc};
 use planneriti_server_rust::{
   config::{DatabaseConfig, PoolConfig, PostgresTls},
   db::{
-    ConstraintKind, Database, DatabaseError, DatabaseTransaction,
+    ConstraintKind, Database, DatabaseError,
     models::schedule::ScheduleSyncStateRow,
     repositories::{
       default_schedule::ScheduleRepository,
@@ -20,31 +20,20 @@ use pretty_assertions::assert_eq;
 use sqlx::Executor;
 
 #[tokio::test]
-async fn sqlite_migrations_create_all_application_tables() {
-  let directory = tempfile::tempdir().unwrap();
-  let config = DatabaseConfig::Sqlite {
-    path: directory.path().join("test.db"),
-    pool: PoolConfig::default(),
-  };
-  let database = Database::connect(&config, true).await.unwrap();
+async fn postgres_migrations_create_all_application_tables() {
+  let database = common::connect_fresh(common::postgres_config()).await;
+  let pool = &database.0;
 
-  database.migrate().await.unwrap();
-  database.migrate().await.unwrap();
-
-  let Database::SQLite(pool) = &database else {
-    unreachable!()
-  };
   let tables: Vec<String> = sqlx::query_scalar(
-    "SELECT name FROM sqlite_master
-     WHERE type = 'table'
-       AND name NOT LIKE 'sqlite_%'
-       AND name != '_sqlx_migrations'
-     ORDER BY name",
+    "SELECT table_name FROM information_schema.tables
+     WHERE table_schema = 'public'
+       AND table_type = 'BASE TABLE'
+       AND table_name != '_sqlx_migrations'
+     ORDER BY table_name",
   )
   .fetch_all(pool)
   .await
   .unwrap();
-
   assert_eq!(
     tables,
     vec![
@@ -59,322 +48,59 @@ async fn sqlite_migrations_create_all_application_tables() {
       "users",
     ]
   );
-  database.close().await;
-}
 
-#[tokio::test]
-async fn sqlite_migration_converts_schedule_period_numbers_to_zero_based() {
-  let directory = tempfile::tempdir().unwrap();
-  let config = DatabaseConfig::Sqlite {
-    path: directory.path().join("test.db"),
-    pool: PoolConfig::default(),
-  };
-  let database = Database::connect(&config, true).await.unwrap();
-
-  let Database::SQLite(pool) = &database else {
-    unreachable!()
-  };
-
-  sqlx::query(
-    "CREATE TABLE default_schedule (
-       id INTEGER PRIMARY KEY CHECK (id = 1),
-       import_id TEXT NOT NULL,
-       published_at TEXT NOT NULL,
-       last_checked_at TEXT NOT NULL
-     )",
+  let columns: Vec<String> = sqlx::query_scalar(
+    "SELECT column_name FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'date_overrides'",
   )
-  .execute(pool)
+  .fetch_all(pool)
   .await
   .unwrap();
-  sqlx::query(
-    "CREATE TABLE schedule_periods (
-       id INTEGER PRIMARY KEY,
-       schedule_id INTEGER NOT NULL REFERENCES default_schedule(id) ON DELETE CASCADE,
-       number INTEGER NOT NULL,
-       start_time TEXT NOT NULL,
-       end_time TEXT NOT NULL,
-       UNIQUE(schedule_id, number),
-       CHECK(number > 0),
-       CHECK(start_time < end_time)
-     )",
-  )
-  .execute(pool)
-  .await
-  .unwrap();
-  sqlx::query(
-    "INSERT INTO default_schedule (id, import_id, published_at, last_checked_at)
-     VALUES (1, 'test', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
-  )
-  .execute(pool)
-  .await
-  .unwrap();
-  sqlx::query(
-    "INSERT INTO schedule_periods
-       (schedule_id, number, start_time, end_time)
-     VALUES (1, 1, '08:00:00', '09:20:00')",
-  )
-  .execute(pool)
-  .await
-  .unwrap();
-
-  database.migrate().await.unwrap();
-  database.migrate().await.unwrap();
-
-  let number: i16 = sqlx::query_scalar("SELECT number FROM schedule_periods WHERE schedule_id = 1")
-    .fetch_one(pool)
-    .await
-    .unwrap();
-  assert_eq!(number, 0);
-  database.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_migration_adds_the_legacy_recovery_column() {
-  let directory = tempfile::tempdir().unwrap();
-  let config = DatabaseConfig::Sqlite {
-    path: directory.path().join("test.db"),
-    pool: PoolConfig::default(),
-  };
-  let database = Database::connect(&config, true).await.unwrap();
-  let Database::SQLite(pool) = &database else {
-    unreachable!()
-  };
-
-  sqlx::query(
-    "CREATE TABLE date_overrides (
-       id INTEGER PRIMARY KEY AUTOINCREMENT,
-       date DATE NOT NULL,
-       mode VARCHAR(32) NOT NULL,
-       reason TEXT DEFAULT '',
-       replace_weekday VARCHAR(16),
-       group_id VARCHAR(64) DEFAULT '',
-       group_name VARCHAR(128) DEFAULT '',
-       is_active BOOLEAN DEFAULT TRUE,
-       source VARCHAR(32) DEFAULT 'manual',
-       updated_by VARCHAR(128) DEFAULT 'admin',
-       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-       UNIQUE(date, group_id)
-     )",
-  )
-  .execute(pool)
-  .await
-  .unwrap();
-  sqlx::query(
-    "INSERT INTO date_overrides (date, mode, reason) VALUES ('2025-12-17', 'replace', 'legacy')",
-  )
-  .execute(pool)
-  .await
-  .unwrap();
-
-  database.migrate().await.unwrap();
-  database.migrate().await.unwrap();
-
-  let columns: Vec<String> =
-    sqlx::query_scalar("SELECT name FROM pragma_table_info('date_overrides')")
-      .fetch_all(pool)
-      .await
-      .unwrap();
   assert!(columns.iter().any(|column| column == "recover_from_date"));
-  let reason: String =
-    sqlx::query_scalar("SELECT reason FROM date_overrides WHERE date = '2025-12-17'")
-      .fetch_one(pool)
-      .await
-      .unwrap();
-  assert_eq!(reason, "legacy");
+
+  // Migrations must be idempotent.
+  database.migrate().await.unwrap();
   database.close().await;
 }
 
 #[tokio::test]
-async fn sqlite_creation_is_explicit_and_existing_data_is_unchanged() {
-  let directory = tempfile::tempdir().unwrap();
-  let path = directory.path().join("test.db");
-  let config = DatabaseConfig::Sqlite {
-    path: path.clone(),
-    pool: PoolConfig::default(),
-  };
-  assert!(Database::connect(&config, false).await.is_err());
-  assert!(!path.exists());
-  let database = Database::connect(&config, true).await.unwrap();
-  let Database::SQLite(pool) = &database else {
-    unreachable!()
-  };
-  let tables: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE type='table'")
-    .fetch_one(pool)
-    .await
-    .unwrap();
+async fn connecting_does_not_run_migrations() {
+  let mut config = common::postgres_config();
+  config.name = format!("planneriti_test_connect_{}", std::process::id());
+  common::create_database(&config).await;
+
+  let database = Database::connect(&config).await.unwrap();
+  let tables: i64 = sqlx::query_scalar(
+    "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'",
+  )
+  .fetch_one(&database.0)
+  .await
+  .unwrap();
   assert_eq!(tables, 0, "Connecting must not perform schema migrations");
-  sqlx::raw_sql(include_str!(
-    "../../python-implementation/tests/fixtures/sanitized_dev.sql"
-  ))
-  .execute(pool)
+  database.close().await;
+
+  // Re-connecting must not create or migrate either.
+  let database = Database::connect(&config).await.unwrap();
+  let tables: i64 = sqlx::query_scalar(
+    "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'",
+  )
+  .fetch_one(&database.0)
   .await
   .unwrap();
+  assert_eq!(tables, 0);
   database.close().await;
-  let database = Database::connect(&config, false).await.unwrap();
-  let Database::SQLite(pool) = &database else {
-    unreachable!()
-  };
-  let email: String = sqlx::query_scalar("SELECT email FROM users")
-    .fetch_one(pool)
-    .await
-    .unwrap();
-  assert_eq!(email, "fixture@example.invalid");
-  // Check foreign keys on two separate pooled connections, not just the first.
-  let mut first = pool.acquire().await.unwrap();
-  let mut second = pool.acquire().await.unwrap();
-  for connection in [&mut first, &mut second] {
-    let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
-      .fetch_one(&mut **connection)
-      .await
-      .unwrap();
-    assert_eq!(enabled, 1);
-  }
 
-  drop(first);
-  drop(second);
-  sqlx::query("DELETE FROM date_overrides")
-    .execute(pool)
-    .await
-    .unwrap();
-  let children: i64 = sqlx::query_scalar("SELECT count(*) FROM date_override_removed_periods")
-    .fetch_one(pool)
-    .await
-    .unwrap();
-  assert_eq!(children, 0);
-  database.close().await;
+  common::drop_database(&config).await;
 }
 
 #[tokio::test]
-async fn sqlite_repositories_read_and_write_fixture_models() {
-  let directory = tempfile::tempdir().unwrap();
-  let path = directory.path().join("repositories.db");
-  let config = DatabaseConfig::Sqlite {
-    path,
-    pool: PoolConfig {
-      max_connections: 1,
-      ..Default::default()
-    },
-  };
-  let database = Database::connect(&config, true).await.unwrap();
-  let Database::SQLite(pool) = &database else {
-    unreachable!()
-  };
-  sqlx::raw_sql(include_str!(
-    "../../python-implementation/tests/fixtures/sanitized_dev.sql"
-  ))
-  .execute(pool)
-  .await
-  .unwrap();
-
-  let user = database
-    .get_user_by_email("fixture@example.invalid")
-    .await
-    .unwrap()
-    .unwrap();
-  assert_eq!(user.id, 1);
-  assert_eq!(user.is_verified, Some(true));
-
-  sqlx::query(
-    "UPDATE date_overrides SET mode = 'replace', source = 'manual' WHERE date = '2025-12-17'",
-  )
-  .execute(pool)
-  .await
-  .unwrap();
-
-  let override_row = database
-    .find_date_override(NaiveDate::from_ymd_opt(2025, 12, 17).unwrap())
-    .await
-    .unwrap()
-    .unwrap();
-  let removed = database
-    .list_period_removals_by_date_override_id(override_row.id.0)
-    .await
-    .unwrap();
-  assert_eq!(removed.iter().map(|row| row.0).collect::<Vec<_>>(), [4]);
-
-  sqlx::query(
-    "INSERT INTO date_overrides (date, mode, reason, is_active)
-     VALUES ('2025-12-18', 'replace', 'active override', TRUE)",
-  )
-  .execute(pool)
-  .await
-  .unwrap();
-  let exact = database
-    .find_date_override(NaiveDate::from_ymd_opt(2025, 12, 18).unwrap())
-    .await
-    .unwrap()
-    .unwrap();
-  assert_eq!(exact.reason, "active override");
-  assert!(exact.is_active);
-
-  let id = database
-    .insert_encrypted_data(user.id, "test", "ciphertext", "nonce", "salt")
-    .await
-    .unwrap();
-  let encrypted = database
-    .get_encrypted_data_by_user_and_label(user.id, "test")
-    .await
-    .unwrap()
-    .unwrap();
-  assert_eq!(encrypted.id, id);
-  assert_eq!(encrypted.encrypted_data, "ciphertext");
-  assert_eq!(
-    database
-      .delete_encrypted_data(user.id, "test")
-      .await
-      .unwrap(),
-    1
-  );
-
-  let document = database
-    .find_latest_historic_document("thesis", 2025, 2026, "sem2", None)
-    .await
-    .unwrap()
-    .unwrap();
-  assert_eq!(document.exam_study_year, None);
-  assert_eq!(document.filename, "fixture-thesis.pdf");
-
-  let document_id = database
-    .upsert_historic_document(&HistoricDocumentInput {
-      document_type: "thesis",
-      academic_start: 2025,
-      academic_end: 2026,
-      semester: "sem2",
-      exam_study_year: None,
-      source_url: "https://example.invalid/updated.pdf",
-      filename: "updated.pdf",
-      etag: Some("etag"),
-      last_modified: None,
-      payload_json: r#"{"events":[]}"#,
-    })
-    .await
-    .unwrap();
-  assert_eq!(document_id, document.id);
-  let updated = database
-    .get_document_by_id(document_id)
-    .await
-    .unwrap()
-    .unwrap();
-  assert_eq!(updated.filename, "updated.pdf");
-  assert_eq!(
-    database.delete_document_by_id(document_id).await.unwrap(),
-    1
-  );
-  database.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_schedule_refresh_updates_last_checked_without_rewriting_periods() {
+async fn schedule_refresh_updates_last_checked_without_rewriting_periods() {
   let state = common::state().await;
-  state.database.migrate().await.unwrap();
-  let Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   let initial = Utc::now() - Duration::minutes(5);
   sqlx::query(
     "INSERT INTO default_schedule (id, import_id, published_at, last_checked_at)
-     VALUES (1, 'same-import', ?, ?)",
+     VALUES (1, 'same-import', $1, $2)",
   )
   .bind(initial)
   .bind(initial)
@@ -389,7 +115,7 @@ async fn sqlite_schedule_refresh_updates_last_checked_without_rewriting_periods(
   .await
   .unwrap();
 
-  let refreshed = Utc::now();
+  let refreshed = Utc::now().trunc_subsecs(6);
   state.database.touch_sync_state(refreshed).await.unwrap();
 
   let last_checked_at: chrono::DateTime<Utc> =
@@ -406,52 +132,34 @@ async fn sqlite_schedule_refresh_updates_last_checked_without_rewriting_periods(
   state.database.close().await;
 }
 
-async fn insert(transaction: &mut DatabaseTransaction, value: &str) -> Result<(), sqlx::Error> {
-  match transaction {
-    DatabaseTransaction::SQLite(tx) => {
-      sqlx::query("INSERT INTO test_values (value) VALUES (?)")
-        .bind(value)
-        .execute(&mut **tx)
-        .await?;
-    }
-    DatabaseTransaction::Postgres(tx) => {
-      sqlx::query("INSERT INTO test_values (value) VALUES ($1)")
-        .bind(value)
-        .execute(&mut **tx)
-        .await?;
-    }
-  }
+async fn insert(
+  transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+  value: &str,
+) -> Result<(), sqlx::Error> {
+  sqlx::query("INSERT INTO test_values (value) VALUES ($1)")
+    .bind(value)
+    .execute(&mut **transaction)
+    .await?;
   Ok(())
 }
 
 async fn transaction_contract(database: &Database) {
-  match database {
-    Database::SQLite(pool) => {
-      pool
-        .execute("CREATE TABLE test_values (value TEXT UNIQUE NOT NULL CHECK(length(value)>0))")
-        .await
-        .unwrap();
-    }
-    Database::Postgres(pool) => {
-      pool
-        .execute(
-          "CREATE TEMP TABLE test_values (value TEXT UNIQUE NOT NULL CHECK(length(value)>0))",
-        )
-        .await
-        .unwrap();
-    }
-  }
-  let mut committed = database.begin().await.unwrap();
+  database
+    .0
+    .execute("CREATE TEMP TABLE test_values (value TEXT UNIQUE NOT NULL CHECK(length(value)>0))")
+    .await
+    .unwrap();
+  let mut committed = database.0.begin().await.unwrap();
   insert(&mut committed, "committed").await.unwrap();
   committed.commit().await.unwrap();
-  let mut rolled_back = database.begin().await.unwrap();
+  let mut rolled_back = database.0.begin().await.unwrap();
   insert(&mut rolled_back, "rolled_back").await.unwrap();
   rolled_back.rollback().await.unwrap();
-  let mut dropped = database.begin().await.unwrap();
+  let mut dropped = database.0.begin().await.unwrap();
   insert(&mut dropped, "dropped").await.unwrap();
   drop(dropped);
   // Failure after a successful write must roll back the entire unit of work.
-  let mut failed = database.begin().await.unwrap();
+  let mut failed = database.0.begin().await.unwrap();
   insert(&mut failed, "partial").await.unwrap();
   let error: DatabaseError = insert(&mut failed, "committed").await.unwrap_err().into();
   assert!(matches!(
@@ -462,18 +170,12 @@ async fn transaction_contract(database: &Database) {
     }
   ));
   failed.rollback().await.unwrap();
-  let values: Vec<String> = match database {
-    Database::SQLite(pool) => sqlx::query_scalar("SELECT value FROM test_values")
-      .fetch_all(pool)
-      .await
-      .unwrap(),
-    Database::Postgres(pool) => sqlx::query_scalar("SELECT value FROM test_values")
-      .fetch_all(pool)
-      .await
-      .unwrap(),
-  };
+  let values: Vec<String> = sqlx::query_scalar("SELECT value FROM test_values")
+    .fetch_all(&database.0)
+    .await
+    .unwrap();
   assert_eq!(values, ["committed"]);
-  let mut check = database.begin().await.unwrap();
+  let mut check = database.0.begin().await.unwrap();
   let error: DatabaseError = insert(&mut check, "").await.unwrap_err().into();
   assert!(matches!(
     error,
@@ -486,14 +188,12 @@ async fn transaction_contract(database: &Database) {
 }
 
 #[tokio::test]
-async fn sqlite_transactions_commit_rollback_and_classify_constraints() {
+async fn transactions_commit_rollback_and_classify_constraints() {
   let state = common::state().await;
   transaction_contract(&state.database).await;
-  let Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   pool
-    .execute("CREATE TABLE child (value TEXT REFERENCES test_values(value))")
+    .execute("CREATE TEMP TABLE child (value TEXT REFERENCES test_values(value))")
     .await
     .unwrap();
   let error: DatabaseError = sqlx::query("INSERT INTO child VALUES ('absent')")
@@ -514,9 +214,7 @@ async fn sqlite_transactions_commit_rollback_and_classify_constraints() {
 #[tokio::test]
 async fn exhausted_and_closed_pools_fail_with_typed_errors() {
   let state = common::state().await;
-  let Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   let held = pool.acquire().await.unwrap();
   // Readiness has its own short deadline, independent of the longer acquisition timeout.
   assert!(matches!(
@@ -531,58 +229,33 @@ async fn exhausted_and_closed_pools_fail_with_typed_errors() {
     Err(DatabaseError::Unavailable { .. })
   ));
   assert!(matches!(
-    state.database.begin().await,
+    state.database.0.begin().await.map_err(DatabaseError::from),
     Err(DatabaseError::Unavailable { .. })
   ));
 }
 
 #[tokio::test]
 async fn invalid_pool_options_return_an_error_instead_of_panicking() {
-  let config = DatabaseConfig::Sqlite {
-    path: ":memory:".into(),
+  let config = DatabaseConfig {
     pool: PoolConfig {
       max_connections: 0,
       ..Default::default()
     },
+    ..common::postgres_config()
   };
   assert!(matches!(
-    Database::connect(&config, true).await,
+    Database::connect(&config).await,
     Err(DatabaseError::InvalidConfiguration)
   ));
-}
-
-fn postgres_config(tls: PostgresTls) -> DatabaseConfig {
-  DatabaseConfig::Postgres {
-    host: "127.0.0.1".into(),
-    port: std::env::var("TEST_POSTGRES_PORT")
-      .unwrap_or_else(|_| "55432".into())
-      .parse()
-      .unwrap(),
-    name: "planneriti_test".into(),
-    user: "planneriti_test".into(),
-    password: "disposable-test-password".into(),
-    tls,
-    root_cert: None,
-    pool: PoolConfig {
-      max_connections: 1,
-      acquire_timeout_secs: 1,
-      statement_timeout_secs: 1,
-      ..Default::default()
-    },
-  }
 }
 
 #[tokio::test]
 #[ignore = "requires disposable loopback PostgreSQL; see docs/production-hardening.md"]
 async fn postgres_connection_transactions_and_statement_deadline() {
-  let database = Database::connect(&postgres_config(PostgresTls::Disable), false)
-    .await
-    .unwrap();
+  let database = Database::connect(&common::postgres_config()).await.unwrap();
   assert!(database.health_check().await.is_ok());
   transaction_contract(&database).await;
-  let Database::Postgres(pool) = &database else {
-    unreachable!()
-  };
+  let pool = &database.0;
   pool
     .execute("CREATE TEMP TABLE child (value TEXT REFERENCES test_values(value))")
     .await
@@ -621,15 +294,13 @@ async fn postgres_connection_transactions_and_statement_deadline() {
 #[tokio::test]
 #[ignore = "requires disposable loopback PostgreSQL without TLS"]
 async fn postgres_verified_tls_never_falls_back_to_plaintext() {
-  assert!(
-    Database::connect(&postgres_config(PostgresTls::VerifyFull), false)
-      .await
-      .is_err()
-  );
+  let mut config = common::postgres_config();
+  config.tls = PostgresTls::VerifyFull;
+  assert!(Database::connect(&config).await.is_err());
 }
 
 async fn insert_override(
-  pool: &sqlx::SqlitePool,
+  pool: &sqlx::PgPool,
   date: &str,
   mode: &str,
   reason: &str,
@@ -638,9 +309,9 @@ async fn insert_override(
 ) -> i64 {
   sqlx::query_scalar(
     "INSERT INTO date_overrides (date, mode, reason, source, is_active)
-     VALUES (?, ?, ?, ?, ?) RETURNING id",
+     VALUES ($1, $2, $3, $4, $5) RETURNING id",
   )
-  .bind(date)
+  .bind(date.parse::<NaiveDate>().unwrap())
   .bind(mode)
   .bind(reason)
   .bind(source)
@@ -662,9 +333,7 @@ fn schedule_period(id: u16, start: (u32, u32), end: (u32, u32)) -> SchedulePerio
 #[tokio::test]
 async fn user_repository_reads_and_updates_tokens_and_login_state() {
   let state = common::state().await;
-  let Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   let id: i64 = sqlx::query_scalar(
     "INSERT INTO users (email, password_hash, encryption_salt, encryption_nonce)
      VALUES ('roundtrip@example.invalid', 'hash', 'salt', 'nonce') RETURNING id",
@@ -760,7 +429,9 @@ async fn user_repository_reads_and_updates_tokens_and_login_state() {
   assert_eq!(verified.verification_token, None);
   assert_eq!(verified.is_verified, Some(true));
 
-  let expires = (Utc::now() + Duration::hours(1)).naive_utc();
+  let expires = (Utc::now() + Duration::hours(1))
+    .trunc_subsecs(6)
+    .naive_utc();
   assert_eq!(
     state
       .database
@@ -809,23 +480,20 @@ async fn user_repository_reads_and_updates_tokens_and_login_state() {
 #[tokio::test]
 async fn date_override_repository_lists_filters_and_maps_rows() {
   let state = common::state().await;
-  let Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   let first = insert_override(pool, "2026-01-01", "empty", "New year", "import", true).await;
   let second = insert_override(pool, "2026-01-02", "modify", "Exam", "manual", true).await;
   let third = insert_override(pool, "2026-01-03", "replace", "Inactive", "ocr", false).await;
   sqlx::query(
     "INSERT INTO date_override_periods (override_id, period_index, start_time, end_time)
-     VALUES (?, 2, '10:00', '11:20'), (?, 0, '08:15', '09:35')",
+     VALUES ($1, 2, '10:00', '11:20'), ($1, 0, '08:15', '09:35')",
   )
-  .bind(second)
   .bind(second)
   .execute(pool)
   .await
   .unwrap();
   sqlx::query(
-    "INSERT INTO date_override_removed_periods (override_id, period_index) VALUES (?, 1)",
+    "INSERT INTO date_override_removed_periods (override_id, period_index) VALUES ($1, 1)",
   )
   .bind(second)
   .execute(pool)
@@ -955,9 +623,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
 #[tokio::test]
 async fn date_override_repository_rejects_invalid_database_values() {
   let state = common::state().await;
-  let Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   insert_override(pool, "2026-02-01", "unknown", "", "manual", true).await;
   assert!(matches!(
     state.database.list_date_overrides().await,
@@ -974,7 +640,7 @@ async fn date_override_repository_rejects_invalid_database_values() {
   let valid = insert_override(pool, "2026-02-02", "modify", "", "manual", true).await;
   sqlx::query(
     "INSERT INTO date_override_periods (override_id, period_index, start_time, end_time)
-     VALUES (?, -1, '08:00', '09:20')",
+     VALUES ($1, -1, '08:00', '09:20')",
   )
   .bind(valid)
   .execute(pool)
@@ -988,7 +654,7 @@ async fn date_override_repository_rejects_invalid_database_values() {
     Err(DatabaseError::Domain(_))
   ));
   sqlx::query(
-    "INSERT INTO date_override_removed_periods (override_id, period_index) VALUES (?, -1)",
+    "INSERT INTO date_override_removed_periods (override_id, period_index) VALUES ($1, -1)",
   )
   .bind(valid)
   .execute(pool)
@@ -1007,9 +673,7 @@ async fn date_override_repository_rejects_invalid_database_values() {
 #[tokio::test]
 async fn encrypted_data_repository_supports_all_lookup_and_update_paths() {
   let state = common::state().await;
-  let Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   let user_id: i64 = sqlx::query_scalar(
     "INSERT INTO users (email, password_hash, encryption_salt, encryption_nonce)
      VALUES ('crypto@example.invalid', 'hash', 'salt', 'nonce') RETURNING id",
@@ -1035,13 +699,13 @@ async fn encrypted_data_repository_supports_all_lookup_and_update_paths() {
     .insert_encrypted_data(user_id, "second", "ciphertext-2", "nonce-2", "salt-2")
     .await
     .unwrap();
-  sqlx::query("UPDATE user_encrypted_data SET created_at = ? WHERE id = ?")
+  sqlx::query("UPDATE user_encrypted_data SET created_at = $1 WHERE id = $2")
     .bind(NaiveDateTime::parse_from_str("2026-01-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap())
     .bind(first)
     .execute(pool)
     .await
     .unwrap();
-  sqlx::query("UPDATE user_encrypted_data SET created_at = ? WHERE id = ?")
+  sqlx::query("UPDATE user_encrypted_data SET created_at = $1 WHERE id = $2")
     .bind(NaiveDateTime::parse_from_str("2026-01-02 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap())
     .bind(second)
     .execute(pool)
@@ -1447,7 +1111,7 @@ async fn schedule_repository_enforces_monotonic_sync_state() {
     NaiveTime::from_hms_opt(14, 0, 0).unwrap()
   );
 
-  let newer = Utc::now();
+  let newer = Utc::now().trunc_subsecs(6);
   state
     .database
     .update_default_schedule(
@@ -1471,7 +1135,7 @@ async fn schedule_repository_enforces_monotonic_sync_state() {
     2
   );
 
-  let touched = Utc::now() + Duration::seconds(1);
+  let touched = (Utc::now() + Duration::seconds(1)).trunc_subsecs(6);
   state.database.touch_sync_state(touched).await.unwrap();
   let sync_state = state.database.get_sync_state().await.unwrap().unwrap();
   assert!(sync_state.last_checked_at >= touched);

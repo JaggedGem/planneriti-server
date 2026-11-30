@@ -22,9 +22,6 @@ use tokio::net::TcpListener;
 struct Arguments {
   #[arg(long = "env-path")]
   env_path: Option<PathBuf>,
-  /// Explicitly permit creating a missing SQLite database file.
-  #[arg(long = "create-db")]
-  create_db: bool,
   /// Read a password, print its Argon2id hash for
   /// `ADMIN_PASSWORD_HASH`, and exit.
   #[arg(long = "hash-password")]
@@ -75,7 +72,7 @@ fn main() -> Result<()> {
     .enable_all()
     .build()
     .context("Failed to initialize async runtime")?
-    .block_on(run(config, args.create_db))
+    .block_on(run(config))
 }
 
 /// Reads a password from stdin and prints its Argon2id PHC hash for use as
@@ -87,8 +84,8 @@ fn hash_password_command(password: SecretString) -> Result<()> {
   Ok(())
 }
 
-async fn run(config: Config, create_db: bool) -> Result<()> {
-  let database = Database::connect(&config.database, create_db)
+async fn run(config: Config) -> Result<()> {
+  let database = Database::connect(&config.database)
     .await
     .context("Failed to initialize database")?;
   database
@@ -116,13 +113,10 @@ mod tests {
   fn parses_default_and_explicit_arguments() {
     let defaults = Arguments::try_parse_from(["server"]).unwrap();
     assert_eq!(defaults.env_path, None);
-    assert!(!defaults.create_db);
     assert!(defaults.password.is_none());
 
-    let explicit =
-      Arguments::try_parse_from(["server", "--env-path", "/tmp/test.env", "--create-db"]).unwrap();
+    let explicit = Arguments::try_parse_from(["server", "--env-path", "/tmp/test.env"]).unwrap();
     assert_eq!(explicit.env_path, Some(PathBuf::from("/tmp/test.env")));
-    assert!(explicit.create_db);
     assert!(explicit.password.is_none());
 
     let hashing = Arguments::try_parse_from(["server", "--hash-password", "password"]).unwrap();

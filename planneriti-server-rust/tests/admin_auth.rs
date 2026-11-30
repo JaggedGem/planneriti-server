@@ -1,12 +1,13 @@
+mod common;
+
 use chrono::Duration;
 use planneriti_server_rust::{
-  config::{AdminAuthConfig, AdminConfig, AdminSessionConfig, DatabaseConfig, PoolConfig},
+  config::{AdminAuthConfig, AdminConfig, AdminSessionConfig},
   db::Database,
   domain::admin::credentials::AdminCredentials,
   services::admin::{AdminAuthService, credentials::hash_password},
 };
 use secrecy::{ExposeSecret, SecretString};
-use tempfile::tempdir;
 
 const USERNAME: &str = "admin";
 const PASSWORD: &str = "correct horse battery staple";
@@ -34,27 +35,18 @@ fn credentials(password: &str) -> AdminCredentials {
   }
 }
 
-async fn setup() -> (tempfile::TempDir, Database, AdminAuthService) {
-  let directory = tempdir().unwrap();
-  let config = DatabaseConfig::Sqlite {
-    path: directory.path().join("admin_auth.db"),
-    pool: PoolConfig {
-      max_connections: 1,
-      ..Default::default()
-    },
-  };
-  let database = Database::connect(&config, true).await.unwrap();
-  database.migrate().await.unwrap();
+async fn setup() -> (Database, AdminAuthService) {
+  let database = common::connect_fresh(common::postgres_config()).await;
 
   let password_hash = hash_password(&SecretString::from(PASSWORD)).unwrap();
   let service = AdminAuthService::new(database.clone(), admin_config(&password_hash));
 
-  (directory, database, service)
+  (database, service)
 }
 
 #[tokio::test]
 async fn login_returns_a_token_that_authenticates() {
-  let (_directory, database, service) = setup().await;
+  let (database, service) = setup().await;
 
   let login = service.login(credentials(PASSWORD)).await.unwrap();
 
@@ -72,7 +64,7 @@ async fn login_returns_a_token_that_authenticates() {
 
 #[tokio::test]
 async fn login_rejects_invalid_credentials() {
-  let (_directory, database, service) = setup().await;
+  let (database, service) = setup().await;
 
   assert!(service.login(credentials("wrong password")).await.is_err());
 
@@ -86,7 +78,7 @@ async fn login_rejects_invalid_credentials() {
 
 #[tokio::test]
 async fn login_issues_distinct_tokens_for_each_session() {
-  let (_directory, database, service) = setup().await;
+  let (database, service) = setup().await;
 
   let first = service.login(credentials(PASSWORD)).await.unwrap();
   let second = service.login(credentials(PASSWORD)).await.unwrap();
@@ -100,7 +92,7 @@ async fn login_issues_distinct_tokens_for_each_session() {
 
 #[tokio::test]
 async fn logging_in_beyond_the_active_session_limit_revokes_the_oldest() {
-  let (_directory, database, service) = setup().await;
+  let (database, service) = setup().await;
 
   let first = service.login(credentials(PASSWORD)).await.unwrap();
   let second = service.login(credentials(PASSWORD)).await.unwrap();
@@ -116,7 +108,7 @@ async fn logging_in_beyond_the_active_session_limit_revokes_the_oldest() {
 
 #[tokio::test]
 async fn logout_revokes_the_session_everywhere() {
-  let (_directory, database, service) = setup().await;
+  let (database, service) = setup().await;
   let login = service.login(credentials(PASSWORD)).await.unwrap();
 
   assert!(service.authenticate(&login.token).await.is_ok());
@@ -131,11 +123,9 @@ async fn logout_revokes_the_session_everywhere() {
   );
   assert!(other.authenticate(&login.token).await.is_err());
 
-  let Database::SQLite(pool) = &database else {
-    unreachable!()
-  };
+  let pool = &database.0;
   let revoked: i64 = sqlx::query_scalar(
-    "SELECT count(*) FROM admin_sessions WHERE id = ? AND revoked_at IS NOT NULL",
+    "SELECT count(*) FROM admin_sessions WHERE id = $1 AND revoked_at IS NOT NULL",
   )
   .bind(login.session.id.to_string())
   .fetch_one(pool)
@@ -147,7 +137,7 @@ async fn logout_revokes_the_session_everywhere() {
 
 #[tokio::test]
 async fn logout_is_idempotent_and_ignores_unknown_tokens() {
-  let (_directory, database, service) = setup().await;
+  let (database, service) = setup().await;
   let login = service.login(credentials(PASSWORD)).await.unwrap();
 
   service.logout(&login.session.token_hash).await.unwrap();
@@ -161,7 +151,7 @@ async fn logout_is_idempotent_and_ignores_unknown_tokens() {
 
 #[tokio::test]
 async fn authenticate_rejects_unknown_token() {
-  let (_directory, database, service) = setup().await;
+  let (database, service) = setup().await;
 
   assert!(
     service

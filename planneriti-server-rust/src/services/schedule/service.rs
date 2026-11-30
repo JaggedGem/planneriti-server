@@ -352,10 +352,14 @@ impl ScheduleService {
 
 #[cfg(test)]
 mod tests {
-  use std::num::NonZeroU32;
+  use std::{
+    num::NonZeroU32,
+    sync::atomic::{AtomicU32, Ordering},
+  };
 
-  use chrono::{Duration, NaiveTime, TimeDelta, Utc};
+  use chrono::{Duration, NaiveTime, SubsecRound, TimeDelta, Utc};
   use pretty_assertions::assert_eq;
+  use sqlx::{AssertSqlSafe, Executor};
   use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -365,12 +369,68 @@ mod tests {
   use crate::{
     config::{
       AdminAuthConfig, AdminConfig, AdminSessionConfig, AdminSessionRateLimit, Config,
-      DatabaseConfig, HttpConfig, PoolConfig, RateLimit, RateLimitPolicy, SecurityConfig,
-      ServerConfig,
+      DatabaseConfig, HttpConfig, PoolConfig, PostgresTls, RateLimit, RateLimitPolicy,
+      SecurityConfig, ServerConfig,
     },
     db::repositories::default_schedule::ScheduleRepository,
     domain::error::DomainError,
   };
+
+  static DATABASE_COUNTER: AtomicU32 = AtomicU32::new(0);
+
+  /// Configuration for the disposable loopback PostgreSQL used by the tests.
+  /// See docs/production-hardening.md for how to start it.
+  fn postgres_config() -> DatabaseConfig {
+    let port = std::env::var("TEST_POSTGRES_PORT")
+      .ok()
+      .and_then(|value| value.parse().ok())
+      .unwrap_or(55432);
+
+    DatabaseConfig {
+      host: "127.0.0.1".into(),
+      port,
+      name: "planneriti_test".into(),
+      user: "planneriti_test".into(),
+      password: "disposable-test-password".into(),
+      tls: PostgresTls::Disable,
+      root_cert: None,
+      pool: PoolConfig {
+        max_connections: 1,
+        acquire_timeout_secs: 1,
+        statement_timeout_secs: 1,
+        ..Default::default()
+      },
+    }
+  }
+
+  /// Creates a throwaway database (dropping a leftover one with the same name
+  /// first) so that every test starts from an empty schema.
+  async fn create_database(config: &DatabaseConfig) {
+    let mut maintenance = config.clone();
+    maintenance.name = "postgres".into();
+    // Maintenance DDL runs against a shared, loaded disposable server; it must
+    // not be subject to the 1s statement deadline the pool config enforces.
+    maintenance.pool.statement_timeout_secs = 30;
+
+    let maintenance = Database::connect(&maintenance).await.unwrap();
+    maintenance
+      .0
+      .execute(AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
+        config.name
+      )))
+      .await
+      .unwrap();
+    maintenance
+      .0
+      .execute(AssertSqlSafe(format!(
+        "CREATE DATABASE \"{}\"",
+        config.name
+      )))
+      .await
+      .unwrap();
+    maintenance.close().await;
+  }
 
   fn config(expiry_ms: u64) -> Config {
     Config {
@@ -378,13 +438,7 @@ mod tests {
       security: SecurityConfig {
         api_key: "test-api-key-with-at-least-32-characters".into(),
       },
-      database: DatabaseConfig::Sqlite {
-        path: ":memory:".into(),
-        pool: PoolConfig {
-          max_connections: 1,
-          ..Default::default()
-        },
-      },
+      database: postgres_config(),
       server: ServerConfig {
         host: "127.0.0.1".parse().unwrap(),
         port: 3000,
@@ -438,9 +492,14 @@ mod tests {
     }
   }
 
+  /// Connects to a fresh database and runs the migrations.
   async fn state(expiry_ms: u64) -> (Config, Database) {
-    let config = config(expiry_ms);
-    let database = Database::connect(&config.database, true).await.unwrap();
+    let mut config = config(expiry_ms);
+    let id = DATABASE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    config.database.name = format!("planneriti_test_{}_{}", std::process::id(), id);
+
+    create_database(&config.database).await;
+    let database = Database::connect(&config.database).await.unwrap();
     database.migrate().await.unwrap();
     (config, database)
   }
@@ -554,7 +613,7 @@ mod tests {
   #[tokio::test]
   async fn empty_sync_state_fetches_and_persists_the_schedule() {
     let (config, database) = state(60_000).await;
-    let published_at = Utc::now();
+    let published_at = Utc::now().trunc_subsecs(6);
     let body = ceiti_body(
       "new",
       &published_at.to_rfc3339(),
@@ -590,7 +649,7 @@ mod tests {
   #[tokio::test]
   async fn unchanged_import_touches_state_without_rewriting_periods() {
     let (config, database) = state(1_000).await;
-    let published_at = Utc::now() - TimeDelta::hours(1);
+    let published_at = (Utc::now() - TimeDelta::hours(1)).trunc_subsecs(6);
     let stale = Utc::now() - TimeDelta::seconds(10);
     let cached = vec![period(0, (8, 0), (9, 20))];
     store_schedule(&database, "same", published_at, stale, &cached).await;
@@ -630,7 +689,7 @@ mod tests {
     )
     .await;
 
-    let new_published = Utc::now() - TimeDelta::hours(1);
+    let new_published = (Utc::now() - TimeDelta::hours(1)).trunc_subsecs(6);
     let body = ceiti_body(
       "new",
       &new_published.to_rfc3339(),
@@ -655,7 +714,7 @@ mod tests {
   #[tokio::test]
   async fn same_publish_with_a_new_import_id_resyncs() {
     let (config, database) = state(1_000).await;
-    let published_at = Utc::now() - TimeDelta::hours(1);
+    let published_at = (Utc::now() - TimeDelta::hours(1)).trunc_subsecs(6);
     store_schedule(
       &database,
       "old",
@@ -778,24 +837,18 @@ mod tests {
     let now = Utc::now();
     sqlx::query(
       "INSERT INTO default_schedule (id, import_id, published_at, last_checked_at)
-       VALUES (1, 'cached', ?, ?)",
+       VALUES (1, 'cached', $1, $2)",
     )
     .bind(now)
     .bind(now)
-    .execute(match &database {
-      Database::SQLite(pool) => pool,
-      Database::Postgres(_) => unreachable!(),
-    })
+    .execute(&database.0)
     .await
     .unwrap();
     sqlx::query(
       "INSERT INTO schedule_periods (schedule_id, number, start_time, end_time)
        VALUES (1, 70000, '08:00:00', '09:20:00')",
     )
-    .execute(match &database {
-      Database::SQLite(pool) => pool,
-      Database::Postgres(_) => unreachable!(),
-    })
+    .execute(&database.0)
     .await
     .unwrap();
 

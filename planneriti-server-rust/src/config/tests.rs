@@ -5,8 +5,10 @@ use super::*;
 
 fn config(values: &[(&str, &str)]) -> Result<Config> {
   let mut source = std::collections::BTreeMap::from([
-    ("DB_ENGINE", "sqlite"),
-    ("SQLITE_PATH", "dev.db"),
+    ("DB_HOST", "localhost"),
+    ("DB_NAME", "test"),
+    ("DB_USER", "test"),
+    ("DB_PASSWORD", "secret-password"),
     ("API_KEY", "a-reproducible-test-key-with-32-characters"),
     ("ADMIN_SESSION_IDLE_TIMEOUT", "30m"),
     ("ADMIN_SESSION_MAX_LIFETIME", "8h"),
@@ -35,7 +37,9 @@ fn development_applies_defaults_and_parses_admin_settings() {
   assert!(!value.production);
   assert_eq!(value.server.host, IpAddr::from([127, 0, 0, 1]));
   assert_eq!(value.server.port, 3000);
-  assert_eq!(value.database.pool().max_connections, 5);
+  assert_eq!(value.database.pool.max_connections, 5);
+  assert_eq!(value.database.port, 5432);
+  assert_eq!(value.database.tls, PostgresTls::VerifyFull);
   assert_eq!(value.http.max_body_bytes, 1024 * 1024);
   assert_eq!(value.admin.auth.username, "admin");
   assert_eq!(value.admin.session.idle_timeout, Duration::minutes(30));
@@ -51,10 +55,8 @@ fn development_applies_defaults_and_parses_admin_settings() {
 fn rejects_invalid_settings_without_echoing_values() {
   for (name, value) in [
     ("APP_ENV", "secret-invalid-mode"),
-    ("DB_ENGINE", "secret-invalid-engine"),
     ("API_KEY", ""),
     ("API_KEY", "bad key"),
-    ("SQLITE_PATH", " "),
     ("SERVER_HOST", "secret-invalid-host"),
     ("SERVER_PORT", "secret-invalid-port"),
     ("SERVER_PORT", "0"),
@@ -177,36 +179,28 @@ fn frontend_origin_is_required_only_in_production() {
 }
 
 #[test]
-fn memory_database_requires_one_connection() {
-  assert!(config(&[("SQLITE_PATH", ":memory:")]).is_err());
-  assert!(config(&[("SQLITE_PATH", ":memory:"), ("DB_MAX_CONNECTIONS", "1")]).is_ok());
-}
-
-#[test]
 fn postgres_tls_and_required_fields_are_validated() {
   let base = [
-    ("DB_ENGINE", "postgres"),
     ("DB_HOST", "localhost"),
     ("DB_NAME", "test"),
     ("DB_USER", "test"),
     ("DB_PASSWORD", "secret-password"),
   ];
-  let mut values = base.to_vec();
-  let config = config(&values).unwrap();
+  let config = config(&base).unwrap();
   assert!(matches!(
     config.database,
-    DatabaseConfig::Postgres {
+    DatabaseConfig {
       tls: PostgresTls::VerifyFull,
       port: 5432,
       ..
     }
   ));
+  let mut values = base.to_vec();
+  assert!(self::config(&values).is_ok());
   values.push(("DB_SSL_MODE", "disable"));
   assert!(self::config(&values).is_ok());
-  values.extend([
-    ("APP_ENV", "production"),
-    ("ALLOWED_HOSTS", "api.example.com"),
-  ]);
+  values.push(("APP_ENV", "production"));
+  values.push(("ALLOWED_HOSTS", "api.example.com"));
   assert!(self::config(&values).is_err());
   for (name, value) in [
     ("DB_PORT", "0"),
@@ -235,7 +229,6 @@ fn postgres_root_certificate_must_be_a_readable_file() {
   let certificate = certificate.to_str().unwrap();
 
   let value = config(&[
-    ("DB_ENGINE", "postgres"),
     ("DB_HOST", "localhost"),
     ("DB_NAME", "test"),
     ("DB_USER", "test"),
@@ -245,7 +238,7 @@ fn postgres_root_certificate_must_be_a_readable_file() {
   .unwrap();
   assert!(matches!(
     value.database,
-    DatabaseConfig::Postgres {
+    DatabaseConfig {
       root_cert: Some(path),
       ..
     } if path == std::path::Path::new(certificate)
@@ -253,7 +246,6 @@ fn postgres_root_certificate_must_be_a_readable_file() {
 
   let directory = directory.path().to_str().unwrap();
   let error = config(&[
-    ("DB_ENGINE", "postgres"),
     ("DB_HOST", "localhost"),
     ("DB_NAME", "test"),
     ("DB_USER", "test"),

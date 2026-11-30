@@ -1,13 +1,15 @@
-use chrono::{DateTime, Duration, Utc};
+mod common;
+
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use planneriti_server_rust::{
-  config::{DatabaseConfig, PoolConfig},
-  db::Database,
-  db::repositories::admin_session::{AdminSessionRepository, SessionPolicy},
+  db::{
+    Database,
+    repositories::admin_session::{AdminSessionRepository, SessionPolicy},
+  },
   domain::admin::session::NewAdminSession,
 };
 use pretty_assertions::assert_eq;
 use secrecy::{ExposeSecret, SecretString};
-use tempfile::tempdir;
 use uuid::Uuid;
 
 fn policy() -> SessionPolicy {
@@ -20,18 +22,8 @@ fn policy() -> SessionPolicy {
   }
 }
 
-async fn setup() -> (tempfile::TempDir, Database) {
-  let directory = tempdir().unwrap();
-  let config = DatabaseConfig::Sqlite {
-    path: directory.path().join("admin_sessions.db"),
-    pool: PoolConfig {
-      max_connections: 1,
-      ..Default::default()
-    },
-  };
-  let database = Database::connect(&config, true).await.unwrap();
-  database.migrate().await.unwrap();
-  (directory, database)
+async fn setup() -> Database {
+  common::connect_fresh(common::postgres_config()).await
 }
 
 fn new_session(
@@ -51,8 +43,8 @@ fn new_session(
 
 #[tokio::test]
 async fn create_persists_the_provided_session_id() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   let session = new_session("alice", "token-a", now, now);
   let id = session.id;
   database.create(session, &policy()).await.unwrap();
@@ -73,7 +65,7 @@ async fn create_persists_the_provided_session_id() {
 
 #[tokio::test]
 async fn find_valid_returns_none_for_unknown_token() {
-  let (_directory, database) = setup().await;
+  let database = setup().await;
   let found = database
     .find_valid(&SecretString::from("unknown".to_string()), &policy())
     .await
@@ -84,8 +76,8 @@ async fn find_valid_returns_none_for_unknown_token() {
 
 #[tokio::test]
 async fn revoked_session_is_not_valid() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   database
     .create(new_session("alice", "token-a", now, now), &policy())
     .await
@@ -109,8 +101,8 @@ async fn revoked_session_is_not_valid() {
 
 #[tokio::test]
 async fn revoke_only_marks_non_revoked_sessions() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   database
     .create(new_session("alice", "token-a", now, now), &policy())
     .await
@@ -135,8 +127,8 @@ async fn revoke_only_marks_non_revoked_sessions() {
 
 #[tokio::test]
 async fn session_older_than_max_lifetime_is_not_valid() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   let expired = now - policy().max_lifetime - Duration::seconds(1);
   database
     .create(new_session("alice", "token-old", expired, now), &policy())
@@ -153,8 +145,8 @@ async fn session_older_than_max_lifetime_is_not_valid() {
 
 #[tokio::test]
 async fn session_at_exact_max_lifetime_is_not_valid() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   let boundary = now - policy().max_lifetime;
   database
     .create(
@@ -174,8 +166,8 @@ async fn session_at_exact_max_lifetime_is_not_valid() {
 
 #[tokio::test]
 async fn session_just_within_max_lifetime_is_valid() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   let created = now - policy().max_lifetime + Duration::seconds(1);
   database
     .create(new_session("alice", "token-valid", created, now), &policy())
@@ -193,8 +185,8 @@ async fn session_just_within_max_lifetime_is_valid() {
 
 #[tokio::test]
 async fn session_idle_longer_than_idle_timeout_is_not_valid() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   let last_used = now - policy().idle_timeout - Duration::seconds(1);
   database
     .create(
@@ -214,8 +206,8 @@ async fn session_idle_longer_than_idle_timeout_is_not_valid() {
 
 #[tokio::test]
 async fn session_at_exact_idle_timeout_is_not_valid() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   let boundary = now - policy().idle_timeout;
   database
     .create(
@@ -235,8 +227,8 @@ async fn session_at_exact_idle_timeout_is_not_valid() {
 
 #[tokio::test]
 async fn find_valid_updates_last_used_when_stale_beyond_interval() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   let stale = now - Duration::minutes(10);
   database
     .create(new_session("alice", "token-stale", now, stale), &policy())
@@ -255,8 +247,8 @@ async fn find_valid_updates_last_used_when_stale_beyond_interval() {
 
 #[tokio::test]
 async fn find_valid_keeps_last_used_within_update_interval() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   let fresh = now - Duration::minutes(1);
   database
     .create(new_session("alice", "token-fresh", now, fresh), &policy())
@@ -274,8 +266,8 @@ async fn find_valid_keeps_last_used_within_update_interval() {
 
 #[tokio::test]
 async fn delete_expired_removes_only_revoked_sessions_past_retention() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   let old_revoked = now - Duration::days(31);
 
   let mut ids = Vec::new();
@@ -294,11 +286,9 @@ async fn delete_expired_removes_only_revoked_sessions_past_retention() {
     database.revoke(id).await.unwrap();
   }
 
-  let Database::SQLite(pool) = &database else {
-    unreachable!()
-  };
+  let pool = &database.0;
   for id in &ids[..2] {
-    sqlx::query("UPDATE admin_sessions SET revoked_at = ? WHERE id = ?")
+    sqlx::query("UPDATE admin_sessions SET revoked_at = $1 WHERE id = $2")
       .bind(old_revoked)
       .bind(id.to_string())
       .execute(pool)
@@ -319,8 +309,8 @@ async fn delete_expired_removes_only_revoked_sessions_past_retention() {
 
 #[tokio::test]
 async fn delete_expired_purges_non_revoked_expired_sessions() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   // 31 days old: past both max_lifetime (8h) and idle_timeout (30m).
   let old = now - Duration::days(31);
   database
@@ -335,9 +325,7 @@ async fn delete_expired_purges_non_revoked_expired_sessions() {
     .await
     .unwrap();
   assert!(found.is_none());
-  let Database::SQLite(pool) = &database else {
-    unreachable!()
-  };
+  let pool = &database.0;
   // Expired non-revoked sessions are purged, not retained.
   let count: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_sessions")
     .fetch_one(pool)
@@ -349,8 +337,8 @@ async fn delete_expired_purges_non_revoked_expired_sessions() {
 
 #[tokio::test]
 async fn create_revokes_oldest_sessions_when_exceeding_max_active_sessions() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   let mut ids = Vec::new();
   for (index, token) in ["t0", "t1", "t2"].iter().enumerate() {
     let created = now - Duration::seconds(index as i64);
@@ -402,8 +390,8 @@ async fn create_revokes_oldest_sessions_when_exceeding_max_active_sessions() {
 
 #[tokio::test]
 async fn create_within_the_limit_revokes_nothing() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   for (index, token) in ["t0", "t1"].iter().enumerate() {
     let created = now - Duration::seconds(index as i64);
     let revoked = database
@@ -417,8 +405,8 @@ async fn create_within_the_limit_revokes_nothing() {
 
 #[tokio::test]
 async fn create_does_not_count_expired_sessions_against_the_limit() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   // Two idle-expired sessions exist, so they must not force a revocation.
   for index in 0..2 {
     let idle = now - policy().idle_timeout - Duration::seconds(10 - index);
@@ -448,8 +436,8 @@ async fn create_does_not_count_expired_sessions_against_the_limit() {
 
 #[tokio::test]
 async fn sessions_are_scoped_per_username() {
-  let (_directory, database) = setup().await;
-  let now = Utc::now();
+  let database = setup().await;
+  let now = Utc::now().trunc_subsecs(6);
   for (index, username) in ["alice", "bob", "carol", "dave"].iter().enumerate() {
     let created = now - Duration::seconds(index as i64);
     let token = format!("token-{username}");
@@ -464,7 +452,7 @@ async fn sessions_are_scoped_per_username() {
 
 #[tokio::test]
 async fn delete_expired_with_no_sessions_is_a_noop() {
-  let (_directory, database) = setup().await;
+  let database = setup().await;
   database.delete_expired(&policy()).await.unwrap();
   database.close().await;
 }
