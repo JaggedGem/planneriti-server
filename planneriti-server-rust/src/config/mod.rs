@@ -1,3 +1,4 @@
+mod common;
 mod database;
 mod env;
 mod http;
@@ -5,14 +6,15 @@ mod http;
 use anyhow::{Result, bail, ensure};
 use chrono::Duration;
 use dotenvy::{dotenv, from_path};
-use duration_str::parse_chrono;
 use env::Environment;
 use secrecy::SecretString;
 use std::{io::ErrorKind, net::IpAddr, path::Path};
 
 pub use database::{DatabaseConfig, PoolConfig, PostgresTls};
-pub use http::HttpConfig;
 pub(crate) use http::authority_host;
+pub use http::{HttpConfig, RateLimit, RateLimitPolicy};
+
+use crate::config::common::required_duration;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -161,15 +163,6 @@ impl Config {
       },
     })
   }
-}
-
-/// Reads a required variable and parses it as a human-readable duration such as
-/// `30m`, `8h` or `30d`. The offending value is never echoed in the error.
-fn required_duration(env: &Environment<'_>, name: &str) -> Result<Duration> {
-  let value = env.required(name)?;
-
-  parse_chrono(&value)
-    .map_err(|_| anyhow::anyhow!("Invalid {name}: expected a duration such as 30m, 8h or 30d"))
 }
 
 #[cfg(test)]

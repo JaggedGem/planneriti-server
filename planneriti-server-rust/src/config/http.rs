@@ -1,9 +1,26 @@
-use std::net::IpAddr;
+use std::{net::IpAddr, num::NonZeroU32};
 
 use anyhow::{Result, ensure};
 use axum::http::{HeaderValue, uri::Authority};
+use chrono::Duration;
+
+use crate::config::common::required_duration;
 
 use super::env::Environment;
+
+#[derive(Debug, Clone)]
+pub struct RateLimit {
+  pub burst: NonZeroU32,
+  pub replenish: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub struct RateLimitPolicy {
+  pub general: RateLimit,
+  pub admin_auth: RateLimit,
+  pub admin_session: RateLimit,
+  pub expensive: RateLimit,
+}
 
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
@@ -14,6 +31,7 @@ pub struct HttpConfig {
   pub frontend_origin: Option<HeaderValue>,
   pub request_timeout_secs: u64,
   pub max_body_bytes: usize,
+  pub rate_limits: RateLimitPolicy,
 }
 
 // Host patterns intentionally exclude ports, userinfo, paths and bare wildcards.
@@ -57,6 +75,28 @@ pub(crate) fn authority_host(authority: &Authority) -> Option<String> {
 }
 
 impl HttpConfig {
+  fn read_rate_limit(env: &Environment<'_>, r#type: &str, default_burst: u32) -> Result<RateLimit> {
+    let burst: NonZeroU32 = env
+      .parse_or(&format!("RATE_LIMIT_{}_BURST", r#type), default_burst)?
+      .try_into()?;
+    let replenish: Duration = required_duration(env, &format!("RATE_LIMIT_{}_REPLENISH", r#type))?;
+    Ok(RateLimit { burst, replenish })
+  }
+
+  fn read_rate_limit_policy(env: &Environment<'_>) -> Result<RateLimitPolicy> {
+    let general = Self::read_rate_limit(env, "GENERAL", 60)?;
+    let admin_auth = Self::read_rate_limit(env, "ADMIN_AUTH", 60)?;
+    let admin_session = Self::read_rate_limit(env, "ADMIN_SESSION", 60)?;
+    let expensive = Self::read_rate_limit(env, "EXPENSIVE", 60)?;
+
+    Ok(RateLimitPolicy {
+      general,
+      admin_auth,
+      admin_session,
+      expensive,
+    })
+  }
+
   pub(super) fn read(env: &Environment<'_>, production: bool) -> Result<Self> {
     let mut allowed_hosts = env.list("ALLOWED_HOSTS")?;
     ensure!(
@@ -109,11 +149,13 @@ impl HttpConfig {
       (1..=16 * 1024 * 1024).contains(&max_body_bytes),
       "HTTP_MAX_BODY_BYTES must be between 1 and 16777216 bytes"
     );
+    let rate_limits = Self::read_rate_limit_policy(env)?;
     Ok(Self {
       allowed_hosts,
       frontend_origin,
       request_timeout_secs,
       max_body_bytes,
+      rate_limits,
     })
   }
 }

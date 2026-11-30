@@ -1,12 +1,12 @@
 #![allow(dead_code)] // shared fixture; not every test binary uses every helper
 
-use std::sync::Arc;
+use std::{num::NonZeroU32, sync::Arc};
 
 use chrono::Duration;
 use planneriti_server_rust::{
   config::{
     AdminAuthConfig, AdminConfig, AdminSessionConfig, Config, DatabaseConfig, HttpConfig,
-    PoolConfig, SecurityConfig, ServerConfig,
+    PoolConfig, RateLimit, RateLimitPolicy, SecurityConfig, ServerConfig,
   },
   db::Database,
   http::AppState,
@@ -44,6 +44,24 @@ pub fn config() -> Config {
       frontend_origin: Some("https://app.example.com".parse().unwrap()),
       request_timeout_secs: 1,
       max_body_bytes: 1024,
+      rate_limits: RateLimitPolicy {
+        general: RateLimit {
+          burst: NonZeroU32::try_from(60).unwrap(),
+          replenish: Duration::seconds(1),
+        },
+        admin_auth: RateLimit {
+          burst: NonZeroU32::try_from(5).unwrap(),
+          replenish: Duration::seconds(12),
+        },
+        admin_session: RateLimit {
+          burst: NonZeroU32::try_from(20).unwrap(),
+          replenish: Duration::seconds(3),
+        },
+        expensive: RateLimit {
+          burst: NonZeroU32::try_from(5).unwrap(),
+          replenish: Duration::seconds(12),
+        },
+      },
     },
     schedule_expiry_ms: 5 * 60 * 1000,
     admin: AdminConfig {

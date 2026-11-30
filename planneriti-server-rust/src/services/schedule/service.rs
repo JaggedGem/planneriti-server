@@ -352,6 +352,8 @@ impl ScheduleService {
 
 #[cfg(test)]
 mod tests {
+  use std::num::NonZeroU32;
+
   use chrono::{Duration, NaiveTime, TimeDelta, Utc};
   use pretty_assertions::assert_eq;
   use tokio::{
@@ -363,7 +365,7 @@ mod tests {
   use crate::{
     config::{
       AdminAuthConfig, AdminConfig, AdminSessionConfig, Config, DatabaseConfig, HttpConfig,
-      PoolConfig, SecurityConfig, ServerConfig,
+      PoolConfig, RateLimit, RateLimitPolicy, SecurityConfig, ServerConfig,
     },
     db::repositories::default_schedule::ScheduleRepository,
     domain::error::DomainError,
@@ -391,6 +393,24 @@ mod tests {
         frontend_origin: None,
         request_timeout_secs: 1,
         max_body_bytes: 1024,
+        rate_limits: RateLimitPolicy {
+          general: RateLimit {
+            burst: NonZeroU32::try_from(60).unwrap(),
+            replenish: Duration::seconds(1),
+          },
+          admin_auth: RateLimit {
+            burst: NonZeroU32::try_from(5).unwrap(),
+            replenish: Duration::seconds(12),
+          },
+          admin_session: RateLimit {
+            burst: NonZeroU32::try_from(20).unwrap(),
+            replenish: Duration::seconds(3),
+          },
+          expensive: RateLimit {
+            burst: NonZeroU32::try_from(5).unwrap(),
+            replenish: Duration::seconds(12),
+          },
+        },
       },
       schedule_expiry_ms: expiry_ms,
       admin: AdminConfig {
