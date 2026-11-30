@@ -5,29 +5,28 @@ mod public;
 mod schedule;
 
 use axum::Router;
-use axum::extract::FromRef;
+use axum_governor::GovernorLayer;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use crate::config::Config;
-use crate::db::Database;
 use crate::http::AppState;
 use crate::services::admin::AdminAuthService;
-use crate::services::schedule::ScheduleService;
 pub use handlers::not_found;
 
-pub fn public_router<S>() -> Router<S>
-where
-  S: Clone + Send + Sync + 'static,
-  Database: FromRef<S>,
-  Arc<ScheduleService>: FromRef<S>,
-{
-  public::router()
+pub fn public_router(general: GovernorLayer<IpAddr>) -> Router<AppState> {
+  public::router(general)
 }
 
-pub fn protected_router() -> Router<AppState> {
-  protected::router()
+pub fn protected_router(expensive: GovernorLayer<IpAddr>) -> Router<AppState> {
+  protected::router(expensive)
 }
 
-pub fn admin_router(admin: Arc<AdminAuthService>, config: Arc<Config>) -> Router<AppState> {
-  admin::router(admin, config)
+pub fn admin_router(
+  admin: Arc<AdminAuthService>,
+  config: Arc<Config>,
+  admin_auth: GovernorLayer<IpAddr>,
+  admin_session: GovernorLayer<IpAddr>,
+) -> Router<AppState> {
+  admin::router(admin, config, admin_auth, admin_session)
 }

@@ -1,6 +1,7 @@
 mod admin_auth;
 mod api_key;
 mod origin;
+pub mod rate_limit;
 mod request_id;
 
 pub use admin_auth::apply_admin_auth;

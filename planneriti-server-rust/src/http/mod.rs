@@ -10,6 +10,7 @@ use axum::extract::FromRef;
 
 use crate::db::Database;
 use crate::http::middleware::apply_api_key_auth;
+use crate::http::middleware::rate_limit::RateLimitLayers;
 use crate::http::routes::{admin_router, protected_router, public_router};
 use crate::services::admin::AdminAuthService;
 use crate::services::schedule::ScheduleService;
@@ -25,14 +26,24 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router<()> {
-  let public_router = public_router();
+  let rate_limits = RateLimitLayers::new(&state.config.http.rate_limits);
+
+  let public_router = public_router(rate_limits.general.clone());
 
   // The API key guards server-to-server traffic only. Admin routes are
   // browser-facing and rely on session cookies plus the trusted-origin policy,
   // so they must not inherit the API key requirement.
-  let protected_router = apply_api_key_auth(protected_router(), state.config.clone());
+  let protected_router = apply_api_key_auth(
+    protected_router(rate_limits.expensive.clone()),
+    state.config.clone(),
+  );
 
-  let admin_router = admin_router(state.admin.clone(), state.config.clone());
+  let admin_router = admin_router(
+    state.admin.clone(),
+    state.config.clone(),
+    rate_limits.admin_auth.clone(),
+    rate_limits.admin_session.clone(),
+  );
 
   let merged_router = public_router
     .merge(protected_router)
