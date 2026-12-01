@@ -34,10 +34,10 @@ pub fn router(
     Router::<AppState>::new()
       .route("/session", get(get_session))
       .route("/logout", post(logout))
-      .layer(admin_session.session_id),
+      .layer(admin_session.ip),
     admin,
   )
-  .layer(admin_session.ip);
+  .layer(admin_session.session_id);
 
   apply_origin_policy(public_router.merge(protected_router), config)
 }
