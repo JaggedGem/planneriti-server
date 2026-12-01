@@ -1,6 +1,9 @@
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 
-use crate::domain::schedule::period::ScheduleSyncState;
+use crate::domain::schedule::{
+  PeriodId,
+  period::{OverrideMode, OverrideSource, SchedulePeriod, ScheduleSyncState},
+};
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct DateOverrideRow {
@@ -14,8 +17,8 @@ pub struct DateOverrideRow {
   pub is_active: bool,
   pub source: String,
   pub updated_by: Option<String>,
-  pub created_at: NaiveDateTime,
-  pub updated_at: NaiveDateTime,
+  pub created_at: DateTime<Utc>,
+  pub updated_at: DateTime<Utc>,
 
   pub total: i64,
 }
@@ -116,6 +119,20 @@ pub enum SortDirection {
   Asc,
   #[default]
   Desc,
+}
+
+pub struct NewDateOverride {
+  pub date: NaiveDate,
+  pub mode: OverrideMode,
+  pub reason: String,
+  pub replace_weekday: Option<String>,
+  pub recover_from_date: Option<NaiveDate>,
+  pub is_active: bool,
+  pub source: OverrideSource,
+  pub updated_by: Option<String>,
+
+  pub periods: Vec<SchedulePeriod>,
+  pub removals: Vec<PeriodId>,
 }
 
 #[cfg(test)]

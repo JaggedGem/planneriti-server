@@ -9,17 +9,36 @@ use crate::{
     Database, DatabaseResult,
     models::schedule::{
       DateOverrideFilters, DateOverridePeriodsRow, DateOverrideRemovedPeriodsRow, DateOverrideRow,
-      DateOverrideSortField, DateOverrideSorting, Pagination, SortDirection,
+      DateOverrideSortField, DateOverrideSorting, NewDateOverride, Pagination, SortDirection,
     },
   },
   domain::{
     error::DomainError,
     schedule::{
-      PeriodId,
-      period::{DateOverride, SchedulePeriod},
+      OverrideId, PeriodId,
+      period::{DateOverride, OverrideMode, OverrideSource, SchedulePeriod},
     },
   },
 };
+
+pub trait DateOverrideRepository {
+  fn list(
+    &self,
+    filters: &DateOverrideFilters,
+    pagination: &Pagination,
+    sorting: &DateOverrideSorting,
+  ) -> impl Future<Output = DatabaseResult<PaginatedResult<DateOverride>>> + Send;
+
+  fn find_by_date(
+    &self,
+    date: NaiveDate,
+  ) -> impl Future<Output = DatabaseResult<Option<DateOverride>>> + Send;
+
+  fn create(
+    &self,
+    override_: NewDateOverride,
+  ) -> impl Future<Output = DatabaseResult<DateOverride>>;
+}
 
 #[derive(Default)]
 struct OverrideDetails {
@@ -137,19 +156,6 @@ fn apply_filters(query: &mut QueryBuilder<Postgres>, filters: &DateOverrideFilte
       .push_bind(format!("%{search}%"));
   }
 }
-pub trait DateOverrideRepository {
-  fn list(
-    &self,
-    filters: &DateOverrideFilters,
-    pagination: &Pagination,
-    sorting: &DateOverrideSorting,
-  ) -> impl Future<Output = DatabaseResult<PaginatedResult<DateOverride>>> + Send;
-
-  fn find_by_date(
-    &self,
-    date: NaiveDate,
-  ) -> impl Future<Output = DatabaseResult<Option<DateOverride>>> + Send;
-}
 
 impl DateOverrideRepository for Database {
   async fn list(
@@ -242,5 +248,99 @@ impl DateOverrideRepository for Database {
     let mut details = load_override_details(self, &[row.id]).await?;
     let row_details = details.remove(&row.id).unwrap_or_default();
     Ok(Some(build_date_override(row, row_details)?))
+  }
+
+  async fn create(&self, r#override: NewDateOverride) -> DatabaseResult<DateOverride> {
+    let NewDateOverride {
+      date,
+      mode,
+      reason,
+      replace_weekday,
+      recover_from_date,
+      is_active,
+      source,
+      updated_by,
+      periods,
+      removals,
+    } = r#override;
+
+    let mut tx = self.0.begin().await?;
+
+    let id = sqlx::query_scalar::<_, i64>(
+      r#"
+      INSERT INTO date_overrides (
+        date, mode, reason, replace_weekday, recover_from_date,
+        is_active, source, updated_by
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id
+      "#,
+    )
+    .bind(date)
+    .bind(match mode {
+      OverrideMode::Empty => "empty",
+      OverrideMode::Modify => "modify",
+      OverrideMode::Replace => "replace",
+    })
+    .bind(reason.clone())
+    .bind(replace_weekday)
+    .bind(recover_from_date)
+    .bind(is_active)
+    .bind(match source {
+      OverrideSource::Import => "import",
+      OverrideSource::Manual => "manual",
+      OverrideSource::Ocr => "ocr",
+    })
+    .bind(updated_by)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if !periods.is_empty() {
+      let mut query = QueryBuilder::<Postgres>::new(
+        r#"
+      INSERT INTO date_override_periods (
+        override_id, period_index, start_time, end_time
+      )
+      "#,
+      );
+
+      query.push_values(periods.clone(), |mut row, period| {
+        row
+          .push_bind(id)
+          .push_bind(i32::from(period.id.0))
+          .push_bind(period.start_time)
+          .push_bind(period.end_time);
+      });
+
+      query.build().execute(&mut *tx).await?;
+    }
+
+    if !removals.is_empty() {
+      let mut query = QueryBuilder::<Postgres>::new(
+        r#"
+      INSERT INTO date_override_removed_periods (
+        override_id, period_index
+      )
+      "#,
+      );
+
+      query.push_values(removals.clone(), |mut row, period_id| {
+        row.push_bind(id).push_bind(i32::from(period_id.0));
+      });
+
+      query.build().execute(&mut *tx).await?;
+    }
+
+    tx.commit().await?;
+
+    Ok(DateOverride {
+      id: OverrideId::new(id),
+      date,
+      mode,
+      reason,
+      is_active,
+      source,
+      periods,
+      removals,
+    })
   }
 }

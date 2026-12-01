@@ -64,6 +64,42 @@ async fn postgres_migrations_create_all_application_tables() {
   .unwrap();
   assert!(columns.iter().any(|column| column == "recover_from_date"));
 
+  let override_schema: (bool, bool, bool) = sqlx::query_as(
+    r#"
+    SELECT
+      (SELECT COUNT(*) = 4
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name IN (
+           'date_overrides',
+           'date_override_periods',
+           'date_override_removed_periods'
+         )
+         AND column_name IN ('created_at', 'updated_at')
+         AND is_nullable = 'NO'
+         AND data_type = 'timestamp with time zone'
+         AND column_default IS NOT NULL),
+      (SELECT COUNT(*) = 4
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name IN ('date_override_periods', 'date_override_removed_periods')
+         AND column_name IN ('override_id', 'period_index')
+         AND is_nullable = 'NO'),
+      (SELECT COUNT(*) = 2
+       FROM pg_constraint
+       WHERE conrelid IN (
+         'date_override_periods'::regclass,
+         'date_override_removed_periods'::regclass
+       )
+         AND contype = 'u'
+         AND pg_get_constraintdef(oid) = 'UNIQUE (override_id, period_index)')
+    "#,
+  )
+  .fetch_one(pool)
+  .await
+  .unwrap();
+  assert_eq!(override_schema, (true, true, true));
+
   // Migrations must be idempotent.
   database.migrate().await.unwrap();
   database.close().await;
