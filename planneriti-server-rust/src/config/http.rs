@@ -81,11 +81,11 @@ pub(crate) fn authority_host(authority: &Authority) -> Option<String> {
 }
 
 impl HttpConfig {
-  fn read_rate_limit(env: &Environment<'_>, r#type: &str, default_burst: u32) -> Result<RateLimit> {
+  fn read_rate_limit(env: &Environment<'_>, type_: &str, default_burst: u32) -> Result<RateLimit> {
     let burst: NonZeroU32 = env
-      .parse_or(&format!("RATE_LIMIT_{}_BURST", r#type), default_burst)?
+      .parse_or(&format!("RATE_LIMIT_{}_BURST", type_), default_burst)?
       .try_into()?;
-    let replenish: Duration = required_duration(env, &format!("RATE_LIMIT_{}_REPLENISH", r#type))?;
+    let replenish: Duration = required_duration(env, &format!("RATE_LIMIT_{}_REPLENISH", type_))?;
     Ok(RateLimit { burst, replenish })
   }
 

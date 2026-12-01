@@ -16,7 +16,8 @@ pub struct ByDateResponse {
   pub date: NaiveDate,
   pub weekday: Weekday,
   pub periods: Vec<SchedulePeriod>,
-  pub r#override: Option<OverrideResponse>,
+  #[serde(rename = "override")]
+  pub override_: Option<OverrideResponse>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -55,7 +56,7 @@ mod tests {
       date: NaiveDate::from_ymd_opt(2026, 3, 18).unwrap(),
       weekday: Weekday::Wed,
       periods: vec![period()],
-      r#override: Some(OverrideResponse {
+      override_: Some(OverrideResponse {
         id: 7,
         mode: OverrideMode::Modify,
         reason: "Exam period".into(),
@@ -87,7 +88,7 @@ mod tests {
   #[test]
   fn serializes_week_responses_and_missing_override() {
     let day = ByDateResponse {
-      r#override: None,
+      override_: None,
       ..day()
     };
     let value =

@@ -250,7 +250,7 @@ impl DateOverrideRepository for Database {
     Ok(Some(build_date_override(row, row_details)?))
   }
 
-  async fn create(&self, r#override: NewDateOverride) -> DatabaseResult<DateOverride> {
+  async fn create(&self, override_: NewDateOverride) -> DatabaseResult<DateOverride> {
     let NewDateOverride {
       date,
       mode,
@@ -262,7 +262,7 @@ impl DateOverrideRepository for Database {
       updated_by,
       periods,
       removals,
-    } = r#override;
+    } = override_;
 
     let mut tx = self.0.begin().await?;
 

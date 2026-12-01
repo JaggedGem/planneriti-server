@@ -121,7 +121,7 @@ mod tests {
       date: date(),
       weekday: date().weekday(),
       periods,
-      r#override: None,
+      override_: None,
     }
   }
 

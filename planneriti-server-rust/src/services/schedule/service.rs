@@ -264,14 +264,14 @@ impl ScheduleService {
       });
     }
 
-    let r#override = match self.db.find_by_date(date).await {
+    let override_ = match self.db.find_by_date(date).await {
       Ok(val) => val,
       Err(error) => return Err(error.into()),
     };
 
-    match r#override {
+    match override_ {
       Some(val) if val.is_active => {
-        let r#override = OverrideResponse {
+        let override_ = OverrideResponse {
           id: val.id.0,
           mode: val.mode,
           reason: val.reason,
@@ -292,7 +292,7 @@ impl ScheduleService {
 
         let response = ByDateResponse {
           date,
-          r#override: Some(r#override),
+          override_: Some(override_),
           periods,
           weekday: date.weekday(),
         };
@@ -316,7 +316,7 @@ impl ScheduleService {
           date,
           weekday: date.weekday(),
           periods,
-          r#override: None,
+          override_: None,
         };
 
         let etag = match self.cache.insert_base(date, response.clone()).await {
