@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, Utc};
 use sqlx::{Postgres, QueryBuilder};
 
 use crate::{
@@ -10,13 +10,15 @@ use crate::{
     models::schedule::{
       DateOverrideFilters, DateOverridePeriodsRow, DateOverrideRemovedPeriodsRow, DateOverrideRow,
       DateOverrideSortField, DateOverrideSorting, NewDateOverride, Pagination, SortDirection,
+      UpdateDateOverride,
+      UpdateValue::{self, Update},
     },
   },
   domain::{
     error::DomainError,
     schedule::{
       OverrideId, PeriodId,
-      period::{DateOverride, OverrideMode, OverrideSource, SchedulePeriod},
+      period::{DateOverride, SchedulePeriod},
     },
   },
 };
@@ -38,6 +40,12 @@ pub trait DateOverrideRepository {
     &self,
     override_: NewDateOverride,
   ) -> impl Future<Output = DatabaseResult<DateOverride>>;
+
+  fn update(
+    &self,
+    id: OverrideId,
+    update: UpdateDateOverride,
+  ) -> impl Future<Output = DatabaseResult<Option<DateOverride>>>;
 }
 
 #[derive(Default)]
@@ -155,6 +163,25 @@ fn apply_filters(query: &mut QueryBuilder<Postgres>, filters: &DateOverrideFilte
       .push(" AND reason ILIKE ")
       .push_bind(format!("%{search}%"));
   }
+}
+
+fn add_update<T>(
+  query: &mut sqlx::query_builder::Separated<'_, sqlx::Postgres, &str>,
+  column: &str,
+  value: UpdateValue<T>,
+) -> bool
+where
+  T: 'static + sqlx::Encode<'static, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send,
+{
+  if let Update(value) = value {
+    query
+      .push(format!(" {column} = "))
+      .push_bind_unseparated(value);
+
+    return true;
+  }
+
+  false
 }
 
 impl DateOverrideRepository for Database {
@@ -276,20 +303,12 @@ impl DateOverrideRepository for Database {
       "#,
     )
     .bind(date)
-    .bind(match mode {
-      OverrideMode::Empty => "empty",
-      OverrideMode::Modify => "modify",
-      OverrideMode::Replace => "replace",
-    })
+    .bind(mode.to_string())
     .bind(reason.clone())
     .bind(replace_weekday)
     .bind(recover_from_date)
     .bind(is_active)
-    .bind(match source {
-      OverrideSource::Import => "import",
-      OverrideSource::Manual => "manual",
-      OverrideSource::Ocr => "ocr",
-    })
+    .bind(source.to_string())
     .bind(updated_by)
     .fetch_one(&mut *tx)
     .await?;
@@ -342,5 +361,137 @@ impl DateOverrideRepository for Database {
       periods,
       removals,
     })
+  }
+
+  async fn update(
+    &self,
+    id: OverrideId,
+    update: UpdateDateOverride,
+  ) -> DatabaseResult<Option<DateOverride>> {
+    let now = Utc::now();
+
+    let UpdateDateOverride {
+      mode,
+      reason,
+      replace_weekday,
+      recover_from_date,
+      is_active,
+      source,
+      updated_by,
+      periods,
+      removals,
+    } = update;
+
+    let mut tx = self.0.begin().await?;
+
+    let exists = sqlx::query_scalar::<_, i64>("SELECT id FROM date_overrides WHERE id = $1")
+      .bind(id.0)
+      .fetch_optional(&mut *tx)
+      .await?;
+
+    if exists.is_none() {
+      tx.rollback().await?;
+      return Ok(None);
+    }
+
+    let mut query = QueryBuilder::<Postgres>::new(
+      r#"
+      UPDATE date_overrides
+      SET
+      "#,
+    );
+
+    let mut separated = query.separated(",");
+    let mut has_updates = false;
+
+    has_updates =
+      has_updates || add_update(&mut separated, "mode", mode.map(|val| val.to_string()));
+    has_updates = has_updates || add_update(&mut separated, "reason", reason);
+    has_updates = has_updates || add_update(&mut separated, "replace_weekday", replace_weekday);
+    has_updates = has_updates || add_update(&mut separated, "recover_from_date", recover_from_date);
+    has_updates = has_updates || add_update(&mut separated, "is_active", is_active);
+    has_updates =
+      has_updates || add_update(&mut separated, "source", source.map(|val| val.to_string()));
+    has_updates = has_updates || add_update(&mut separated, "updated_by", updated_by);
+    has_updates = has_updates || add_update(&mut separated, "updated_at", Update(now));
+
+    query.push(" WHERE id = ").push_bind(id.0);
+
+    if has_updates {
+      query.build().execute(&mut *tx).await?;
+    }
+
+    if let Update(periods) = periods {
+      sqlx::query("DELETE FROM date_override_periods WHERE override_id = $1")
+        .bind(id.0)
+        .execute(&mut *tx)
+        .await?;
+
+      if !periods.is_empty() {
+        let mut query = QueryBuilder::<Postgres>::new(
+          r#"
+          INSERT INTO date_override_periods (
+            override_id, period_index, start_time, end_time
+          )
+          "#,
+        );
+
+        query.push_values(periods, |mut row, period| {
+          row
+            .push_bind(id.0)
+            .push_bind(i32::from(period.id.0))
+            .push_bind(period.start_time)
+            .push_bind(period.end_time);
+        });
+
+        query.build().execute(&mut *tx).await?;
+      }
+    }
+
+    if let Update(removals) = removals {
+      sqlx::query("DELETE FROM date_override_removed_periods WHERE override_id = $1")
+        .bind(id.0)
+        .execute(&mut *tx)
+        .await?;
+
+      if !removals.is_empty() {
+        let mut query = QueryBuilder::<Postgres>::new(
+          r#"
+          INSERT INTO date_override_removed_periods (
+            override_id, period_index
+          )
+          "#,
+        );
+
+        query.push_values(removals, |mut row, period_id| {
+          row.push_bind(id.0).push_bind(i32::from(period_id.0));
+        });
+
+        query.build().execute(&mut *tx).await?;
+      }
+    }
+
+    tx.commit().await?;
+
+    let row: Option<DateOverrideRow> = sqlx::query_as(
+      r#"
+      SELECT id, date, mode, reason, replace_weekday, recover_from_date,
+             is_active, source, updated_by, created_at, updated_at,
+             0::bigint AS total
+      FROM date_overrides
+      WHERE id = $1
+      "#,
+    )
+    .bind(id.0)
+    .fetch_optional(&self.0)
+    .await?;
+
+    let Some(row) = row else {
+      return Ok(None);
+    };
+
+    let mut details = load_override_details(self, &[row.id]).await?;
+    let row_details = details.remove(&row.id).unwrap_or_default();
+    Ok(Some(build_date_override(row, row_details)?))
   }
 }

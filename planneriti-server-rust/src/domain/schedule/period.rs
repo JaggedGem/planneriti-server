@@ -54,6 +54,16 @@ impl TryFrom<String> for OverrideSource {
   }
 }
 
+impl std::fmt::Display for OverrideSource {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::Import => "import",
+      Self::Manual => "manual",
+      Self::Ocr => "ocr",
+    })
+  }
+}
+
 pub struct DateOverride {
   pub id: OverrideId,
   pub date: NaiveDate,
@@ -121,6 +131,16 @@ impl TryFrom<String> for OverrideMode {
     } else {
       Err(DomainError::InvalidOverrideMode)
     }
+  }
+}
+
+impl std::fmt::Display for OverrideMode {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::Empty => "empty",
+      Self::Modify => "modify",
+      Self::Replace => "replace",
+    })
   }
 }
 
