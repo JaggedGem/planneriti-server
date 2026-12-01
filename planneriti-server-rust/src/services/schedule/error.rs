@@ -25,6 +25,26 @@ impl From<DatabaseError> for ScheduleServiceError {
   }
 }
 
+pub type DateOverrideServiceResult<T> = Result<T, DateOverrideServiceError>;
+
+#[derive(Debug, Error)]
+pub enum DateOverrideServiceError {
+  #[error("Database operation failed")]
+  Database(DatabaseError),
+
+  #[error("Response to domain conversion failed")]
+  Domain(#[from] DomainError),
+}
+
+impl From<DatabaseError> for DateOverrideServiceError {
+  fn from(error: DatabaseError) -> Self {
+    match error {
+      DatabaseError::Domain(error) => Self::Domain(error),
+      error => Self::Database(error),
+    }
+  }
+}
+
 pub type ScheduleServiceResult<T> = Result<T, ScheduleServiceError>;
 
 #[cfg(test)]

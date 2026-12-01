@@ -1,6 +1,6 @@
 mod common;
 
-use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound, Utc};
+use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound, Utc, Weekday};
 use pgtemp::PgTempDB;
 use planneriti_server_rust::{
   config::{DatabaseConfig, PoolConfig, PostgresTls},
@@ -14,11 +14,13 @@ use planneriti_server_rust::{
       default_schedule::ScheduleRepository,
       document::{ExamThesisDocumentsRepository, HistoricDocumentInput},
       encrypted_data::EncryptedDataRepository,
-      schedule::DateOverrideRepository,
+      schedule::{ActiveUpdate, DateOverrideRepository},
       user::UserRepository,
     },
   },
   domain::schedule::{OverrideId, PeriodId, period::SchedulePeriod},
+  http::dto::schedule::ByDateResponse,
+  services::schedule::{DateOverrideService, cache::ScheduleCache},
 };
 use pretty_assertions::assert_eq;
 use sqlx::Executor;
@@ -849,6 +851,199 @@ async fn date_override_repository_updates_periods_and_removals() {
     .await
     .unwrap();
   assert!(missing.is_none());
+
+  state.database.close().await;
+}
+
+#[tokio::test]
+async fn date_override_mutations_return_affected_dates() {
+  let (state, _pg) = common::state().await;
+  let pool = &state.database.0;
+  let first = insert_override(pool, "2026-03-01", "modify", "", "manual", true).await;
+  let second = insert_override(pool, "2026-03-02", "modify", "", "manual", true).await;
+  let third = insert_override(pool, "2026-03-03", "modify", "", "manual", true).await;
+
+  assert_eq!(
+    state
+      .database
+      .delete(OverrideId::new(i64::MAX))
+      .await
+      .unwrap(),
+    None
+  );
+  assert_eq!(
+    state.database.delete(OverrideId::new(first)).await.unwrap(),
+    Some(NaiveDate::from_ymd_opt(2026, 3, 1).unwrap())
+  );
+
+  let mut deleted_dates = state
+    .database
+    .bulk_delete(&[OverrideId::new(second), OverrideId::new(i64::MAX)])
+    .await
+    .unwrap();
+  deleted_dates.sort_unstable();
+  assert_eq!(
+    deleted_dates,
+    [NaiveDate::from_ymd_opt(2026, 3, 2).unwrap()]
+  );
+  assert!(state.database.bulk_delete(&[]).await.unwrap().is_empty());
+
+  let mut updated_dates = state
+    .database
+    .bulk_update_active(&[
+      ActiveUpdate {
+        id: OverrideId::new(third),
+        is_active: true,
+      },
+      ActiveUpdate {
+        id: OverrideId::new(third),
+        is_active: false,
+      },
+      ActiveUpdate {
+        id: OverrideId::new(i64::MAX),
+        is_active: false,
+      },
+    ])
+    .await
+    .unwrap();
+  updated_dates.sort_unstable();
+  assert_eq!(
+    updated_dates,
+    [NaiveDate::from_ymd_opt(2026, 3, 3).unwrap()]
+  );
+
+  let active: bool = sqlx::query_scalar("SELECT is_active FROM date_overrides WHERE id = $1")
+    .bind(third)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+  assert!(!active);
+  assert!(
+    state
+      .database
+      .bulk_update_active(&[])
+      .await
+      .unwrap()
+      .is_empty()
+  );
+
+  state.database.close().await;
+}
+
+#[tokio::test]
+async fn date_override_service_uses_filtered_pagination_and_invalidates_deleted_dates() {
+  let (state, _pg) = common::state().await;
+  let pool = &state.database.0;
+  sqlx::query(
+    r#"
+    INSERT INTO date_overrides (date, mode, reason, source, is_active)
+    SELECT DATE '2026-01-01' + day_offset, 'modify', '', 'manual', TRUE
+    FROM generate_series(0, 100) AS dates(day_offset)
+    "#,
+  )
+  .execute(pool)
+  .await
+  .unwrap();
+  insert_override(pool, "2026-04-12", "modify", "", "manual", false).await;
+
+  let cache = ScheduleCache::new();
+  let deleted_date = NaiveDate::from_ymd_opt(2026, 4, 12).unwrap();
+  cache
+    .insert_base(
+      deleted_date,
+      ByDateResponse {
+        date: deleted_date,
+        weekday: Weekday::Sun,
+        periods: Vec::new(),
+        override_: None,
+      },
+    )
+    .await
+    .unwrap();
+
+  let service = DateOverrideService::new(state.database.clone(), cache.clone());
+  let overrides = service
+    .get_for_date_range(
+      NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+      NaiveDate::from_ymd_opt(2026, 4, 11).unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(overrides.len(), 101);
+  assert!(overrides.windows(2).all(|pair| pair[0].date < pair[1].date));
+
+  let deleted_id: i64 = sqlx::query_scalar("SELECT id FROM date_overrides WHERE date = $1")
+    .bind(deleted_date)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+  assert!(service.delete(OverrideId::new(deleted_id)).await.unwrap());
+  assert!(cache.get_base(deleted_date).await.is_none());
+  assert!(!service.delete(OverrideId::new(i64::MAX)).await.unwrap());
+
+  let bulk_dates = [
+    NaiveDate::from_ymd_opt(2026, 4, 13).unwrap(),
+    NaiveDate::from_ymd_opt(2026, 4, 14).unwrap(),
+  ];
+  let bulk_ids = vec![
+    insert_override(pool, "2026-04-13", "modify", "", "manual", true).await,
+    insert_override(pool, "2026-04-14", "modify", "", "manual", true).await,
+  ];
+  for date in bulk_dates {
+    cache
+      .insert_base(
+        date,
+        ByDateResponse {
+          date,
+          weekday: Weekday::Mon,
+          periods: Vec::new(),
+          override_: None,
+        },
+      )
+      .await
+      .unwrap();
+  }
+  assert_eq!(
+    service
+      .bulk_delete(
+        &bulk_ids
+          .into_iter()
+          .map(OverrideId::new)
+          .collect::<Vec<_>>(),
+      )
+      .await
+      .unwrap(),
+    2
+  );
+  for date in bulk_dates {
+    assert!(cache.get_base(date).await.is_none());
+  }
+
+  let active_date = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
+  let active_id = insert_override(pool, "2026-04-15", "modify", "", "manual", true).await;
+  cache
+    .insert_base(
+      active_date,
+      ByDateResponse {
+        date: active_date,
+        weekday: Weekday::Wed,
+        periods: Vec::new(),
+        override_: None,
+      },
+    )
+    .await
+    .unwrap();
+  assert_eq!(
+    service
+      .bulk_update_active(&[ActiveUpdate {
+        id: OverrideId::new(active_id),
+        is_active: false,
+      }])
+      .await
+      .unwrap(),
+    1
+  );
+  assert!(cache.get_base(active_date).await.is_none());
 
   state.database.close().await;
 }

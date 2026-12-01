@@ -1,3 +1,4 @@
+use std::num::TryFromIntError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -31,6 +32,12 @@ pub enum DomainError {
 
   #[error("The total rows number parsed is invalid")]
   InvalidTotalNumber,
+
+  #[error("Failed to convert the number from a type to another")]
+  InvalidNumberConversion {
+    #[source]
+    source: TryFromIntError,
+  },
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

@@ -1,0 +1,175 @@
+use chrono::NaiveDate;
+
+use crate::{
+  common::PaginatedResult,
+  db::{
+    Database,
+    models::schedule::{
+      DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, Pagination, SortDirection,
+    },
+    repositories::schedule::{ActiveUpdate, DateOverrideRepository},
+  },
+  domain::{
+    error::DomainError,
+    schedule::{
+      OverrideId,
+      date_override::{NewDateOverride, UpdateDateOverride},
+      period::DateOverride,
+    },
+  },
+  services::schedule::{cache::ScheduleCache, error::DateOverrideServiceResult},
+};
+
+pub struct DateOverrideService {
+  db: Database,
+  cache: ScheduleCache,
+}
+
+impl DateOverrideService {
+  pub fn new(db: Database, cache: ScheduleCache) -> Self {
+    Self { db, cache }
+  }
+
+  pub async fn create(
+    &self,
+    new_override: NewDateOverride,
+  ) -> DateOverrideServiceResult<DateOverride> {
+    let result = self.db.create(new_override).await?;
+
+    self.cache.invalidate_base(result.date).await;
+
+    Ok(result)
+  }
+
+  pub async fn get(&self, id: OverrideId) -> DateOverrideServiceResult<Option<DateOverride>> {
+    Ok(self.db.find_by_id(id).await?)
+  }
+
+  pub async fn list(
+    &self,
+    filters: DateOverrideFilters,
+    pagination: Pagination,
+    sorting: DateOverrideSorting,
+  ) -> DateOverrideServiceResult<PaginatedResult<DateOverride>> {
+    Ok(self.db.list(&filters, &pagination, &sorting).await?)
+  }
+
+  pub async fn update(
+    &self,
+    id: OverrideId,
+    update: UpdateDateOverride,
+  ) -> DateOverrideServiceResult<Option<DateOverride>> {
+    let result = self.db.update(id, update).await?;
+
+    if let Some(updated) = &result {
+      self.cache.invalidate_base(updated.date).await;
+    }
+
+    Ok(result)
+  }
+
+  pub async fn delete(&self, id: OverrideId) -> DateOverrideServiceResult<bool> {
+    let Some(date) = self.db.delete(id).await? else {
+      return Ok(false);
+    };
+
+    self.cache.invalidate_base(date).await;
+
+    Ok(true)
+  }
+
+  pub async fn bulk_delete(&self, ids: &[OverrideId]) -> DateOverrideServiceResult<u64> {
+    if ids.is_empty() {
+      return Ok(0);
+    }
+
+    let dates = self.db.bulk_delete(ids).await?;
+    let deleted = u64::try_from(dates.len())
+      .map_err(|error| DomainError::InvalidNumberConversion { source: error })?;
+
+    self.invalidate_dates(dates).await;
+
+    Ok(deleted)
+  }
+
+  pub async fn bulk_update_active(
+    &self,
+    updates: &[ActiveUpdate],
+  ) -> DateOverrideServiceResult<u64> {
+    if updates.is_empty() {
+      return Ok(0);
+    }
+
+    let dates = self.db.bulk_update_active(updates).await?;
+    let updated = u64::try_from(dates.len())
+      .map_err(|error| DomainError::InvalidNumberConversion { source: error })?;
+
+    self.invalidate_dates(dates).await;
+
+    Ok(updated)
+  }
+
+  pub async fn get_for_date(
+    &self,
+    date: NaiveDate,
+  ) -> DateOverrideServiceResult<Option<DateOverride>> {
+    Ok(self.db.find_by_date(date).await?)
+  }
+
+  pub async fn get_for_date_range(
+    &self,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+  ) -> DateOverrideServiceResult<Vec<DateOverride>> {
+    if start_date > end_date {
+      return Ok(Vec::new());
+    }
+
+    let filters = DateOverrideFilters {
+      start_date: Some(start_date),
+      end_date: Some(end_date),
+      is_active: Some(true),
+      search: None,
+    };
+    let sorting = DateOverrideSorting {
+      field: DateOverrideSortField::Date,
+      direction: SortDirection::Asc,
+    };
+    let per_page = Pagination::MAX_PER_PAGE;
+    let mut page = 1;
+    let mut overrides = Vec::new();
+    let mut total = None;
+
+    loop {
+      let result = self
+        .list(
+          filters.clone(),
+          Pagination::new(Some(page), Some(per_page)),
+          sorting,
+        )
+        .await?;
+      let expected_total = *total.get_or_insert(result.total);
+      let page_is_empty = result.items.is_empty();
+      overrides.extend(result.items);
+
+      let found = u64::try_from(overrides.len())
+        .map_err(|error| DomainError::InvalidNumberConversion { source: error })?;
+      if found >= expected_total || page_is_empty {
+        break;
+      }
+
+      page = page.checked_add(1).ok_or(DomainError::InvalidTotalNumber)?;
+    }
+
+    Ok(overrides)
+  }
+
+  async fn invalidate_dates(&self, mut dates: Vec<NaiveDate>) {
+    dates.sort_unstable();
+    dates.dedup();
+
+    for date in dates {
+      self.cache.invalidate_base(date).await;
+    }
+  }
+}
