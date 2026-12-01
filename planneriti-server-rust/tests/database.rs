@@ -527,7 +527,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   ));
   assert!(!overrides[2].is_active);
 
-  let periods = state.database.list_periods_by_id(second).await.unwrap();
+  let periods = &overrides[1].periods;
   assert_eq!(
     periods.iter().map(|period| period.id.0).collect::<Vec<_>>(),
     [0, 2]
@@ -541,11 +541,8 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
     NaiveTime::from_hms_opt(11, 20, 0).unwrap()
   );
   assert_eq!(
-    state
-      .database
-      .list_removals_by_id(second)
-      .await
-      .unwrap()
+    overrides[1]
+      .removals
       .iter()
       .map(|period| period.0)
       .collect::<Vec<_>>(),
@@ -616,6 +613,15 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
     .unwrap();
   assert_eq!(found.id.0, second);
   assert_eq!(found.reason, "Exam");
+  assert_eq!(found.periods.len(), 2);
+  assert_eq!(
+    found
+      .removals
+      .iter()
+      .map(|period| period.0)
+      .collect::<Vec<_>>(),
+    [1]
+  );
 
   state.database.close().await;
 }
@@ -636,6 +642,10 @@ async fn date_override_repository_rejects_invalid_database_values() {
       .await,
     Err(DatabaseError::Domain(_))
   ));
+  sqlx::query("DELETE FROM date_overrides WHERE date = '2026-02-01'")
+    .execute(pool)
+    .await
+    .unwrap();
 
   let valid = insert_override(pool, "2026-02-02", "modify", "", "manual", true).await;
   sqlx::query(
@@ -647,9 +657,21 @@ async fn date_override_repository_rejects_invalid_database_values() {
   .await
   .unwrap();
   assert!(matches!(
-    state.database.list_periods_by_id(valid).await,
+    state.database.list().await,
     Err(DatabaseError::Domain(_))
   ));
+  assert!(matches!(
+    state
+      .database
+      .find_by_date(NaiveDate::from_ymd_opt(2026, 2, 2).unwrap())
+      .await,
+    Err(DatabaseError::Domain(_))
+  ));
+  sqlx::query("DELETE FROM date_override_periods WHERE override_id = $1")
+    .bind(valid)
+    .execute(pool)
+    .await
+    .unwrap();
   sqlx::query(
     "INSERT INTO date_override_removed_periods (override_id, period_index) VALUES ($1, -1)",
   )
@@ -658,7 +680,14 @@ async fn date_override_repository_rejects_invalid_database_values() {
   .await
   .unwrap();
   assert!(matches!(
-    state.database.list_removals_by_id(valid).await,
+    state.database.list().await,
+    Err(DatabaseError::Domain(_))
+  ));
+  assert!(matches!(
+    state
+      .database
+      .find_by_date(NaiveDate::from_ymd_opt(2026, 2, 2).unwrap())
+      .await,
     Err(DatabaseError::Domain(_))
   ));
   state.database.close().await;

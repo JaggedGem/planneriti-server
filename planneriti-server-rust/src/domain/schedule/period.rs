@@ -61,6 +61,9 @@ pub struct DateOverride {
   pub reason: String,
   pub is_active: bool,
   pub source: OverrideSource,
+
+  pub periods: Vec<SchedulePeriod>,
+  pub removals: Vec<PeriodId>,
 }
 
 impl DateOverride {
@@ -79,7 +82,15 @@ impl DateOverride {
       reason,
       is_active,
       source: source.try_into()?,
+      periods: Vec::new(),
+      removals: Vec::new(),
     })
+  }
+
+  pub fn with_periods(mut self, periods: Vec<SchedulePeriod>, removals: Vec<PeriodId>) -> Self {
+    self.periods = periods;
+    self.removals = removals;
+    self
   }
 }
 
@@ -281,7 +292,7 @@ mod tests {
         "unknown".into(),
         String::new(),
         true,
-        "manual".into()
+        "manual".into(),
       ),
       Err(DomainError::InvalidOverrideMode)
     ));
@@ -292,7 +303,7 @@ mod tests {
         "modify".into(),
         String::new(),
         true,
-        "unknown".into()
+        "unknown".into(),
       ),
       Err(DomainError::InvalidOverrideSource)
     ));

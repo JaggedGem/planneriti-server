@@ -18,16 +18,6 @@ use crate::{
 pub trait DateOverrideRepository {
   fn list(&self) -> impl Future<Output = DatabaseResult<Vec<DateOverride>>> + Send;
 
-  fn list_periods_by_id(
-    &self,
-    override_id: i64,
-  ) -> impl Future<Output = DatabaseResult<Vec<SchedulePeriod>>> + Send;
-
-  fn list_removals_by_id(
-    &self,
-    override_id: i64,
-  ) -> impl Future<Output = DatabaseResult<Vec<PeriodId>>> + Send;
-
   fn find_by_date(
     &self,
     date: NaiveDate,
@@ -54,69 +44,63 @@ impl DateOverrideRepository for Database {
     .fetch_all(&self.0)
     .await?;
 
-    rows
-      .into_iter()
-      .map(|row| {
-        Ok(DateOverride {
-          id: OverrideId::new(row.id),
-          date: row.date,
-          mode: row.mode.try_into()?,
-          reason: row.reason,
-          is_active: row.is_active,
-          source: row.source.try_into()?,
-        })
-      })
-      .collect()
-  }
-
-  async fn list_periods_by_id(&self, override_id: i64) -> DatabaseResult<Vec<SchedulePeriod>> {
-    let rows: Vec<DateOverridePeriodsRow> = sqlx::query_as(
-      r#"
+    let mut overrides: Vec<DateOverride> = Vec::new();
+    for override_row in rows {
+      let rows: Vec<DateOverridePeriodsRow> = sqlx::query_as(
+        r#"
       SELECT period_index, start_time, end_time
       FROM date_override_periods
       WHERE override_id = $1
       ORDER BY period_index ASC
       "#,
-    )
-    .bind(override_id)
-    .fetch_all(&self.0)
-    .await?;
+      )
+      .bind(override_row.id)
+      .fetch_all(&self.0)
+      .await?;
 
-    rows
-      .into_iter()
-      .map(|row| {
-        let period_index =
-          u16::try_from(row.period_index).map_err(|_| DomainError::InvalidPeriodNumber)?;
-        Ok(SchedulePeriod::new(
-          period_index,
-          row.start_time,
-          row.end_time,
-        )?)
-      })
-      .collect()
-  }
+      let periods = rows
+        .into_iter()
+        .map(|row| {
+          let period_index =
+            u16::try_from(row.period_index).map_err(|_| DomainError::InvalidPeriodNumber)?;
+          SchedulePeriod::new(period_index, row.start_time, row.end_time)
+        })
+        .collect::<Result<Vec<SchedulePeriod>, DomainError>>()?;
 
-  async fn list_removals_by_id(&self, override_id: i64) -> DatabaseResult<Vec<PeriodId>> {
-    let rows: Vec<DateOverrideRemovedPeriodsRow> = sqlx::query_as(
-      r#"
+      let rows: Vec<DateOverrideRemovedPeriodsRow> = sqlx::query_as(
+        r#"
       SELECT id, override_id, period_index, created_at
       FROM date_override_removed_periods
       WHERE override_id = $1
       ORDER BY period_index ASC
       "#,
-    )
-    .bind(override_id)
-    .fetch_all(&self.0)
-    .await?;
+      )
+      .bind(override_row.id)
+      .fetch_all(&self.0)
+      .await?;
 
-    rows
-      .into_iter()
-      .map(|row| {
-        Ok(PeriodId::new(
-          u16::try_from(row.period_index).map_err(|_| DomainError::InvalidPeriodNumber)?,
-        ))
-      })
-      .collect()
+      let removals = rows
+        .into_iter()
+        .map(|row| -> Result<PeriodId, DomainError> {
+          Ok(PeriodId::new(
+            u16::try_from(row.period_index).map_err(|_| DomainError::InvalidPeriodNumber)?,
+          ))
+        })
+        .collect::<Result<Vec<PeriodId>, DomainError>>()?;
+
+      overrides.push(DateOverride {
+        id: OverrideId::new(override_row.id),
+        date: override_row.date,
+        mode: override_row.mode.try_into()?,
+        reason: override_row.reason,
+        is_active: override_row.is_active,
+        source: override_row.source.try_into()?,
+        periods,
+        removals,
+      });
+    }
+
+    Ok(overrides)
   }
 
   async fn find_by_date(&self, date: NaiveDate) -> DatabaseResult<Option<DateOverride>> {
@@ -133,18 +117,63 @@ impl DateOverrideRepository for Database {
     .fetch_optional(&self.0)
     .await?;
 
-    row
+    let Some(row) = row else {
+      return Ok(None);
+    };
+
+    let rows: Vec<DateOverridePeriodsRow> = sqlx::query_as(
+      r#"
+      SELECT period_index, start_time, end_time
+      FROM date_override_periods
+      WHERE override_id = $1
+      ORDER BY period_index ASC
+      "#,
+    )
+    .bind(row.id)
+    .fetch_all(&self.0)
+    .await?;
+
+    let periods = rows
+      .into_iter()
       .map(|row| {
-        Ok(DateOverride::new(
-          row.id,
-          row.date,
-          row.mode,
-          row.reason,
-          row.is_active,
-          row.source,
-        )?)
+        let period_index =
+          u16::try_from(row.period_index).map_err(|_| DomainError::InvalidPeriodNumber)?;
+        SchedulePeriod::new(period_index, row.start_time, row.end_time)
       })
-      .transpose()
+      .collect::<Result<Vec<SchedulePeriod>, DomainError>>()?;
+
+    let rows: Vec<DateOverrideRemovedPeriodsRow> = sqlx::query_as(
+      r#"
+      SELECT id, override_id, period_index, created_at
+      FROM date_override_removed_periods
+      WHERE override_id = $1
+      ORDER BY period_index ASC
+      "#,
+    )
+    .bind(row.id)
+    .fetch_all(&self.0)
+    .await?;
+
+    let removals = rows
+      .into_iter()
+      .map(|row| -> Result<PeriodId, DomainError> {
+        Ok(PeriodId::new(
+          u16::try_from(row.period_index).map_err(|_| DomainError::InvalidPeriodNumber)?,
+        ))
+      })
+      .collect::<Result<Vec<PeriodId>, DomainError>>()?;
+
+    let r#override = DateOverride::new(
+      row.id,
+      date,
+      row.mode,
+      row.reason,
+      row.is_active,
+      row.source,
+    )?
+    .with_periods(periods, removals);
+
+    Ok(Some(r#override))
   }
 
   async fn list_by_period_paged(
@@ -176,18 +205,62 @@ impl DateOverrideRepository for Database {
       .fetch_all(&self.0)
       .await?;
 
-    rows
-      .into_iter()
-      .map(|row| {
-        Ok(DateOverride::new(
-          row.id,
-          row.date,
-          row.mode,
-          row.reason,
-          row.is_active,
-          row.source,
-        )?)
-      })
-      .collect()
+    let mut overrides: Vec<DateOverride> = Vec::new();
+    for override_row in rows {
+      let rows: Vec<DateOverridePeriodsRow> = sqlx::query_as(
+        r#"
+      SELECT period_index, start_time, end_time
+      FROM date_override_periods
+      WHERE override_id = $1
+      ORDER BY period_index ASC
+      "#,
+      )
+      .bind(override_row.id)
+      .fetch_all(&self.0)
+      .await?;
+
+      let periods = rows
+        .into_iter()
+        .map(|row| {
+          let period_index =
+            u16::try_from(row.period_index).map_err(|_| DomainError::InvalidPeriodNumber)?;
+          SchedulePeriod::new(period_index, row.start_time, row.end_time)
+        })
+        .collect::<Result<Vec<SchedulePeriod>, DomainError>>()?;
+
+      let rows: Vec<DateOverrideRemovedPeriodsRow> = sqlx::query_as(
+        r#"
+      SELECT id, override_id, period_index, created_at
+      FROM date_override_removed_periods
+      WHERE override_id = $1
+      ORDER BY period_index ASC
+      "#,
+      )
+      .bind(override_row.id)
+      .fetch_all(&self.0)
+      .await?;
+
+      let removals = rows
+        .into_iter()
+        .map(|row| -> Result<PeriodId, DomainError> {
+          Ok(PeriodId::new(
+            u16::try_from(row.period_index).map_err(|_| DomainError::InvalidPeriodNumber)?,
+          ))
+        })
+        .collect::<Result<Vec<PeriodId>, DomainError>>()?;
+
+      overrides.push(DateOverride {
+        id: OverrideId::new(override_row.id),
+        date: override_row.date,
+        mode: override_row.mode.try_into()?,
+        reason: override_row.reason,
+        is_active: override_row.is_active,
+        source: override_row.source.try_into()?,
+        periods,
+        removals,
+      });
+    }
+
+    Ok(overrides)
   }
 }

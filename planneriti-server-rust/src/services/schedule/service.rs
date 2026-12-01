@@ -278,18 +278,11 @@ impl ScheduleService {
           source: val.source,
         };
 
-        let period_overrides = self.db.list_periods_by_id(r#override.id).await?;
-
-        let period_removals = self.db.list_removals_by_id(r#override.id).await?;
-
-        periods.retain(|period| {
-          !period_removals
-            .iter()
-            .any(|removed| removed.0 == period.id.0)
-        });
+        periods.retain(|period| !val.removals.iter().any(|removed| removed.0 == period.id.0));
 
         for period in periods.iter_mut() {
-          if let Some(override_period) = period_overrides
+          if let Some(override_period) = val
+            .periods
             .iter()
             .find(|override_period| override_period.id.0 == period.id.0)
           {
