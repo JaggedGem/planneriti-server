@@ -6,7 +6,10 @@ use planneriti_server_rust::{
   config::{DatabaseConfig, PoolConfig, PostgresTls},
   db::{
     ConstraintKind, Database, DatabaseError,
-    models::schedule::ScheduleSyncStateRow,
+    models::schedule::{
+      DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, Pagination,
+      ScheduleSyncStateRow, SortDirection,
+    },
     repositories::{
       default_schedule::ScheduleRepository,
       document::{ExamThesisDocumentsRepository, HistoricDocumentInput},
@@ -512,30 +515,45 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   .await
   .unwrap();
 
-  let overrides = state.database.list().await.unwrap();
+  let overrides = state
+    .database
+    .list(
+      &DateOverrideFilters::default(),
+      &Pagination::new(None, None),
+      &DateOverrideSorting {
+        field: DateOverrideSortField::Date,
+        direction: SortDirection::Asc,
+      },
+    )
+    .await
+    .unwrap();
   assert_eq!(
-    overrides.iter().map(|row| row.id.0).collect::<Vec<_>>(),
+    overrides
+      .items
+      .iter()
+      .map(|row| row.id.0)
+      .collect::<Vec<_>>(),
     [first, second, third]
   );
   assert!(matches!(
-    overrides[0].mode,
+    overrides.items[0].mode,
     planneriti_server_rust::domain::schedule::period::OverrideMode::Empty
   ));
   assert!(matches!(
-    overrides[0].source,
+    overrides.items[0].source,
     planneriti_server_rust::domain::schedule::period::OverrideSource::Import
   ));
   assert!(matches!(
-    overrides[1].mode,
+    overrides.items[1].mode,
     planneriti_server_rust::domain::schedule::period::OverrideMode::Modify
   ));
   assert!(matches!(
-    overrides[2].source,
+    overrides.items[2].source,
     planneriti_server_rust::domain::schedule::period::OverrideSource::Ocr
   ));
-  assert!(!overrides[2].is_active);
+  assert!(!overrides.items[2].is_active);
 
-  let periods = &overrides[1].periods;
+  let periods = &overrides.items[1].periods;
   assert_eq!(
     periods.iter().map(|period| period.id.0).collect::<Vec<_>>(),
     [0, 2]
@@ -549,7 +567,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
     NaiveTime::from_hms_opt(11, 20, 0).unwrap()
   );
   assert_eq!(
-    overrides[1]
+    overrides.items[1]
       .removals
       .iter()
       .map(|period| period.0)
@@ -557,7 +575,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
     [1]
   );
   assert_eq!(
-    overrides[2]
+    overrides.items[2]
       .periods
       .iter()
       .map(|period| period.id.0)
@@ -568,15 +586,29 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   let january_first = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
   let january_second = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
   let january_third = NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
+  let sorting = &DateOverrideSorting {
+    field: DateOverrideSortField::Date,
+    direction: SortDirection::Asc,
+  };
+  let pagination = &Pagination::new(None, None);
   let all_paged = state
     .database
-    .list_by_period_paged(None, None)
+    .list(
+      &DateOverrideFilters {
+        start_date: None,
+        end_date: None,
+        is_active: None,
+        search: None,
+      },
+      pagination,
+      sorting,
+    )
     .await
     .unwrap();
-  assert_eq!(all_paged.len(), 3);
-  assert_eq!(all_paged[1].periods.len(), 2);
+  assert_eq!(all_paged.items.len(), 3);
+  assert_eq!(all_paged.items[1].periods.len(), 2);
   assert_eq!(
-    all_paged[1]
+    all_paged.items[1]
       .removals
       .iter()
       .map(|period| period.0)
@@ -584,7 +616,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
     [1]
   );
   assert_eq!(
-    all_paged[2]
+    all_paged.items[2]
       .periods
       .iter()
       .map(|period| period.id.0)
@@ -594,36 +626,76 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   assert_eq!(
     state
       .database
-      .list_by_period_paged(Some(january_second), None)
+      .list(
+        &DateOverrideFilters {
+          start_date: Some(january_second),
+          end_date: None,
+          is_active: None,
+          search: None,
+        },
+        pagination,
+        sorting,
+      )
       .await
       .unwrap()
+      .items
       .len(),
     2
   );
   assert_eq!(
     state
       .database
-      .list_by_period_paged(None, Some(january_first))
+      .list(
+        &DateOverrideFilters {
+          start_date: None,
+          end_date: Some(january_first),
+          is_active: None,
+          search: None,
+        },
+        pagination,
+        sorting,
+      )
       .await
       .unwrap()
+      .items
       .len(),
     1
   );
   assert_eq!(
     state
       .database
-      .list_by_period_paged(Some(january_third), Some(january_third))
+      .list(
+        &DateOverrideFilters {
+          start_date: Some(january_third),
+          end_date: Some(january_third),
+          is_active: None,
+          search: None,
+        },
+        pagination,
+        sorting,
+      )
       .await
       .unwrap()
+      .items
       .len(),
     1
   );
   assert!(
     state
       .database
-      .list_by_period_paged(Some(january_third), Some(january_first))
+      .list(
+        &DateOverrideFilters {
+          start_date: Some(january_third),
+          end_date: Some(january_first),
+          is_active: None,
+          search: None,
+        },
+        pagination,
+        sorting,
+      )
       .await
       .unwrap()
+      .items
       .is_empty()
   );
 
@@ -662,7 +734,14 @@ async fn date_override_repository_rejects_invalid_database_values() {
   let pool = &state.database.0;
   insert_override(pool, "2026-02-01", "unknown", "", "manual", true).await;
   assert!(matches!(
-    state.database.list().await,
+    state
+      .database
+      .list(
+        &DateOverrideFilters::default(),
+        &Pagination::new(None, None),
+        &DateOverrideSorting::default()
+      )
+      .await,
     Err(DatabaseError::Domain(_))
   ));
   assert!(matches!(
@@ -687,7 +766,14 @@ async fn date_override_repository_rejects_invalid_database_values() {
   .await
   .unwrap();
   assert!(matches!(
-    state.database.list().await,
+    state
+      .database
+      .list(
+        &DateOverrideFilters::default(),
+        &Pagination::new(None, None),
+        &DateOverrideSorting::default()
+      )
+      .await,
     Err(DatabaseError::Domain(_))
   ));
   assert!(matches!(
@@ -710,7 +796,14 @@ async fn date_override_repository_rejects_invalid_database_values() {
   .await
   .unwrap();
   assert!(matches!(
-    state.database.list().await,
+    state
+      .database
+      .list(
+        &DateOverrideFilters::default(),
+        &Pagination::new(None, None),
+        &DateOverrideSorting::default()
+      )
+      .await,
     Err(DatabaseError::Domain(_))
   ));
   assert!(matches!(

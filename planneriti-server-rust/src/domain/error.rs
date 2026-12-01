@@ -28,6 +28,9 @@ pub enum DomainError {
 
   #[error("The session id parsed is invalid")]
   InvalidAdminSessionId,
+
+  #[error("The total rows number parsed is invalid")]
+  InvalidTotalNumber,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

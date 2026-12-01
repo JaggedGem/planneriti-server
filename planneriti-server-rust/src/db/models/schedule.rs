@@ -16,6 +16,8 @@ pub struct DateOverrideRow {
   pub updated_by: Option<String>,
   pub created_at: NaiveDateTime,
   pub updated_at: NaiveDateTime,
+
+  pub total: i64,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -54,6 +56,66 @@ impl From<&ScheduleSyncState> for ScheduleSyncStateRow {
       last_checked_at: value.last_checked_at,
     }
   }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DateOverrideFilters {
+  pub start_date: Option<NaiveDate>,
+  pub end_date: Option<NaiveDate>,
+  pub is_active: Option<bool>,
+  pub search: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Pagination {
+  pub page: u32,
+  pub per_page: u32,
+}
+
+impl Pagination {
+  pub const DEFAULT_PAGE: u32 = 1;
+  pub const DEFAULT_PER_PAGE: u32 = 20;
+  pub const MAX_PER_PAGE: u32 = 100;
+
+  pub fn new(page: Option<u32>, per_page: Option<u32>) -> Self {
+    Self {
+      page: page.unwrap_or(Self::DEFAULT_PAGE).max(1),
+      per_page: per_page
+        .unwrap_or(Self::DEFAULT_PER_PAGE)
+        .clamp(1, Self::MAX_PER_PAGE),
+    }
+  }
+
+  pub fn offset(self) -> i64 {
+    (self.page as i64 - 1) * self.per_page as i64
+  }
+
+  pub fn limit(self) -> i64 {
+    self.per_page as i64
+  }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DateOverrideSorting {
+  pub field: DateOverrideSortField,
+  pub direction: SortDirection,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub enum DateOverrideSortField {
+  #[default]
+  Date,
+  CreatedAt,
+  UpdatedAt,
+  Reason,
+  IsActive,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub enum SortDirection {
+  Asc,
+  #[default]
+  Desc,
 }
 
 #[cfg(test)]

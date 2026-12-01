@@ -4,9 +4,13 @@ use chrono::NaiveDate;
 use sqlx::{Postgres, QueryBuilder};
 
 use crate::{
+  common::PaginatedResult,
   db::{
     Database, DatabaseResult,
-    models::schedule::{DateOverridePeriodsRow, DateOverrideRemovedPeriodsRow, DateOverrideRow},
+    models::schedule::{
+      DateOverrideFilters, DateOverridePeriodsRow, DateOverrideRemovedPeriodsRow, DateOverrideRow,
+      DateOverrideSortField, DateOverrideSorting, Pagination, SortDirection,
+    },
   },
   domain::{
     error::DomainError,
@@ -114,43 +118,114 @@ async fn build_date_overrides(
     .collect()
 }
 
+fn apply_filters(query: &mut QueryBuilder<Postgres>, filters: &DateOverrideFilters) {
+  if let Some(start_date) = filters.start_date {
+    query.push(" AND date >= ").push_bind(start_date);
+  }
+
+  if let Some(end_date) = filters.end_date {
+    query.push(" AND date <= ").push_bind(end_date);
+  }
+
+  if let Some(is_active) = filters.is_active {
+    query.push(" AND is_active = ").push_bind(is_active);
+  }
+
+  if let Some(search) = filters.search.as_deref() {
+    query
+      .push(" AND reason ILIKE ")
+      .push_bind(format!("%{search}%"));
+  }
+}
 pub trait DateOverrideRepository {
-  fn list(&self) -> impl Future<Output = DatabaseResult<Vec<DateOverride>>> + Send;
+  fn list(
+    &self,
+    filters: &DateOverrideFilters,
+    pagination: &Pagination,
+    sorting: &DateOverrideSorting,
+  ) -> impl Future<Output = DatabaseResult<PaginatedResult<DateOverride>>> + Send;
 
   fn find_by_date(
     &self,
     date: NaiveDate,
   ) -> impl Future<Output = DatabaseResult<Option<DateOverride>>> + Send;
-
-  fn list_by_period_paged(
-    &self,
-    start_date: Option<NaiveDate>,
-    end_date: Option<NaiveDate>,
-  ) -> impl Future<Output = DatabaseResult<Vec<DateOverride>>> + Send;
 }
 
 impl DateOverrideRepository for Database {
-  async fn list(&self) -> DatabaseResult<Vec<DateOverride>> {
-    let rows: Vec<DateOverrideRow> = sqlx::query_as(
+  async fn list(
+    &self,
+    filters: &DateOverrideFilters,
+    pagination: &Pagination,
+    sorting: &DateOverrideSorting,
+  ) -> DatabaseResult<PaginatedResult<DateOverride>> {
+    let mut query = QueryBuilder::<Postgres>::new(
       r#"
-      SELECT id, date, mode, reason, replace_weekday, recover_from_date,
-             is_active, source, updated_by,
-             created_at, updated_at
-      FROM date_overrides
-      ORDER BY date ASC
-      "#,
-    )
-    .fetch_all(&self.0)
-    .await?;
+        SELECT id, date, mode, reason, replace_weekday, recover_from_date,
+               is_active, source, updated_by, created_at, updated_at,
+               COUNT(*) OVER() AS total
+        FROM date_overrides
+        WHERE TRUE
+        "#,
+    );
 
-    build_date_overrides(self, rows).await
+    apply_filters(&mut query, filters);
+
+    let sort_field = match sorting.field {
+      DateOverrideSortField::CreatedAt => "created_at",
+      DateOverrideSortField::IsActive => "is_active",
+      DateOverrideSortField::Reason => "reason",
+      DateOverrideSortField::UpdatedAt => "updated_at",
+      DateOverrideSortField::Date => "date",
+    };
+
+    let sort_direction = match sorting.direction {
+      SortDirection::Asc => "ASC",
+      SortDirection::Desc => "DESC",
+    };
+
+    query.push(format!(" ORDER BY {sort_field} {sort_direction}, id ASC"));
+
+    query
+      .push(" OFFSET ")
+      .push_bind(pagination.offset())
+      .push(" LIMIT ")
+      .push_bind(pagination.limit());
+
+    let rows = query
+      .build_query_as::<DateOverrideRow>()
+      .fetch_all(&self.0)
+      .await?;
+
+    let total = match rows.first() {
+      Some(row) => u64::try_from(row.total).map_err(|_| DomainError::InvalidTotalNumber)?,
+      None => {
+        let mut query =
+          QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM date_overrides WHERE TRUE");
+
+        apply_filters(&mut query, filters);
+
+        let count = query.build_query_scalar::<i64>().fetch_one(&self.0).await?;
+
+        u64::try_from(count).map_err(|_| DomainError::InvalidTotalNumber)?
+      }
+    };
+
+    let overrides = build_date_overrides(self, rows).await?;
+
+    Ok(PaginatedResult {
+      total,
+      items: overrides,
+      page: pagination.page,
+      per_page: pagination.per_page,
+    })
   }
 
   async fn find_by_date(&self, date: NaiveDate) -> DatabaseResult<Option<DateOverride>> {
     let row: Option<DateOverrideRow> = sqlx::query_as(
       r#"
         SELECT id, date, mode, reason, replace_weekday, recover_from_date,
-               is_active, source, updated_by, created_at, updated_at
+               is_active, source, updated_by, created_at, updated_at,
+               0::bigint AS total
         FROM date_overrides
         WHERE date = $1 AND is_active = TRUE
         LIMIT 1
@@ -167,37 +242,5 @@ impl DateOverrideRepository for Database {
     let mut details = load_override_details(self, &[row.id]).await?;
     let row_details = details.remove(&row.id).unwrap_or_default();
     Ok(Some(build_date_override(row, row_details)?))
-  }
-
-  async fn list_by_period_paged(
-    &self,
-    start_date: Option<NaiveDate>,
-    end_date: Option<NaiveDate>,
-  ) -> DatabaseResult<Vec<DateOverride>> {
-    let mut query = QueryBuilder::<Postgres>::new(
-      r#"
-      SELECT id, date, mode, reason, replace_weekday, recover_from_date,
-             is_active, source, updated_by,
-             created_at, updated_at
-      FROM date_overrides
-      WHERE 1 = 1
-      "#,
-    );
-
-    if let Some(start_date) = start_date {
-      query.push(" AND date >= ").push_bind(start_date);
-    }
-    if let Some(end_date) = end_date {
-      query.push(" AND date <= ").push_bind(end_date);
-    }
-
-    query.push(" ORDER BY date ASC");
-
-    let rows = query
-      .build_query_as::<DateOverrideRow>()
-      .fetch_all(&self.0)
-      .await?;
-
-    build_date_overrides(self, rows).await
   }
 }
