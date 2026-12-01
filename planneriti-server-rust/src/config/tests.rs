@@ -14,6 +14,7 @@ fn config(values: &[(&str, &str)]) -> Result<Config> {
     ("ADMIN_SESSION_MAX_LIFETIME", "8h"),
     ("ADMIN_SESSION_RETENTION", "30d"),
     ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m"),
+    ("ADMIN_SESSION_CLEANUP_RETRY_INTERVAL", "5m"),
     ("ADMIN_USERNAME", "admin"),
     ("ADMIN_PASSWORD_HASH", "hash"),
     ("RATE_LIMIT_GENERAL_BURST", "60"),

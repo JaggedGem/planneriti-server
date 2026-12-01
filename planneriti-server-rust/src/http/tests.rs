@@ -50,7 +50,8 @@ fn request(method: &str, path: &str) -> axum::http::request::Builder {
 
 #[tokio::test]
 async fn declared_and_streamed_body_limits_return_json_with_cors_and_security_headers() {
-  let router = router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = router(state);
   let declared = request("POST", "/echo")
     .header("content-length", "2048")
     .body(Body::from(vec![b'x'; 2048]))
@@ -92,7 +93,8 @@ async fn declared_and_streamed_body_limits_return_json_with_cors_and_security_he
 
 #[tokio::test]
 async fn stalled_body_reads_and_handlers_are_bounded() {
-  let router = router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = router(state);
   let stalled = request("POST", "/echo")
     .body(Body::from_stream(futures_util::stream::pending::<
       Result<Bytes, io::Error>,
@@ -120,7 +122,8 @@ async fn stalled_body_reads_and_handlers_are_bounded() {
 
 #[tokio::test]
 async fn gzip_negotiation_preserves_json_and_vary() {
-  let router = router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = router(state);
   let response = router
     .clone()
     .oneshot(
@@ -179,7 +182,8 @@ async fn logs_contain_request_context_without_query_credentials() {
   // A global subscriber avoids thread-local callsite-interest races with other
   // tests exercising these same middleware spans concurrently.
   tracing::subscriber::set_global_default(subscriber).unwrap();
-  let response = router(common::state().await)
+  let (state, _pg) = common::state().await;
+  let response = router(state)
     .oneshot(
       request("GET", "/large?token=secret-reset-token")
         .header("api-key", "secret-api-key")

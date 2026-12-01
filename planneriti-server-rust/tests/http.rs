@@ -42,7 +42,8 @@ fn assert_security(response: &Response) {
 
 #[tokio::test]
 async fn public_health_and_placeholder_contracts() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   let response = router
     .clone()
     .oneshot(request("GET", "/").body(Body::empty()).unwrap())
@@ -85,7 +86,7 @@ async fn public_health_and_placeholder_contracts() {
 
 #[tokio::test]
 async fn api_key_cannot_be_omitted_forged_or_duplicated() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let key = state.config.security.api_key.clone();
   let router = build_router(state.clone());
   for value in [None, Some("wrong"), Some("")] {
@@ -145,7 +146,8 @@ async fn api_key_cannot_be_omitted_forged_or_duplicated() {
 
 #[tokio::test]
 async fn unknown_paths_and_methods_keep_http_semantics() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   for path in [
     "/missing",
     "/api/schedule/week-evil",
@@ -176,7 +178,8 @@ async fn unknown_paths_and_methods_keep_http_semantics() {
 
 #[tokio::test]
 async fn host_policy_checks_ports_wildcard_boundaries_and_ambiguous_headers() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   for host in [
     "TESTSERVER:8080",
     "localhost",
@@ -244,7 +247,8 @@ async fn host_policy_checks_ports_wildcard_boundaries_and_ambiguous_headers() {
 
 #[tokio::test]
 async fn cors_preflight_is_public_but_does_not_bypass_host_checks() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   for (origin, allowed) in [
     ("https://app.example.com", true),
     ("https://evil.example", false),
@@ -301,7 +305,8 @@ async fn cors_preflight_is_public_but_does_not_bypass_host_checks() {
 
 #[tokio::test]
 async fn request_ids_are_bounded_and_forwarded_proto_is_not_trusted() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   let response = router
     .clone()
     .oneshot(
@@ -328,7 +333,7 @@ async fn request_ids_are_bounded_and_forwarded_proto_is_not_trusted() {
       .unwrap();
     assert!(uuid::Uuid::parse_str(response.headers()["x-request-id"].to_str().unwrap()).is_ok());
   }
-  let mut state = common::state().await;
+  let (mut state, _pg) = common::state().await;
   std::sync::Arc::make_mut(&mut state.config).production = true;
   let response = build_router(state)
     .oneshot(request("GET", "/").body(Body::empty()).unwrap())
@@ -342,7 +347,7 @@ async fn request_ids_are_bounded_and_forwarded_proto_is_not_trusted() {
 
 #[tokio::test]
 async fn schedule_date_and_week_endpoints_apply_database_overrides() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let now = Utc::now();
   state
     .database
@@ -494,7 +499,7 @@ async fn seed_schedule(state: &planneriti_server_rust::http::AppState) {
 
 #[tokio::test]
 async fn default_schedule_and_plain_dates_are_served_from_the_database() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   seed_schedule(&state).await;
   let router = build_router(state);
 
@@ -561,7 +566,7 @@ async fn default_schedule_and_plain_dates_are_served_from_the_database() {
 
 #[tokio::test]
 async fn default_schedule_conditional_get_returns_not_modified() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   seed_schedule(&state).await;
   let router = build_router(state);
 
@@ -606,7 +611,7 @@ async fn default_schedule_conditional_get_returns_not_modified() {
 
 #[tokio::test]
 async fn week_offsets_move_from_the_containing_monday_and_reject_overflow() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   seed_schedule(&state).await;
   let router = build_router(state);
 
@@ -680,7 +685,8 @@ async fn week_offsets_move_from_the_containing_monday_and_reject_overflow() {
 
 #[tokio::test]
 async fn invalid_schedule_query_values_are_rejected() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   for path in [
     "/api/schedule?date=not-a-date",
     "/api/schedule?anchor_date=not-a-date",
@@ -698,7 +704,7 @@ async fn invalid_schedule_query_values_are_rejected() {
 
 #[tokio::test]
 async fn week_defaults_to_today_and_inactive_overrides_are_ignored() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   seed_schedule(&state).await;
   let pool = &state.database.0;
   sqlx::query(

@@ -16,24 +16,24 @@ use crate::{
 };
 
 pub trait DateOverrideRepository {
-  fn list_date_overrides(&self) -> impl Future<Output = DatabaseResult<Vec<DateOverride>>> + Send;
+  fn list(&self) -> impl Future<Output = DatabaseResult<Vec<DateOverride>>> + Send;
 
-  fn list_period_overrides_by_date_override_id(
+  fn list_periods_by_id(
     &self,
     override_id: i64,
   ) -> impl Future<Output = DatabaseResult<Vec<SchedulePeriod>>> + Send;
 
-  fn list_period_removals_by_date_override_id(
+  fn list_removals_by_id(
     &self,
     override_id: i64,
   ) -> impl Future<Output = DatabaseResult<Vec<PeriodId>>> + Send;
 
-  fn find_date_override(
+  fn find_by_date(
     &self,
     date: NaiveDate,
   ) -> impl Future<Output = DatabaseResult<Option<DateOverride>>> + Send;
 
-  fn list_date_overrides_for_period_paged(
+  fn list_by_period_paged(
     &self,
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,
@@ -41,7 +41,7 @@ pub trait DateOverrideRepository {
 }
 
 impl DateOverrideRepository for Database {
-  async fn list_date_overrides(&self) -> DatabaseResult<Vec<DateOverride>> {
+  async fn list(&self) -> DatabaseResult<Vec<DateOverride>> {
     let rows: Vec<DateOverrideRow> = sqlx::query_as(
       r#"
       SELECT id, date, mode, reason, replace_weekday, recover_from_date,
@@ -69,10 +69,7 @@ impl DateOverrideRepository for Database {
       .collect()
   }
 
-  async fn list_period_overrides_by_date_override_id(
-    &self,
-    override_id: i64,
-  ) -> DatabaseResult<Vec<SchedulePeriod>> {
+  async fn list_periods_by_id(&self, override_id: i64) -> DatabaseResult<Vec<SchedulePeriod>> {
     let rows: Vec<DateOverridePeriodsRow> = sqlx::query_as(
       r#"
       SELECT period_index, start_time, end_time
@@ -99,10 +96,7 @@ impl DateOverrideRepository for Database {
       .collect()
   }
 
-  async fn list_period_removals_by_date_override_id(
-    &self,
-    override_id: i64,
-  ) -> DatabaseResult<Vec<PeriodId>> {
+  async fn list_removals_by_id(&self, override_id: i64) -> DatabaseResult<Vec<PeriodId>> {
     let rows: Vec<DateOverrideRemovedPeriodsRow> = sqlx::query_as(
       r#"
       SELECT id, override_id, period_index, created_at
@@ -125,7 +119,7 @@ impl DateOverrideRepository for Database {
       .collect()
   }
 
-  async fn find_date_override(&self, date: NaiveDate) -> DatabaseResult<Option<DateOverride>> {
+  async fn find_by_date(&self, date: NaiveDate) -> DatabaseResult<Option<DateOverride>> {
     let row: Option<DateOverrideRow> = sqlx::query_as(
       r#"
         SELECT id, date, mode, reason, replace_weekday, recover_from_date,
@@ -153,7 +147,7 @@ impl DateOverrideRepository for Database {
       .transpose()
   }
 
-  async fn list_date_overrides_for_period_paged(
+  async fn list_by_period_paged(
     &self,
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,

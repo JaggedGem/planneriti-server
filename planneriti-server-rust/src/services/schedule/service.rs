@@ -264,7 +264,7 @@ impl ScheduleService {
       });
     }
 
-    let r#override = match self.db.find_date_override(date).await {
+    let r#override = match self.db.find_by_date(date).await {
       Ok(val) => val,
       Err(error) => return Err(error.into()),
     };
@@ -278,15 +278,9 @@ impl ScheduleService {
           source: val.source,
         };
 
-        let period_overrides = self
-          .db
-          .list_period_overrides_by_date_override_id(r#override.id)
-          .await?;
+        let period_overrides = self.db.list_periods_by_id(r#override.id).await?;
 
-        let period_removals = self
-          .db
-          .list_period_removals_by_date_override_id(r#override.id)
-          .await?;
+        let period_removals = self.db.list_removals_by_id(r#override.id).await?;
 
         periods.retain(|period| {
           !period_removals
@@ -352,6 +346,7 @@ impl ScheduleService {
 
 #[cfg(test)]
 mod tests {
+  use pgtemp::PgTempDB;
   use std::{
     num::NonZeroU32,
     sync::atomic::{AtomicU32, Ordering},
@@ -359,7 +354,6 @@ mod tests {
 
   use chrono::{Duration, NaiveTime, SubsecRound, TimeDelta, Utc};
   use pretty_assertions::assert_eq;
-  use sqlx::{AssertSqlSafe, Executor};
   use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -367,6 +361,7 @@ mod tests {
 
   use super::*;
   use crate::{
+    common::{create_database_from_pg, postgres_config_from_pg},
     config::{
       AdminAuthConfig, AdminConfig, AdminSessionConfig, AdminSessionRateLimit, Config,
       DatabaseConfig, HttpConfig, PoolConfig, PostgresTls, RateLimit, RateLimitPolicy,
@@ -378,67 +373,27 @@ mod tests {
 
   static DATABASE_COUNTER: AtomicU32 = AtomicU32::new(0);
 
-  /// Configuration for the disposable loopback PostgreSQL used by the tests.
-  /// See docs/production-hardening.md for how to start it.
-  fn postgres_config() -> DatabaseConfig {
-    let port = std::env::var("TEST_POSTGRES_PORT")
-      .ok()
-      .and_then(|value| value.parse().ok())
-      .unwrap_or(55432);
-
-    DatabaseConfig {
-      host: "127.0.0.1".into(),
-      port,
-      name: "planneriti_test".into(),
-      user: "planneriti_test".into(),
-      password: "disposable-test-password".into(),
-      tls: PostgresTls::Disable,
-      root_cert: None,
-      pool: PoolConfig {
-        max_connections: 1,
-        acquire_timeout_secs: 1,
-        statement_timeout_secs: 1,
-        ..Default::default()
-      },
-    }
-  }
-
-  /// Creates a throwaway database (dropping a leftover one with the same name
-  /// first) so that every test starts from an empty schema.
-  async fn create_database(config: &DatabaseConfig) {
-    let mut maintenance = config.clone();
-    maintenance.name = "postgres".into();
-    // Maintenance DDL runs against a shared, loaded disposable server; it must
-    // not be subject to the 1s statement deadline the pool config enforces.
-    maintenance.pool.statement_timeout_secs = 30;
-
-    let maintenance = Database::connect(&maintenance).await.unwrap();
-    maintenance
-      .0
-      .execute(AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
-        config.name
-      )))
-      .await
-      .unwrap();
-    maintenance
-      .0
-      .execute(AssertSqlSafe(format!(
-        "CREATE DATABASE \"{}\"",
-        config.name
-      )))
-      .await
-      .unwrap();
-    maintenance.close().await;
-  }
-
   fn config(expiry_ms: u64) -> Config {
     Config {
       production: false,
       security: SecurityConfig {
         api_key: "test-api-key-with-at-least-32-characters".into(),
       },
-      database: postgres_config(),
+      database: DatabaseConfig {
+        host: "127.0.0.1".into(),
+        port: 0,
+        name: "placeholder".into(),
+        user: "placeholder".into(),
+        password: "placeholder".into(),
+        tls: PostgresTls::Disable,
+        root_cert: None,
+        pool: PoolConfig {
+          max_connections: 1,
+          acquire_timeout_secs: 1,
+          statement_timeout_secs: 1,
+          ..Default::default()
+        },
+      },
       server: ServerConfig {
         host: "127.0.0.1".parse().unwrap(),
         port: 3000,
@@ -494,15 +449,19 @@ mod tests {
   }
 
   /// Connects to a fresh database and runs the migrations.
-  async fn state(expiry_ms: u64) -> (Config, Database) {
+  async fn state(expiry_ms: u64) -> (Config, Database, PgTempDB) {
     let mut config = config(expiry_ms);
     let id = DATABASE_COUNTER.fetch_add(1, Ordering::Relaxed);
+
+    let pg = PgTempDB::async_new().await;
+    let db_config = postgres_config_from_pg(&pg, "postgres");
+    config.database = db_config;
     config.database.name = format!("planneriti_test_{}_{}", std::process::id(), id);
 
-    create_database(&config.database).await;
+    create_database_from_pg(&pg, &config.database).await;
     let database = Database::connect(&config.database).await.unwrap();
     database.migrate().await.unwrap();
-    (config, database)
+    (config, database, pg)
   }
 
   fn period(id: u16, start: (u32, u32), end: (u32, u32)) -> SchedulePeriod {
@@ -581,7 +540,7 @@ mod tests {
 
   #[tokio::test]
   async fn expiry_uses_the_configured_window() {
-    let (base_config, database) = state(1_000).await;
+    let (base_config, database, _pg) = state(1_000).await;
     let service = ScheduleService::new(CeitiClient::new(), database.clone(), base_config);
     let now = Utc::now();
 
@@ -599,7 +558,7 @@ mod tests {
 
   #[tokio::test]
   async fn fresh_cache_avoids_the_network() {
-    let (config, database) = state(60_000).await;
+    let (config, database, _pg) = state(60_000).await;
     let expected = vec![period(0, (8, 0), (9, 20))];
     store_schedule(&database, "cached", Utc::now(), Utc::now(), &expected).await;
 
@@ -613,7 +572,7 @@ mod tests {
 
   #[tokio::test]
   async fn empty_sync_state_fetches_and_persists_the_schedule() {
-    let (config, database) = state(60_000).await;
+    let (config, database, _pg) = state(60_000).await;
     let published_at = Utc::now().trunc_subsecs(6);
     let body = ceiti_body(
       "new",
@@ -649,7 +608,7 @@ mod tests {
 
   #[tokio::test]
   async fn unchanged_import_touches_state_without_rewriting_periods() {
-    let (config, database) = state(1_000).await;
+    let (config, database, _pg) = state(1_000).await;
     let published_at = (Utc::now() - TimeDelta::hours(1)).trunc_subsecs(6);
     let stale = Utc::now() - TimeDelta::seconds(10);
     let cached = vec![period(0, (8, 0), (9, 20))];
@@ -678,7 +637,7 @@ mod tests {
 
   #[tokio::test]
   async fn newer_publish_replaces_the_cached_schedule() {
-    let (config, database) = state(1_000).await;
+    let (config, database, _pg) = state(1_000).await;
     let old_published = Utc::now() - TimeDelta::hours(2);
     let stale = Utc::now() - TimeDelta::seconds(10);
     store_schedule(
@@ -714,7 +673,7 @@ mod tests {
 
   #[tokio::test]
   async fn same_publish_with_a_new_import_id_resyncs() {
-    let (config, database) = state(1_000).await;
+    let (config, database, _pg) = state(1_000).await;
     let published_at = (Utc::now() - TimeDelta::hours(1)).trunc_subsecs(6);
     store_schedule(
       &database,
@@ -748,7 +707,7 @@ mod tests {
 
   #[tokio::test]
   async fn expired_cache_falls_back_when_the_request_fails() {
-    let (config, database) = state(1_000).await;
+    let (config, database, _pg) = state(1_000).await;
     let cached = vec![period(0, (8, 0), (9, 20))];
     store_schedule(
       &database,
@@ -770,7 +729,7 @@ mod tests {
 
   #[tokio::test]
   async fn missing_cache_returns_upstream_errors() {
-    let (config, database) = state(1_000).await;
+    let (config, database, _pg) = state(1_000).await;
     let service = service(&config, &database, refused_base_url().await);
     assert!(matches!(
       service.get_default_schedule().await,
@@ -781,7 +740,7 @@ mod tests {
 
   #[tokio::test]
   async fn invalid_upstream_payload_falls_back_to_a_cached_schedule() {
-    let (config, database) = state(1_000).await;
+    let (config, database, _pg) = state(1_000).await;
     let cached = vec![period(0, (8, 0), (9, 20))];
     store_schedule(
       &database,
@@ -811,7 +770,7 @@ mod tests {
 
   #[tokio::test]
   async fn invalid_upstream_payload_without_cache_returns_a_domain_error() {
-    let (config, database) = state(1_000).await;
+    let (config, database, _pg) = state(1_000).await;
     let body = ceiti_body(
       "invalid",
       &Utc::now().to_rfc3339(),
@@ -834,7 +793,7 @@ mod tests {
 
   #[tokio::test]
   async fn corrupt_cached_rows_fail_domain_conversion() {
-    let (config, database) = state(60_000).await;
+    let (config, database, _pg) = state(60_000).await;
     let now = Utc::now();
     sqlx::query(
       "INSERT INTO default_schedule (id, import_id, published_at, last_checked_at)

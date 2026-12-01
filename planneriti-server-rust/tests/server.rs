@@ -1,5 +1,6 @@
 mod common;
 
+use pgtemp::PgTempDB;
 use std::{io, time::Duration};
 
 use anyhow::anyhow;
@@ -27,7 +28,7 @@ async fn response(mut stream: TcpStream, path: &str) -> io::Result<String> {
 
 #[tokio::test]
 async fn real_tcp_health_and_clean_shutdown() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = listener.local_addr().unwrap();
   let (stop_tx, stop_rx) = oneshot::channel();
@@ -191,10 +192,11 @@ async fn binary_handles_sigterm_and_closes_its_pool() {
   let address = reservation.local_addr().unwrap();
   drop(reservation);
 
-  let mut database = common::postgres_config();
+  let pg = PgTempDB::async_new().await;
+  let mut database = common::postgres_config_from_pg(&pg, "planneriti_test");
   database.name = common::fresh_database_name();
   database.pool.max_connections = 5;
-  common::create_database(&database).await;
+  common::create_database(&pg, &database).await;
   let envs = vec![
     ("DB_HOST", database.host.clone()),
     ("DB_PORT", database.port.to_string()),
@@ -213,6 +215,7 @@ async fn binary_handles_sigterm_and_closes_its_pool() {
     .env("ADMIN_SESSION_MAX_LIFETIME", "8h")
     .env("ADMIN_SESSION_RETENTION", "30d")
     .env("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m")
+    .env("ADMIN_SESSION_CLEANUP_RETRY_INTERVAL", "5m")
     .env("ADMIN_USERNAME", "admin")
     .env("ADMIN_PASSWORD_HASH", "hash")
     .env("SERVER_PORT", address.port().to_string())
@@ -271,5 +274,5 @@ async fn binary_handles_sigterm_and_closes_its_pool() {
   }
   assert!(pool_closed);
   assert!(TcpStream::connect(address).await.is_err());
-  common::drop_database(&database).await;
+  common::drop_database(&pg, &database).await;
 }

@@ -18,6 +18,7 @@ fn command(directory: &std::path::Path) -> Command {
     .env("ADMIN_SESSION_MAX_LIFETIME", "8h")
     .env("ADMIN_SESSION_RETENTION", "30d")
     .env("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m")
+    .env("ADMIN_SESSION_CLEANUP_RETRY_INTERVAL", "5m")
     .env("ADMIN_USERNAME", "admin")
     .env("ADMIN_PASSWORD_HASH", "hash")
     .env("RATE_LIMIT_GENERAL_REPLENISH", "12s")

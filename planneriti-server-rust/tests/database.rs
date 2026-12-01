@@ -1,6 +1,7 @@
 mod common;
 
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound, Utc};
+use pgtemp::PgTempDB;
 use planneriti_server_rust::{
   config::{DatabaseConfig, PoolConfig, PostgresTls},
   db::{
@@ -21,7 +22,9 @@ use sqlx::Executor;
 
 #[tokio::test]
 async fn postgres_migrations_create_all_application_tables() {
-  let database = common::connect_fresh(common::postgres_config()).await;
+  let pg = PgTempDB::async_new().await;
+  let config = common::postgres_config_from_pg(&pg, "planneriti_test");
+  let database = common::connect_fresh(&pg, config).await;
   let pool = &database.0;
 
   let tables: Vec<String> = sqlx::query_scalar(
@@ -65,9 +68,10 @@ async fn postgres_migrations_create_all_application_tables() {
 
 #[tokio::test]
 async fn connecting_does_not_run_migrations() {
-  let mut config = common::postgres_config();
+  let pg = PgTempDB::async_new().await;
+  let mut config = common::postgres_config_from_pg(&pg, "planneriti_test");
   config.name = format!("planneriti_test_connect_{}", std::process::id());
-  common::create_database(&config).await;
+  common::create_database(&pg, &config).await;
 
   let database = Database::connect(&config).await.unwrap();
   let tables: i64 = sqlx::query_scalar(
@@ -90,12 +94,12 @@ async fn connecting_does_not_run_migrations() {
   assert_eq!(tables, 0);
   database.close().await;
 
-  common::drop_database(&config).await;
+  common::drop_database(&pg, &config).await;
 }
 
 #[tokio::test]
 async fn schedule_refresh_updates_last_checked_without_rewriting_periods() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let pool = &state.database.0;
   let initial = Utc::now() - Duration::minutes(5);
   sqlx::query(
@@ -189,7 +193,7 @@ async fn transaction_contract(database: &Database) {
 
 #[tokio::test]
 async fn transactions_commit_rollback_and_classify_constraints() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   transaction_contract(&state.database).await;
   let pool = &state.database.0;
   pool
@@ -213,7 +217,7 @@ async fn transactions_commit_rollback_and_classify_constraints() {
 
 #[tokio::test]
 async fn exhausted_and_closed_pools_fail_with_typed_errors() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let pool = &state.database.0;
   let held = pool.acquire().await.unwrap();
   // Readiness has its own short deadline, independent of the longer acquisition timeout.
@@ -332,7 +336,7 @@ fn schedule_period(id: u16, start: (u32, u32), end: (u32, u32)) -> SchedulePerio
 
 #[tokio::test]
 async fn user_repository_reads_and_updates_tokens_and_login_state() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let pool = &state.database.0;
   let id: i64 = sqlx::query_scalar(
     "INSERT INTO users (email, password_hash, encryption_salt, encryption_nonce)
@@ -479,7 +483,7 @@ async fn user_repository_reads_and_updates_tokens_and_login_state() {
 
 #[tokio::test]
 async fn date_override_repository_lists_filters_and_maps_rows() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let pool = &state.database.0;
   let first = insert_override(pool, "2026-01-01", "empty", "New year", "import", true).await;
   let second = insert_override(pool, "2026-01-02", "modify", "Exam", "manual", true).await;
@@ -500,7 +504,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   .await
   .unwrap();
 
-  let overrides = state.database.list_date_overrides().await.unwrap();
+  let overrides = state.database.list().await.unwrap();
   assert_eq!(
     overrides.iter().map(|row| row.id.0).collect::<Vec<_>>(),
     [first, second, third]
@@ -523,11 +527,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   ));
   assert!(!overrides[2].is_active);
 
-  let periods = state
-    .database
-    .list_period_overrides_by_date_override_id(second)
-    .await
-    .unwrap();
+  let periods = state.database.list_periods_by_id(second).await.unwrap();
   assert_eq!(
     periods.iter().map(|period| period.id.0).collect::<Vec<_>>(),
     [0, 2]
@@ -543,7 +543,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   assert_eq!(
     state
       .database
-      .list_period_removals_by_date_override_id(second)
+      .list_removals_by_id(second)
       .await
       .unwrap()
       .iter()
@@ -558,7 +558,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   assert_eq!(
     state
       .database
-      .list_date_overrides_for_period_paged(None, None)
+      .list_by_period_paged(None, None)
       .await
       .unwrap()
       .len(),
@@ -567,7 +567,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   assert_eq!(
     state
       .database
-      .list_date_overrides_for_period_paged(Some(january_second), None)
+      .list_by_period_paged(Some(january_second), None)
       .await
       .unwrap()
       .len(),
@@ -576,7 +576,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   assert_eq!(
     state
       .database
-      .list_date_overrides_for_period_paged(None, Some(january_first))
+      .list_by_period_paged(None, Some(january_first))
       .await
       .unwrap()
       .len(),
@@ -585,7 +585,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   assert_eq!(
     state
       .database
-      .list_date_overrides_for_period_paged(Some(january_third), Some(january_third))
+      .list_by_period_paged(Some(january_third), Some(january_third))
       .await
       .unwrap()
       .len(),
@@ -594,7 +594,7 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   assert!(
     state
       .database
-      .list_date_overrides_for_period_paged(Some(january_third), Some(january_first))
+      .list_by_period_paged(Some(january_third), Some(january_first))
       .await
       .unwrap()
       .is_empty()
@@ -603,14 +603,14 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   assert!(
     state
       .database
-      .find_date_override(january_third)
+      .find_by_date(january_third)
       .await
       .unwrap()
       .is_none()
   );
   let found = state
     .database
-    .find_date_override(january_second)
+    .find_by_date(january_second)
     .await
     .unwrap()
     .unwrap();
@@ -622,17 +622,17 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
 
 #[tokio::test]
 async fn date_override_repository_rejects_invalid_database_values() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let pool = &state.database.0;
   insert_override(pool, "2026-02-01", "unknown", "", "manual", true).await;
   assert!(matches!(
-    state.database.list_date_overrides().await,
+    state.database.list().await,
     Err(DatabaseError::Domain(_))
   ));
   assert!(matches!(
     state
       .database
-      .find_date_override(NaiveDate::from_ymd_opt(2026, 2, 1).unwrap())
+      .find_by_date(NaiveDate::from_ymd_opt(2026, 2, 1).unwrap())
       .await,
     Err(DatabaseError::Domain(_))
   ));
@@ -647,10 +647,7 @@ async fn date_override_repository_rejects_invalid_database_values() {
   .await
   .unwrap();
   assert!(matches!(
-    state
-      .database
-      .list_period_overrides_by_date_override_id(valid)
-      .await,
+    state.database.list_periods_by_id(valid).await,
     Err(DatabaseError::Domain(_))
   ));
   sqlx::query(
@@ -661,10 +658,7 @@ async fn date_override_repository_rejects_invalid_database_values() {
   .await
   .unwrap();
   assert!(matches!(
-    state
-      .database
-      .list_period_removals_by_date_override_id(valid)
-      .await,
+    state.database.list_removals_by_id(valid).await,
     Err(DatabaseError::Domain(_))
   ));
   state.database.close().await;
@@ -672,7 +666,7 @@ async fn date_override_repository_rejects_invalid_database_values() {
 
 #[tokio::test]
 async fn encrypted_data_repository_supports_all_lookup_and_update_paths() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let pool = &state.database.0;
   let user_id: i64 = sqlx::query_scalar(
     "INSERT INTO users (email, password_hash, encryption_salt, encryption_nonce)
@@ -829,7 +823,7 @@ async fn encrypted_data_repository_supports_all_lookup_and_update_paths() {
 
 #[tokio::test]
 async fn document_repository_lists_filters_and_upserts_documents() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let old = state
     .database
     .upsert_historic_document(&HistoricDocumentInput {
@@ -996,7 +990,7 @@ async fn document_repository_lists_filters_and_upserts_documents() {
 
 #[tokio::test]
 async fn schedule_repository_enforces_monotonic_sync_state() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let published = Utc::now() - Duration::hours(2);
   let first_periods = [schedule_period(0, (8, 0), (9, 20))];
 

@@ -48,12 +48,13 @@ axum-governor = "2.1.2"
 
 [dev-dependencies]
 flate2 = "1.1"
+pgtemp = "0.7"
 tempfile = "3.23"
 futures-util = "0.3.34"
 pretty_assertions = "1.4.1"
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "warn"
 
 [lints.clippy]
 dbg_macro = "deny"

@@ -1,6 +1,7 @@
 mod common;
 
 use chrono::{DateTime, Duration, SubsecRound, Utc};
+use pgtemp::PgTempDB;
 use planneriti_server_rust::{
   db::{
     Database,
@@ -22,8 +23,11 @@ fn policy() -> SessionPolicy {
   }
 }
 
-async fn setup() -> Database {
-  common::connect_fresh(common::postgres_config()).await
+async fn setup() -> (Database, PgTempDB) {
+  let pg = PgTempDB::async_new().await;
+  let config = common::postgres_config_from_pg(&pg, "planneriti_test");
+  let database = common::connect_fresh(&pg, config).await;
+  (database, pg)
 }
 
 fn new_session(
@@ -43,7 +47,7 @@ fn new_session(
 
 #[tokio::test]
 async fn create_persists_the_provided_session_id() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   let session = new_session("alice", "token-a", now, now);
   let id = session.id;
@@ -65,7 +69,7 @@ async fn create_persists_the_provided_session_id() {
 
 #[tokio::test]
 async fn find_valid_returns_none_for_unknown_token() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let found = database
     .find_valid(&SecretString::from("unknown".to_string()), &policy())
     .await
@@ -76,7 +80,7 @@ async fn find_valid_returns_none_for_unknown_token() {
 
 #[tokio::test]
 async fn revoked_session_is_not_valid() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   database
     .create(new_session("alice", "token-a", now, now), &policy())
@@ -101,7 +105,7 @@ async fn revoked_session_is_not_valid() {
 
 #[tokio::test]
 async fn revoke_only_marks_non_revoked_sessions() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   database
     .create(new_session("alice", "token-a", now, now), &policy())
@@ -127,7 +131,7 @@ async fn revoke_only_marks_non_revoked_sessions() {
 
 #[tokio::test]
 async fn session_older_than_max_lifetime_is_not_valid() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   let expired = now - policy().max_lifetime - Duration::seconds(1);
   database
@@ -145,7 +149,7 @@ async fn session_older_than_max_lifetime_is_not_valid() {
 
 #[tokio::test]
 async fn session_at_exact_max_lifetime_is_not_valid() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   let boundary = now - policy().max_lifetime;
   database
@@ -166,7 +170,7 @@ async fn session_at_exact_max_lifetime_is_not_valid() {
 
 #[tokio::test]
 async fn session_just_within_max_lifetime_is_valid() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   let created = now - policy().max_lifetime + Duration::seconds(1);
   database
@@ -185,7 +189,7 @@ async fn session_just_within_max_lifetime_is_valid() {
 
 #[tokio::test]
 async fn session_idle_longer_than_idle_timeout_is_not_valid() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   let last_used = now - policy().idle_timeout - Duration::seconds(1);
   database
@@ -206,7 +210,7 @@ async fn session_idle_longer_than_idle_timeout_is_not_valid() {
 
 #[tokio::test]
 async fn session_at_exact_idle_timeout_is_not_valid() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   let boundary = now - policy().idle_timeout;
   database
@@ -227,7 +231,7 @@ async fn session_at_exact_idle_timeout_is_not_valid() {
 
 #[tokio::test]
 async fn find_valid_updates_last_used_when_stale_beyond_interval() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   let stale = now - Duration::minutes(10);
   database
@@ -247,7 +251,7 @@ async fn find_valid_updates_last_used_when_stale_beyond_interval() {
 
 #[tokio::test]
 async fn find_valid_keeps_last_used_within_update_interval() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   let fresh = now - Duration::minutes(1);
   database
@@ -266,7 +270,7 @@ async fn find_valid_keeps_last_used_within_update_interval() {
 
 #[tokio::test]
 async fn delete_expired_removes_only_revoked_sessions_past_retention() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   let old_revoked = now - Duration::days(31);
 
@@ -309,7 +313,7 @@ async fn delete_expired_removes_only_revoked_sessions_past_retention() {
 
 #[tokio::test]
 async fn delete_expired_purges_non_revoked_expired_sessions() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   // 31 days old: past both max_lifetime (8h) and idle_timeout (30m).
   let old = now - Duration::days(31);
@@ -337,7 +341,7 @@ async fn delete_expired_purges_non_revoked_expired_sessions() {
 
 #[tokio::test]
 async fn create_revokes_oldest_sessions_when_exceeding_max_active_sessions() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   let mut ids = Vec::new();
   for (index, token) in ["t0", "t1", "t2"].iter().enumerate() {
@@ -390,7 +394,7 @@ async fn create_revokes_oldest_sessions_when_exceeding_max_active_sessions() {
 
 #[tokio::test]
 async fn create_within_the_limit_revokes_nothing() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   for (index, token) in ["t0", "t1"].iter().enumerate() {
     let created = now - Duration::seconds(index as i64);
@@ -405,7 +409,7 @@ async fn create_within_the_limit_revokes_nothing() {
 
 #[tokio::test]
 async fn create_does_not_count_expired_sessions_against_the_limit() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   // Two idle-expired sessions exist, so they must not force a revocation.
   for index in 0..2 {
@@ -436,7 +440,7 @@ async fn create_does_not_count_expired_sessions_against_the_limit() {
 
 #[tokio::test]
 async fn sessions_are_scoped_per_username() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   let now = Utc::now().trunc_subsecs(6);
   for (index, username) in ["alice", "bob", "carol", "dave"].iter().enumerate() {
     let created = now - Duration::seconds(index as i64);
@@ -452,7 +456,7 @@ async fn sessions_are_scoped_per_username() {
 
 #[tokio::test]
 async fn delete_expired_with_no_sessions_is_a_noop() {
-  let database = setup().await;
+  let (database, _pg) = setup().await;
   database.delete_expired(&policy()).await.unwrap();
   database.close().await;
 }

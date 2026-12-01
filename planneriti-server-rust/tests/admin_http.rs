@@ -75,7 +75,7 @@ async fn login(
 
 #[tokio::test]
 async fn login_without_an_origin_is_rejected() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   let response = login(&router, "admin", ADMIN_PASSWORD, None).await;
@@ -90,7 +90,7 @@ async fn login_without_an_origin_is_rejected() {
 
 #[tokio::test]
 async fn login_rejects_origins_that_do_not_exactly_match() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   for origin in [
@@ -129,7 +129,7 @@ async fn login_rejects_origins_that_do_not_exactly_match() {
 
 #[tokio::test]
 async fn login_with_the_trusted_origin_succeeds_and_sets_one_session_cookie() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   let response = login(&router, "admin", ADMIN_PASSWORD, Some(FRONTEND_ORIGIN)).await;
@@ -166,7 +166,7 @@ async fn login_with_the_trusted_origin_succeeds_and_sets_one_session_cookie() {
 
 #[tokio::test]
 async fn login_trims_the_username() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   let response = login(&router, "  admin  ", ADMIN_PASSWORD, Some(FRONTEND_ORIGIN)).await;
@@ -178,7 +178,7 @@ async fn login_trims_the_username() {
 
 #[tokio::test]
 async fn login_without_a_configured_frontend_origin_falls_back_to_same_origin() {
-  let state = common::admin_state_with(
+  let (state, _pg) = common::admin_state_with(
     |config| {
       config.http.frontend_origin = None;
     },
@@ -208,7 +208,7 @@ async fn login_without_a_configured_frontend_origin_falls_back_to_same_origin() 
 
 #[tokio::test]
 async fn login_rejects_invalid_and_blank_credentials() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   let response = login(&router, "admin", "wrong password", Some(FRONTEND_ORIGIN)).await;
@@ -225,7 +225,7 @@ async fn login_rejects_invalid_and_blank_credentials() {
 
 #[tokio::test]
 async fn session_requires_a_valid_session_cookie() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   let response = router
@@ -256,7 +256,7 @@ async fn session_requires_a_valid_session_cookie() {
 
 #[tokio::test]
 async fn session_returns_the_expiration_derived_from_the_max_lifetime() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   let login_response = login(&router, "admin", ADMIN_PASSWORD, Some(FRONTEND_ORIGIN)).await;
@@ -286,7 +286,7 @@ async fn session_returns_the_expiration_derived_from_the_max_lifetime() {
 
 #[tokio::test]
 async fn logout_revokes_the_session_and_clears_the_cookie() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   let login_response = login(&router, "admin", ADMIN_PASSWORD, Some(FRONTEND_ORIGIN)).await;
@@ -330,7 +330,7 @@ async fn logout_revokes_the_session_and_clears_the_cookie() {
 
 #[tokio::test]
 async fn logout_requires_authentication_and_a_trusted_origin() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   // The trusted-origin policy runs before authentication.
@@ -363,7 +363,7 @@ async fn logout_requires_authentication_and_a_trusted_origin() {
 
 #[tokio::test]
 async fn state_changing_operations_cannot_be_sent_via_get() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   for (path, origin) in [
@@ -413,7 +413,7 @@ async fn state_changing_operations_cannot_be_sent_via_get() {
 
 #[tokio::test]
 async fn cors_preflight_for_admin_login_allows_only_the_trusted_origin() {
-  let state = common::admin_state(ADMIN_PASSWORD).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());
 
   let preflight = router
