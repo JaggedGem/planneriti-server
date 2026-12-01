@@ -48,6 +48,8 @@ pub trait DateOverrideRepository {
   ) -> impl Future<Output = DatabaseResult<Option<DateOverride>>>;
 
   fn delete(&self, id: OverrideId) -> impl Future<Output = DatabaseResult<bool>>;
+
+  fn bulk_delete(&self, ids: &[OverrideId]) -> impl Future<Output = DatabaseResult<u64>>;
 }
 
 #[derive(Default)]
@@ -505,5 +507,20 @@ impl DateOverrideRepository for Database {
       .rows_affected();
 
     Ok(deleted == 1)
+  }
+
+  async fn bulk_delete(&self, ids: &[OverrideId]) -> DatabaseResult<u64> {
+    let ids: Vec<i64> = ids.iter().map(|id| id.0).collect();
+
+    let mut tx = self.0.begin().await?;
+
+    let result = sqlx::query("DELETE FROM date_overrides WHERE id = ANY($1)")
+      .bind(&ids)
+      .execute(&mut *tx)
+      .await?;
+
+    tx.commit().await?;
+
+    Ok(result.rows_affected())
   }
 }
