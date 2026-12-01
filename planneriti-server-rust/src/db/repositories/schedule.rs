@@ -23,6 +23,11 @@ use crate::{
   },
 };
 
+pub struct ActiveUpdate {
+  pub id: OverrideId,
+  pub is_active: bool,
+}
+
 pub trait DateOverrideRepository {
   fn list(
     &self,
@@ -50,6 +55,11 @@ pub trait DateOverrideRepository {
   fn delete(&self, id: OverrideId) -> impl Future<Output = DatabaseResult<bool>>;
 
   fn bulk_delete(&self, ids: &[OverrideId]) -> impl Future<Output = DatabaseResult<u64>>;
+
+  fn bulk_update_active(
+    &self,
+    updates: &[ActiveUpdate],
+  ) -> impl Future<Output = DatabaseResult<u64>>;
 }
 
 #[derive(Default)]
@@ -512,14 +522,34 @@ impl DateOverrideRepository for Database {
   async fn bulk_delete(&self, ids: &[OverrideId]) -> DatabaseResult<u64> {
     let ids: Vec<i64> = ids.iter().map(|id| id.0).collect();
 
-    let mut tx = self.0.begin().await?;
-
     let result = sqlx::query("DELETE FROM date_overrides WHERE id = ANY($1)")
       .bind(&ids)
-      .execute(&mut *tx)
+      .execute(&self.0)
       .await?;
 
-    tx.commit().await?;
+    Ok(result.rows_affected())
+  }
+
+  async fn bulk_update_active(&self, updates: &[ActiveUpdate]) -> DatabaseResult<u64> {
+    let mut query = QueryBuilder::<Postgres>::new(
+      "
+    UPDATE date_overrides AS d
+      SET is_active = up.is_active
+      FROM (",
+    );
+
+    query.push_values(updates, |mut row, update| {
+      row.push_bind(update.id.0).push_bind(update.is_active);
+    });
+
+    query.push(
+      "
+    ) AS up(id, is_active)
+    WHERE d.id = up.id
+    ",
+    );
+
+    let result = query.build().execute(&self.0).await?;
 
     Ok(result.rows_affected())
   }
