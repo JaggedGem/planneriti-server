@@ -20,6 +20,7 @@ pub struct DateOverrideRow {
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct DateOverridePeriodsRow {
+  pub override_id: i64,
   pub period_index: i32,
   pub start_time: NaiveTime,
   pub end_time: NaiveTime,
@@ -27,10 +28,8 @@ pub struct DateOverridePeriodsRow {
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct DateOverrideRemovedPeriodsRow {
-  pub id: i64,
   pub override_id: i64,
   pub period_index: i32,
-  pub created_at: NaiveDateTime,
 }
 
 #[derive(Debug, sqlx::FromRow)]

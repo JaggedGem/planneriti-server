@@ -503,6 +503,14 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   .execute(pool)
   .await
   .unwrap();
+  sqlx::query(
+    "INSERT INTO date_override_periods (override_id, period_index, start_time, end_time)
+     VALUES ($1, 1, '09:00', '10:00')",
+  )
+  .bind(third)
+  .execute(pool)
+  .await
+  .unwrap();
 
   let overrides = state.database.list().await.unwrap();
   assert_eq!(
@@ -548,18 +556,40 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
       .collect::<Vec<_>>(),
     [1]
   );
+  assert_eq!(
+    overrides[2]
+      .periods
+      .iter()
+      .map(|period| period.id.0)
+      .collect::<Vec<_>>(),
+    [1]
+  );
 
   let january_first = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
   let january_second = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
   let january_third = NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
+  let all_paged = state
+    .database
+    .list_by_period_paged(None, None)
+    .await
+    .unwrap();
+  assert_eq!(all_paged.len(), 3);
+  assert_eq!(all_paged[1].periods.len(), 2);
   assert_eq!(
-    state
-      .database
-      .list_by_period_paged(None, None)
-      .await
-      .unwrap()
-      .len(),
-    3
+    all_paged[1]
+      .removals
+      .iter()
+      .map(|period| period.0)
+      .collect::<Vec<_>>(),
+    [1]
+  );
+  assert_eq!(
+    all_paged[2]
+      .periods
+      .iter()
+      .map(|period| period.id.0)
+      .collect::<Vec<_>>(),
+    [1]
   );
   assert_eq!(
     state
