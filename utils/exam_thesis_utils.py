@@ -175,6 +175,92 @@ _get_or_refresh_document_entry = odu._get_or_refresh_document_entry
 discover_document_candidates = odu.discover_document_candidates
 
 
+# The two dialog grids are populated from pipe-delimited template literals in
+# the returned page. Read those literals as data without executing JavaScript.
+def _dialog_events(html, document_type, group, now):
+    section, setup = {"exam": ("examene", "setupExams"), "thesis": ("teze", "setupTeze")}[document_type]
+    if not re.search(rf"""<section\b[^>]*\bdata-co-detail\s*=\s*["']{section}["']""", html, re.I):
+        return []
+    table = re.search(
+        rf"\bfunction\s+{setup}\s*\(\s*\)\s*\{{\s*(?://[^\n]*\s*)*"
+        r"(?:const|let)\s+\w+\s*=\s*`([^`]*)`",
+        html,
+    )
+    if not table:
+        return []
+    events = []
+    period_times = _get_thesis_period_times() if document_type == "thesis" else {}
+    context = (_current_academic_year(now), _current_semester(now))
+    for line in table[1].splitlines():
+        fields = [field.strip() for field in line.split("|")]
+        if len(fields) != 6:
+            continue
+        label, date, subject, teacher, slot, room = fields
+        try:
+            info = parse_group_info(label)
+            day = datetime.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            continue
+        if not subject or (group and info.normalized != _normalize_group(group)):
+            continue
+        if (_current_academic_year(day), _current_semester(day)) != context:
+            continue
+        event = dict(group=label, date=date, subject=subject, teacher=teacher,
+                     room=room, subgroup=None, type=document_type)
+        if document_type == "exam":
+            if not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", slot):
+                continue
+            event["time"] = slot.zfill(5)
+        else:
+            if not re.fullmatch(r"\d+(?:\s*[-–,]\s*\d+)*", slot):
+                continue
+            periods = [int(token) for token in re.findall(r"\d+", slot)]
+            subgroup = re.search(r"\s*·\s*subgrupa\s+(\d+|[IVX]+)$", subject, re.I)
+            if subgroup:
+                token = subgroup[1].upper()
+                event.update(subject=subject[:subgroup.start()], subgroup=str(
+                    int(token) if token.isdigit() else _roman_to_int(token)))
+            event.update(period=periods[0], periodLabel=slot,
+                         startTime=period_times.get(periods[0], (None, None))[0],
+                         endTime=period_times.get(periods[-1], (None, None))[1])
+        events.append(event)
+    return events
+
+
+def _add_dialog_events(payload, document_type, group, now):
+    if document_type not in {"exam", "thesis"} or payload.get("reasonCode") == "invalid_group_format":
+        return payload
+    try:
+        html = fetch_live_orar_html()
+    except (OSError, ValueError):
+        return payload
+    rows = _dialog_events(html, document_type, group, now)
+    if not rows:
+        return payload
+
+    section = "examene" if document_type == "exam" else "teze"
+    candidate = {"url": LIVE_ORAR_URL, "filename": section}
+    if document_type == "exam":
+        years = sorted({parse_group_info(row["group"]).study_year for row in rows})
+        candidate.update(examStudyYears=years, examStudyYear=years[0] if len(years) == 1 else None)
+    descriptor = _build_document_descriptor(candidate, document_type, now, source="live_ceiti_html")
+    source = {"url": LIVE_ORAR_URL, "filename": section}
+    def identity(event):
+        return (_normalize_group(event["group"]), event["date"], _normalize_text(event["subject"]),
+                event.get("subgroup"), event.get("time"), event.get("period"))
+
+    # Prefer dialog details for matching sessions while keeping PDF-only events.
+    html_keys = {identity(row) for row in rows}
+    pdf_rows = [row for row in payload["events"] if identity(row) not in html_keys]
+    for row in rows:
+        row["sourceDocument"] = source
+    payload.update(available=True, document=payload["document"] if pdf_rows else descriptor,
+                   events=pdf_rows + rows, reason=None, reasonCode=None)
+    payload["availableDocuments"].append(descriptor)
+    payload.pop("historicAvailability", None)
+    return payload
+
+
 def resolve_document_for_request(
     document_type: str,
     group: str = "",
@@ -193,13 +279,14 @@ def resolve_document_for_request(
             exam_study_year_override=variant,
         )
 
-    return odu.resolve_document_for_request(
+    payload = odu.resolve_document_for_request(
         document_type,
         group=group,
         now=now,
         discover_candidates=discover_document_candidates,
         refresh_entry=refresh_entry,
     )
+    return _add_dialog_events(payload, document_type, group.strip() if group else "", now)
 
 
 def resolve_historic_document_for_request(
