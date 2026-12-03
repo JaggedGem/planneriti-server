@@ -31,12 +31,17 @@ pub struct ScheduleResult<T> {
 }
 
 impl ScheduleService {
-  pub fn new(ceiti_client: CeitiClient, db: Database, config: Config) -> Self {
+  pub fn new(
+    ceiti_client: CeitiClient,
+    db: Database,
+    config: Config,
+    cache: ScheduleCache,
+  ) -> Self {
     Self {
       ceiti_client,
       db,
       config,
-      cache: ScheduleCache::new(),
+      cache,
     }
   }
 
@@ -523,18 +528,29 @@ mod tests {
     format!("http://{address}")
   }
 
-  fn service(config: &Config, database: &Database, base_url: impl Into<String>) -> ScheduleService {
+  fn service(
+    config: &Config,
+    database: &Database,
+    base_url: impl Into<String>,
+    cache: &ScheduleCache,
+  ) -> ScheduleService {
     ScheduleService::new(
       CeitiClient::with_base_url(base_url),
       database.clone(),
       config.clone(),
+      cache.clone(),
     )
   }
 
   #[tokio::test]
   async fn expiry_uses_the_configured_window() {
     let (base_config, database, _pg) = state(1_000).await;
-    let service = ScheduleService::new(CeitiClient::new(), database.clone(), base_config);
+    let service = ScheduleService::new(
+      CeitiClient::new(),
+      database.clone(),
+      base_config,
+      ScheduleCache::new(),
+    );
     let now = Utc::now();
 
     assert!(!service.is_expired(now));
@@ -544,7 +560,12 @@ mod tests {
 
     let mut config = config(1_000);
     config.schedule_expiry_ms = u64::MAX;
-    let service = ScheduleService::new(CeitiClient::new(), database.clone(), config);
+    let service = ScheduleService::new(
+      CeitiClient::new(),
+      database.clone(),
+      config,
+      ScheduleCache::new(),
+    );
     assert!(service.is_expired(now));
     database.close().await;
   }
@@ -555,7 +576,12 @@ mod tests {
     let expected = vec![period(0, (8, 0), (9, 20))];
     store_schedule(&database, "cached", Utc::now(), Utc::now(), &expected).await;
 
-    let service = service(&config, &database, refused_base_url().await);
+    let service = service(
+      &config,
+      &database,
+      refused_base_url().await,
+      &ScheduleCache::new(),
+    );
     let schedule = service.get_default_schedule().await.unwrap();
     assert_eq!(schedule.data.len(), 1);
     assert_eq!(schedule.data[0].id.0, 0);
@@ -574,7 +600,7 @@ mod tests {
     );
     let (base_url, server) = serve_once("200 OK", body).await;
 
-    let schedule = service(&config, &database, base_url)
+    let schedule = service(&config, &database, base_url, &ScheduleCache::new())
       .get_default_schedule()
       .await
       .unwrap();
@@ -614,7 +640,7 @@ mod tests {
     );
     let (base_url, server) = serve_once("200 OK", body).await;
 
-    let schedule = service(&config, &database, base_url)
+    let schedule = service(&config, &database, base_url, &ScheduleCache::new())
       .get_default_schedule()
       .await
       .unwrap();
@@ -650,7 +676,7 @@ mod tests {
     );
     let (base_url, server) = serve_once("200 OK", body).await;
 
-    let schedule = service(&config, &database, base_url)
+    let schedule = service(&config, &database, base_url, &ScheduleCache::new())
       .get_default_schedule()
       .await
       .unwrap();
@@ -680,7 +706,7 @@ mod tests {
     let body = ceiti_body("new", &published_at.to_rfc3339(), &[(1, "10:00", "11:20")]);
     let (base_url, server) = serve_once("200 OK", body).await;
 
-    let schedule = service(&config, &database, base_url)
+    let schedule = service(&config, &database, base_url, &ScheduleCache::new())
       .get_default_schedule()
       .await
       .unwrap();
@@ -711,10 +737,15 @@ mod tests {
     )
     .await;
 
-    let schedule = service(&config, &database, refused_base_url().await)
-      .get_default_schedule()
-      .await
-      .unwrap();
+    let schedule = service(
+      &config,
+      &database,
+      refused_base_url().await,
+      &ScheduleCache::new(),
+    )
+    .get_default_schedule()
+    .await
+    .unwrap();
     assert_eq!(schedule.data.len(), 1);
     assert_eq!(schedule.data[0].start_time, cached[0].start_time);
     database.close().await;
@@ -723,7 +754,12 @@ mod tests {
   #[tokio::test]
   async fn missing_cache_returns_upstream_errors() {
     let (config, database, _pg) = state(1_000).await;
-    let service = service(&config, &database, refused_base_url().await);
+    let service = service(
+      &config,
+      &database,
+      refused_base_url().await,
+      &ScheduleCache::new(),
+    );
     assert!(matches!(
       service.get_default_schedule().await,
       Err(ScheduleServiceError::Ceiti(_))
@@ -750,7 +786,7 @@ mod tests {
       &[(0, "08:00", "09:20")],
     );
     let (base_url, server) = serve_once("200 OK", body).await;
-    let schedule = service(&config, &database, base_url)
+    let schedule = service(&config, &database, base_url, &ScheduleCache::new())
       .get_default_schedule()
       .await
       .unwrap();
@@ -771,7 +807,7 @@ mod tests {
     );
     let (base_url, server) = serve_once("200 OK", body).await;
 
-    let error = service(&config, &database, base_url)
+    let error = service(&config, &database, base_url, &ScheduleCache::new())
       .get_default_schedule()
       .await
       .unwrap_err();
@@ -805,10 +841,15 @@ mod tests {
     .await
     .unwrap();
 
-    let error = service(&config, &database, refused_base_url().await)
-      .get_default_schedule()
-      .await
-      .unwrap_err();
+    let error = service(
+      &config,
+      &database,
+      refused_base_url().await,
+      &ScheduleCache::new(),
+    )
+    .get_default_schedule()
+    .await
+    .unwrap_err();
     assert!(matches!(
       error,
       ScheduleServiceError::Domain(DomainError::InvalidPeriodNumber)

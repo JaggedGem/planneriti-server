@@ -14,15 +14,21 @@ use crate::http::middleware::apply_api_key_auth;
 use crate::http::middleware::rate_limit::RateLimitLayers;
 use crate::http::routes::{admin_router, protected_router, public_router};
 use crate::services::admin::AdminAuthService;
-use crate::services::schedule::ScheduleService;
+use crate::services::schedule::{DateOverrideService, ScheduleService};
 use crate::{config::Config, http::routes::not_found};
 use middleware::{apply_observability, apply_policy};
+
+#[derive(Clone)]
+pub struct ScheduleState {
+  pub service: Arc<ScheduleService>,
+  pub overrides: Arc<DateOverrideService>,
+}
 
 #[derive(Clone, FromRef)]
 pub struct AppState {
   pub config: Arc<Config>,
   pub database: Database,
-  pub schedule: Arc<ScheduleService>,
+  pub schedule: ScheduleState,
   pub admin: Arc<AdminAuthService>,
 }
 

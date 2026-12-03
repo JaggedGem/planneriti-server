@@ -6,12 +6,12 @@ use planneriti_server_rust::{
   cleanup::spawn_cleanup_task,
   config::Config,
   db::{Database, repositories::admin_session::SessionPolicy},
-  http::{AppState, build_router},
+  http::{AppState, ScheduleState, build_router},
   integrations::ceiti::CeitiClient,
   logging, server,
   services::{
     admin::{AdminAuthService, credentials::hash_password},
-    schedule::ScheduleService,
+    schedule::{DateOverrideService, ScheduleService, cache::ScheduleCache},
   },
   shutdown,
 };
@@ -29,7 +29,11 @@ struct Arguments {
   password: Option<SecretString>,
 }
 
-async fn run_server(config: Config, database: Database) -> Result<()> {
+async fn run_server(
+  config: Config,
+  database: Database,
+  schedule_cache: ScheduleCache,
+) -> Result<()> {
   let address = SocketAddr::new(config.server.host, config.server.port);
   let listener = TcpListener::bind(address)
     .await
@@ -38,12 +42,17 @@ async fn run_server(config: Config, database: Database) -> Result<()> {
     CeitiClient::new(),
     database.clone(),
     config.clone(),
+    schedule_cache.clone(),
   ));
+  let override_service = Arc::new(DateOverrideService::new(database.clone(), schedule_cache));
   let admin_auth_service = AdminAuthService::new(database.clone(), config.admin.clone());
   let router = build_router(AppState {
     config: Arc::new(config),
     database,
-    schedule: schedule_service,
+    schedule: ScheduleState {
+      service: schedule_service,
+      overrides: override_service,
+    },
     admin: Arc::new(admin_auth_service),
   });
   tracing::info!(address = %listener.local_addr()?, "HTTP server listening");
@@ -109,7 +118,8 @@ async fn run(config: Config) -> Result<()> {
       .to_std()
       .unwrap_or(Duration::ZERO),
   );
-  let server_result = run_server(config, database.clone()).await;
+  let schedule_cache = ScheduleCache::new();
+  let server_result = run_server(config, database.clone(), schedule_cache).await;
   let cleanup_abort = shutdown::abort_cleanup(cleanup_task).await;
   let db_close_result = shutdown::close_database(&database).await;
   // Preserve the original server failure even when closing the pool also fails.

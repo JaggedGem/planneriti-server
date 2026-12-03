@@ -17,10 +17,13 @@ use planneriti_server_rust::{
     SecurityConfig, ServerConfig,
   },
   db::Database,
-  http::AppState,
+  http::{AppState, ScheduleState},
   integrations::ceiti::CeitiClient,
   services::{
-    admin::AdminAuthService, admin::credentials::hash_password, schedule::ScheduleService,
+    admin::AdminAuthService,
+    admin::credentials::hash_password,
+    schedule::cache::ScheduleCache,
+    schedule::{DateOverrideService, ScheduleService},
   },
 };
 use secrecy::SecretString;
@@ -222,16 +225,25 @@ pub async fn state_with(mut mutate: impl FnMut(&mut Config)) -> (AppState, PgTem
   create_database(&pg, &config.database).await;
   let database = Database::connect(&config.database).await.unwrap();
   database.migrate().await.unwrap();
+  let schedule_cache = ScheduleCache::new();
   let schedule_service = Arc::new(ScheduleService::new(
     CeitiClient::new(),
     database.clone(),
     config.clone(),
+    schedule_cache.clone(),
+  ));
+  let override_service = Arc::new(DateOverrideService::new(
+    database.clone(),
+    schedule_cache.clone(),
   ));
   let admin_auth_service = AdminAuthService::new(database.clone(), config.clone().admin);
   let state = AppState {
     config: Arc::new(config),
     database,
-    schedule: schedule_service,
+    schedule: ScheduleState {
+      service: schedule_service,
+      overrides: override_service,
+    },
     admin: Arc::new(admin_auth_service),
   };
 

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use axum::{
   Json,
   extract::{Query, State},
@@ -16,10 +14,10 @@ use crate::{
   domain::schedule::period::SchedulePeriod,
   error::{AppResponse, AppResult},
   http::{
+    ScheduleState,
     dto::schedule::ScheduleResponse,
     routes::schedule::handlers::categorized::{get_schedule_by_date, get_schedule_by_week},
   },
-  services::schedule::ScheduleService,
 };
 
 #[derive(Debug, Serialize)]
@@ -33,10 +31,10 @@ pub struct ScheduleParams {
 }
 
 pub async fn default_schedule(
-  State(schedule_service): State<Arc<ScheduleService>>,
+  State(schedule): State<ScheduleState>,
   if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> AppResult<Json<DefaultScheduleResponse>> {
-  let schedule = schedule_service.get_default_schedule().await?;
+  let schedule = schedule.service.get_default_schedule().await?;
 
   if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
     (if_none_match, schedule.etag.clone())
@@ -55,12 +53,12 @@ pub async fn default_schedule(
 
 pub async fn schedule(
   Query(params): Query<ScheduleParams>,
-  State(schedule): State<Arc<ScheduleService>>,
+  State(schedule): State<ScheduleState>,
   if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> AppResult<Json<ScheduleResponse>> {
   match params.date {
     Some(date) => {
-      let data = get_schedule_by_date(date, schedule).await?;
+      let data = get_schedule_by_date(date, schedule.service).await?;
 
       if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
         (if_none_match, data.headers.typed_get::<ETag>())
@@ -72,7 +70,8 @@ pub async fn schedule(
       Ok(data.map(|body| Json(ScheduleResponse::Date(body))))
     }
     None => {
-      let data = get_schedule_by_week(params.week_offset, params.anchor_date, schedule).await?;
+      let data =
+        get_schedule_by_week(params.week_offset, params.anchor_date, schedule.service).await?;
 
       if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
         (if_none_match, data.headers.typed_get::<ETag>())
