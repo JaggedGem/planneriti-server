@@ -76,7 +76,7 @@ pub struct CreateDateOverrideRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub struct CreateDateOverrideResponse(DateOverrideResponse);
+pub struct CreateDateOverrideResponse(pub DateOverrideResponse);
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateDateOverrideRequest {
