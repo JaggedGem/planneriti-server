@@ -4,16 +4,16 @@ use crate::{
   common::PaginatedResult,
   db::{
     Database,
-    models::schedule::{
-      DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, Pagination, SortDirection,
-    },
     repositories::schedule::{ActiveUpdate, DateOverrideRepository},
   },
   domain::{
     error::DomainError,
     schedule::{
       OverrideId,
-      date_override::{NewDateOverride, UpdateDateOverride},
+      date_override::{
+        DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, NewDateOverride,
+        Pagination, SortDirection, UpdateDateOverride,
+      },
       period::DateOverride,
     },
   },

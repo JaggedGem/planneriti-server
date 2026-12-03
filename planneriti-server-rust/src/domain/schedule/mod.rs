@@ -1,9 +1,9 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub mod date_override;
 pub mod period;
 
-#[derive(Debug, Copy, Clone, Serialize)]
+#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
 pub struct PeriodId(pub u16);
 
 impl PeriodId {
@@ -12,7 +12,7 @@ impl PeriodId {
   }
 }
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
 pub struct OverrideId(pub i64);
 
 impl OverrideId {

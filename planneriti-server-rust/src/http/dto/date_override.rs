@@ -1,0 +1,101 @@
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+use crate::domain::schedule::{
+  OverrideId, PeriodId,
+  period::{OverrideMode, OverrideSource, SchedulePeriod},
+};
+
+#[derive(Debug, Deserialize)]
+pub struct DateOverrideListQuery {
+  pub start_date: Option<NaiveDate>,
+  pub end_date: Option<NaiveDate>,
+  pub is_active: Option<bool>,
+  pub search: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DateOverrideResponse {
+  pub id: OverrideId,
+  pub date: NaiveDate,
+  pub mode: OverrideMode,
+  pub reason: String,
+  pub is_active: bool,
+  pub source: OverrideSource,
+
+  pub periods: Vec<SchedulePeriod>,
+  pub removals: Vec<PeriodId>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DateOverrideListResponse {
+  pub items: Vec<DateOverrideResponse>,
+  pub total: u64,
+  pub page: u32,
+  pub page_size: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateDateOverrideRequest {
+  pub date: NaiveDate,
+  pub mode: OverrideMode,
+  pub reason: String,
+  pub replace_weekday: Option<String>,
+  pub recover_from_date: Option<NaiveDate>,
+  pub is_active: bool,
+  pub source: OverrideSource,
+
+  pub periods: Vec<SchedulePeriod>,
+  pub removals: Vec<PeriodId>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreateDateOverrideResponse(DateOverrideResponse);
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateDateOverrideRequest {
+  pub mode: Option<OverrideMode>,
+  pub reason: Option<String>,
+  pub replace_weekday: Option<String>,
+  pub recover_from_date: Option<NaiveDate>,
+  pub is_active: Option<bool>,
+  pub source: Option<OverrideSource>,
+  pub updated_by: Option<String>,
+
+  pub periods: Option<Vec<SchedulePeriod>>,
+  pub removals: Option<Vec<PeriodId>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UpdateDateOverrideResponse(DateOverrideResponse);
+
+#[derive(Debug, Deserialize)]
+pub struct BulkDeleteDateOverridesRequest {
+  pub ids: Vec<OverrideId>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BulkDeleteDateOverridesResponse {
+  pub requested: u32,
+  pub affected: u32,
+  pub not_found_ids: Vec<OverrideId>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BulkSetDateOverrideStatusRequest {
+  pub overrides: Vec<DateOverrideStatusUpdate>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DateOverrideStatusUpdate {
+  pub id: OverrideId,
+  pub status: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BulkSetDateOverrideStatusResponse {
+  pub requested: u32,
+  pub affected: u32,
+  pub unchanged: u32,
+  pub not_found_ids: Vec<OverrideId>,
+}

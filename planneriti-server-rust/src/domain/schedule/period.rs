@@ -3,9 +3,9 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc, Weekday};
 use super::{OverrideId, PeriodId};
 use crate::common::serde::time::minute_precision;
 use crate::domain::error::{DomainError, DomainResult};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SchedulePeriod {
   pub id: PeriodId,
 
@@ -30,7 +30,7 @@ impl SchedulePeriod {
   }
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverrideSource {
   Manual,
@@ -110,7 +110,7 @@ pub enum DayState {
   Normal,
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverrideMode {
   Replace,

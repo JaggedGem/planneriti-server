@@ -6,10 +6,7 @@ use planneriti_server_rust::{
   config::{DatabaseConfig, PoolConfig, PostgresTls},
   db::{
     ConstraintKind, Database, DatabaseError,
-    models::schedule::{
-      DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, Pagination,
-      ScheduleSyncStateRow, SortDirection, UpdateDateOverride, UpdateValue,
-    },
+    models::schedule::{ScheduleSyncStateRow, UpdateDateOverride, UpdateValue},
     repositories::{
       default_schedule::ScheduleRepository,
       document::{ExamThesisDocumentsRepository, HistoricDocumentInput},
@@ -18,7 +15,13 @@ use planneriti_server_rust::{
       user::UserRepository,
     },
   },
-  domain::schedule::{OverrideId, PeriodId, period::SchedulePeriod},
+  domain::schedule::{
+    OverrideId, PeriodId,
+    date_override::{
+      DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, Pagination, SortDirection,
+    },
+    period::SchedulePeriod,
+  },
   http::dto::schedule::ByDateResponse,
   services::schedule::{DateOverrideService, cache::ScheduleCache},
 };
