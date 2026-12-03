@@ -1,6 +1,6 @@
 use axum::{
   Extension, Json,
-  extract::{Query, State},
+  extract::{Path, Query, State},
 };
 use reqwest::StatusCode;
 
@@ -8,9 +8,12 @@ use crate::{
   db::models::schedule::NewDateOverride,
   domain::{
     admin::session::AdminSession,
-    schedule::date_override::{DateOverrideFilters, DateOverrideSorting, Pagination},
+    schedule::{
+      OverrideId,
+      date_override::{DateOverrideFilters, DateOverrideSorting, Pagination},
+    },
   },
-  error::{AppResponse, AppResult},
+  error::{AppError, AppResponse, AppResult, NotFoundKind},
   http::{
     ScheduleState,
     dto::date_override::{
@@ -138,6 +141,35 @@ pub async fn create(
   };
 
   let response = AppResponse::new(StatusCode::OK, Json(CreateDateOverrideResponse(body)));
+
+  Ok(response)
+}
+
+pub async fn get_override(
+  State(schedule): State<ScheduleState>,
+  Path(id): Path<OverrideId>,
+) -> AppResult<Json<DateOverrideResponse>> {
+  let result = schedule.overrides.get(id).await?;
+
+  let Some(result) = result else {
+    return Err(AppError::NotFound {
+      kind: NotFoundKind::Resource,
+      message: Some("The requested override was not found".to_string()),
+    });
+  };
+
+  let body = DateOverrideResponse {
+    id: result.id,
+    date: result.date,
+    mode: result.mode,
+    reason: result.reason,
+    is_active: result.is_active,
+    source: result.source,
+    periods: result.periods,
+    removals: result.removals,
+  };
+
+  let response = AppResponse::new(StatusCode::OK, Json(body));
 
   Ok(response)
 }
