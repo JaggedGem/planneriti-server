@@ -2,6 +2,7 @@ mod cookies;
 pub mod dto;
 mod middleware;
 mod routes;
+mod routing;
 
 use std::sync::Arc;
 

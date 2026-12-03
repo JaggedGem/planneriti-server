@@ -13,7 +13,11 @@ use crate::{
   http::{
     AppState,
     middleware::{apply_admin_auth, apply_origin_policy, rate_limit::AdminSessionRateLimitLayer},
-    routes::admin::handlers::{get_session, login, logout},
+    routes::admin::handlers::{
+      date_override::list,
+      session::{get_session, login, logout},
+    },
+    routing::query,
   },
   services::admin::AdminAuthService,
 };
@@ -30,14 +34,17 @@ pub fn router(
     .route("/login", post(login))
     .layer(admin_auth);
 
+  let admin_override_router = Router::<AppState>::new().route("/overrides", query(list));
+
   let protected_router = apply_admin_auth(
     Router::<AppState>::new()
       .route("/session", get(get_session))
       .route("/logout", post(logout))
-      .layer(admin_session.session_id)
+      .nest("/schedule", admin_override_router)
       .layer(admin_session.ip),
     admin,
-  );
+  )
+  .layer(admin_session.session_id);
 
   apply_origin_policy(public_router.merge(protected_router), config)
 }
