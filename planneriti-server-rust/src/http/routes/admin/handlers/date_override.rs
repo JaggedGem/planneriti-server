@@ -1,16 +1,22 @@
-use axum::{Json, extract::State};
+use axum::{
+  Json,
+  extract::{Query, State},
+};
 use reqwest::StatusCode;
 
 use crate::{
-  domain::schedule::date_override::{DateOverrideFilters, Pagination},
+  domain::schedule::date_override::{DateOverrideFilters, DateOverrideSorting, Pagination},
   error::{AppResponse, AppResult},
   http::{
     ScheduleState,
-    dto::date_override::{DateOverrideListQuery, DateOverrideListResponse, DateOverrideResponse},
+    dto::date_override::{
+      DateOverrideListGetQuery, DateOverrideListQuery, DateOverrideListResponse,
+      DateOverrideResponse,
+    },
   },
 };
 
-pub async fn list(
+pub async fn query_list(
   State(schedule): State<ScheduleState>,
   Json(body): Json<DateOverrideListQuery>,
 ) -> AppResult<Json<DateOverrideListResponse>> {
@@ -29,9 +35,45 @@ pub async fn list(
     None => Pagination::default(),
   };
 
+  list_overrides(
+    schedule,
+    filters,
+    pagination,
+    body.sorting.unwrap_or_default(),
+  )
+  .await
+}
+
+pub async fn list(
+  State(schedule): State<ScheduleState>,
+  Query(params): Query<DateOverrideListGetQuery>,
+) -> AppResult<Json<DateOverrideListResponse>> {
+  let filters = DateOverrideFilters {
+    start_date: params.start_date,
+    end_date: params.end_date,
+    is_active: params.is_active,
+    search: params.search,
+  };
+
+  let pagination = Pagination::new(params.page, params.page_size);
+
+  let sorting = DateOverrideSorting {
+    field: params.field,
+    direction: params.direction,
+  };
+
+  list_overrides(schedule, filters, pagination, sorting).await
+}
+
+async fn list_overrides(
+  schedule: ScheduleState,
+  filters: DateOverrideFilters,
+  pagination: Pagination,
+  sorting: DateOverrideSorting,
+) -> AppResult<Json<DateOverrideListResponse>> {
   let result = schedule
     .overrides
-    .list(filters, pagination, body.sorting.unwrap_or_default())
+    .list(filters, pagination, sorting)
     .await?;
 
   let data = DateOverrideListResponse {

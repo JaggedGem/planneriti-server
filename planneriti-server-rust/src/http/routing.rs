@@ -1,26 +1,42 @@
 use axum::{
-  extract::Request,
+  extract::{Request, State},
   handler::Handler,
-  http::{StatusCode, header},
+  http::{HeaderValue, Method, StatusCode, header},
   response::IntoResponse,
   routing::MethodRouter,
 };
 
 // todo: change the custom implementation to official axum implementation when the new version comes out
-pub fn query<H, T, S>(handler: H) -> MethodRouter<S>
+pub fn query<H, T, S>(handler: H, additional_methods: &[Method]) -> MethodRouter<S>
 where
   H: Handler<T, S>,
   T: 'static,
   S: Clone + Send + Sync + 'static,
 {
-  MethodRouter::new().fallback(move |state: axum::extract::State<S>, request: Request| {
+  let mut methods = additional_methods.to_vec();
+
+  if methods.contains(&Method::GET) && !methods.contains(&Method::HEAD) {
+    methods.push(Method::HEAD);
+  }
+
+  let allow = methods
+    .iter()
+    .map(Method::as_str)
+    .chain(std::iter::once("QUERY"))
+    .collect::<Vec<_>>()
+    .join(", ");
+
+  let allow = HeaderValue::from_str(&allow).expect("Invalid Allow header");
+
+  MethodRouter::new().fallback(move |State(state): State<S>, request: Request| {
     let handler = handler.clone();
+    let allow = allow.clone();
 
     async move {
       if request.method().as_str() == "QUERY" {
-        handler.call(request, state.0).await
+        handler.call(request, state).await
       } else {
-        (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "QUERY")]).into_response()
+        (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, allow)]).into_response()
       }
     }
   })

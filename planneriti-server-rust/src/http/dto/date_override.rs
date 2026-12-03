@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::schedule::{
   OverrideId, PeriodId,
-  date_override::DateOverrideSorting,
+  date_override::{DateOverrideSortField, DateOverrideSorting, SortDirection},
   period::{OverrideMode, OverrideSource, SchedulePeriod},
 };
 
@@ -26,6 +26,18 @@ pub struct DateOverrideListQuery {
   pub filters: Option<DateOverrideListFiltersQuery>,
   pub pagination: Option<DateOverrideListPaginationQuery>,
   pub sorting: Option<DateOverrideSorting>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DateOverrideListGetQuery {
+  pub start_date: Option<NaiveDate>,
+  pub end_date: Option<NaiveDate>,
+  pub is_active: Option<bool>,
+  pub search: Option<String>,
+  pub page: Option<u32>,
+  pub page_size: Option<u32>,
+  pub field: DateOverrideSortField,
+  pub direction: SortDirection,
 }
 
 #[derive(Debug, Serialize)]
