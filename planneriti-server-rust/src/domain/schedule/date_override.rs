@@ -1,4 +1,5 @@
 use chrono::NaiveDate;
+use serde::Deserialize;
 
 use crate::domain::schedule::{
   PeriodId,
@@ -60,6 +61,15 @@ pub struct Pagination {
   pub per_page: u32,
 }
 
+impl Default for Pagination {
+  fn default() -> Self {
+    Self {
+      page: Self::DEFAULT_PAGE,
+      per_page: Self::DEFAULT_PER_PAGE,
+    }
+  }
+}
+
 impl Pagination {
   pub const DEFAULT_PAGE: u32 = 1;
   pub const DEFAULT_PER_PAGE: u32 = 20;
@@ -83,13 +93,14 @@ impl Pagination {
   }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct DateOverrideSorting {
   pub field: DateOverrideSortField,
   pub direction: SortDirection,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DateOverrideSortField {
   #[default]
   Date,
@@ -99,7 +110,8 @@ pub enum DateOverrideSortField {
   IsActive,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SortDirection {
   Asc,
   #[default]

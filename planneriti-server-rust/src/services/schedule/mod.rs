@@ -1,6 +1,6 @@
 pub mod cache;
 pub mod date_override;
-mod error;
+pub mod error;
 mod service;
 
 pub use date_override::DateOverrideService;

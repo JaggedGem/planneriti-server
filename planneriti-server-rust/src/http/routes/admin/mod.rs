@@ -41,10 +41,10 @@ pub fn router(
       .route("/session", get(get_session))
       .route("/logout", post(logout))
       .nest("/schedule", admin_override_router)
-      .layer(admin_session.ip),
+      .layer(admin_session.ip)
+      .layer(admin_session.session_id),
     admin,
-  )
-  .layer(admin_session.session_id);
+  );
 
   apply_origin_policy(public_router.merge(protected_router), config)
 }

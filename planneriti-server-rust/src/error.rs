@@ -4,7 +4,10 @@ use crate::{
   db::{ConstraintKind, DatabaseError},
   domain::error::DomainError,
   integrations::ceiti::error::CeitiError,
-  services::{admin::error::AdminAuthServiceError, schedule::ScheduleServiceError},
+  services::{
+    admin::error::AdminAuthServiceError,
+    schedule::{ScheduleServiceError, error::DateOverrideServiceError},
+  },
 };
 use axum::{
   Json,
@@ -133,6 +136,9 @@ pub enum AppError {
 
   #[error("Failed to retrieve the default schedule")]
   ScheduleService(#[from] ScheduleServiceError),
+
+  #[error("Failed to retrieve the overrides")]
+  DateOverrideService(#[from] DateOverrideServiceError),
 }
 
 impl AppError {
@@ -368,6 +374,28 @@ impl AppError {
           ),
 
           ScheduleServiceError::Domain { .. } => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::InternalError,
+            "An unexpected error occurred".to_owned(),
+          ),
+        }
+      }
+      Self::DateOverrideService(error) => {
+        tracing::error!(
+          error.kind = %error,
+          error.debug = ?error,
+          error.chain = %format_error_chain(&error),
+          "Date override service operation failed"
+        );
+
+        match error {
+          DateOverrideServiceError::Database { .. } => (
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::DatabaseUnavailable,
+            "An error occurred while trying to work with an override from the database".to_owned(),
+          ),
+
+          DateOverrideServiceError::Domain { .. } => (
             StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::InternalError,
             "An unexpected error occurred".to_owned(),
