@@ -54,6 +54,7 @@ pub enum ErrorCode {
   Conflict,
   InternalError,
   UpstreamError,
+  DateOverrideAlreadyExists,
 
   // Database
   DatabaseUnavailable,
@@ -324,6 +325,12 @@ impl AppError {
             StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::InternalError,
             "An unexpected error occurred".to_owned(),
+          ),
+
+          DatabaseError::DateOverrideAlreadyExists => (
+            StatusCode::CONFLICT,
+            ErrorCode::DateOverrideAlreadyExists,
+            "A date override already exists for the specified date.".to_string(),
           ),
         }
       }

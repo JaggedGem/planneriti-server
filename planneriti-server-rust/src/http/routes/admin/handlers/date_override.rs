@@ -140,7 +140,7 @@ pub async fn create(
     removals: result.removals,
   };
 
-  let response = AppResponse::new(StatusCode::OK, Json(CreateDateOverrideResponse(body)));
+  let response = AppResponse::new(StatusCode::CREATED, Json(CreateDateOverrideResponse(body)));
 
   Ok(response)
 }

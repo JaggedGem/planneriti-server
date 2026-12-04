@@ -51,6 +51,9 @@ pub enum DatabaseError {
 
   #[error("Failed to convert database rows into domain representations")]
   Domain(#[from] DomainError),
+
+  #[error("Failed to create a override because an override for that date already exists")]
+  DateOverrideAlreadyExists,
 }
 
 impl From<SqlxError> for DatabaseError {

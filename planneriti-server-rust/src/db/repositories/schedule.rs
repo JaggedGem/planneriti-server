@@ -6,7 +6,7 @@ use sqlx::{Postgres, QueryBuilder};
 use crate::{
   common::PaginatedResult,
   db::{
-    Database, DatabaseResult,
+    Database, DatabaseError, DatabaseResult,
     models::schedule::{DateOverridePeriodsRow, DateOverrideRemovedPeriodsRow, DateOverrideRow},
   },
   domain::{
@@ -337,6 +337,7 @@ impl DateOverrideRepository for Database {
         date, mode, reason, replace_weekday, recover_from_date,
         is_active, source, updated_by
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (date) DO NOTHING
        RETURNING id
       "#,
     )
@@ -348,8 +349,14 @@ impl DateOverrideRepository for Database {
     .bind(is_active)
     .bind(source.to_string())
     .bind(updated_by)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+
+    let Some(id) = id else {
+      tx.rollback().await?;
+
+      return Err(DatabaseError::DateOverrideAlreadyExists);
+    };
 
     if !periods.is_empty() {
       let mut query = QueryBuilder::<Postgres>::new(
