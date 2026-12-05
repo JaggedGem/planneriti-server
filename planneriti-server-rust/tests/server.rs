@@ -210,6 +210,7 @@ async fn binary_handles_sigterm_and_closes_its_pool() {
   let mut child = Command::new(env!("CARGO_BIN_EXE_planneriti-server-rust"))
     .current_dir(directory.path())
     .env_clear()
+    .envs(std::env::vars_os().filter(|(name, _)| name == "LLVM_PROFILE_FILE"))
     .envs(envs)
     .env("ADMIN_SESSION_IDLE_TIMEOUT", "30m")
     .env("ADMIN_SESSION_MAX_LIFETIME", "8h")
@@ -275,4 +276,21 @@ async fn binary_handles_sigterm_and_closes_its_pool() {
   assert!(pool_closed);
   assert!(TcpStream::connect(address).await.is_err());
   common::drop_database(&pg, &database).await;
+}
+
+#[tokio::test]
+async fn shutdown_times_out_if_a_database_connection_is_still_checked_out() {
+  use planneriti_server_rust::shutdown::close_database;
+
+  let (state, _pg) = common::state().await;
+  let connection = state.database.0.acquire().await.unwrap();
+  tokio::time::pause();
+
+  let error = close_database(&state.database).await.unwrap_err();
+  assert_eq!(error.to_string(), "Database pool shutdown timed out");
+  assert!(state.database.0.is_closed());
+
+  tokio::time::resume();
+  drop(connection);
+  close_database(&state.database).await.unwrap();
 }

@@ -1,13 +1,14 @@
 use axum::{
   Json,
   extract::{Query, State},
+  http::StatusCode,
 };
 use axum_extra::{
   TypedHeader,
+  extract::WithRejection,
   headers::{ETag, HeaderMapExt, IfNoneMatch},
 };
 use chrono::NaiveDate;
-use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -16,6 +17,7 @@ use crate::{
   http::{
     ScheduleState,
     dto::schedule::ScheduleResponse,
+    extractors::AppQuery,
     routes::schedule::handlers::categorized::{get_schedule_by_date, get_schedule_by_week},
   },
 };
@@ -52,35 +54,25 @@ pub async fn default_schedule(
 }
 
 pub async fn schedule(
-  Query(params): Query<ScheduleParams>,
+  WithRejection(Query(params), _): AppQuery<ScheduleParams>,
   State(schedule): State<ScheduleState>,
   if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> AppResult<Json<ScheduleResponse>> {
-  match params.date {
-    Some(date) => {
-      let data = get_schedule_by_date(date, schedule.service).await?;
+  let response = match params.date {
+    Some(date) => get_schedule_by_date(date, schedule.service)
+      .await?
+      .map(ScheduleResponse::Date),
+    None => get_schedule_by_week(params.week_offset, params.anchor_date, schedule.service)
+      .await?
+      .map(ScheduleResponse::Week),
+  };
 
-      if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
-        (if_none_match, data.headers.typed_get::<ETag>())
-        && !client_etags.precondition_passes(&current_etag)
-      {
-        return Ok(AppResponse::empty(StatusCode::NOT_MODIFIED).with_headers(data.headers));
-      }
-
-      Ok(data.map(|body| Json(ScheduleResponse::Date(body))))
-    }
-    None => {
-      let data =
-        get_schedule_by_week(params.week_offset, params.anchor_date, schedule.service).await?;
-
-      if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
-        (if_none_match, data.headers.typed_get::<ETag>())
-        && !client_etags.precondition_passes(&current_etag)
-      {
-        return Ok(AppResponse::empty(StatusCode::NOT_MODIFIED).with_headers(data.headers));
-      }
-
-      Ok(data.map(|body| Json(ScheduleResponse::Week(body))))
-    }
+  if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
+    (if_none_match, response.headers.typed_get::<ETag>())
+    && !client_etags.precondition_passes(&current_etag)
+  {
+    return Ok(AppResponse::empty(StatusCode::NOT_MODIFIED).with_headers(response.headers));
   }
+
+  Ok(response.map(Json))
 }

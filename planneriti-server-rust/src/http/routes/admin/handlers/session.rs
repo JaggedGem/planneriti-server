@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use axum::{Extension, Json, extract::State};
-use reqwest::StatusCode;
+use axum::{Extension, Json, extract::State, http::StatusCode};
+use axum_extra::extract::WithRejection;
 use secrecy::ExposeSecret;
 
 use crate::{
@@ -11,6 +11,7 @@ use crate::{
   http::{
     cookies::{admin_session_cookie, reset_admin_session_cookie},
     dto::admin::{GetSessionResponse, LoginPayload, LoginResponse},
+    extractors::AppJson,
   },
   services::admin::AdminAuthService,
 };
@@ -37,10 +38,7 @@ pub async fn logout(
 ) -> AppResult<()> {
   admin.logout(&session.token_hash).await?;
 
-  let response =
-    AppResponse::empty(StatusCode::NO_CONTENT).with_cookie(reset_admin_session_cookie())?;
-
-  Ok(response)
+  AppResponse::empty(StatusCode::NO_CONTENT).with_cookie(reset_admin_session_cookie())
 }
 
 /// Username is compared in constant time by the verifier, so no length-based
@@ -52,36 +50,34 @@ const MAX_PASSWORD_LEN: usize = 128;
 
 pub async fn login(
   State(admin): State<Arc<AdminAuthService>>,
-  Json(payload): Json<LoginPayload>,
+  WithRejection(Json(payload), _): AppJson<LoginPayload>,
 ) -> AppResult<Json<LoginResponse>> {
   let password = payload.password.expose_secret();
-  let username = payload.username.trim().to_owned();
+  let username = payload.username.trim();
 
   if username.is_empty()
     || password.is_empty()
     || username.len() > MAX_USERNAME_LEN
     || password.len() > MAX_PASSWORD_LEN
   {
-    return Err(AppError::BadRequest {
-      message: "Expected a valid username and password".to_string(),
-    });
+    return Err(AppError::bad_request(
+      "Expected a valid username and password",
+    ));
   }
 
   let credentials = AdminCredentials {
-    username,
+    username: username.to_owned(),
     password: payload.password,
   };
 
   let session = admin.login(credentials).await?;
 
-  let response = AppResponse::new(
+  AppResponse::new(
     StatusCode::OK,
     Json(LoginResponse {
       username: session.session.username,
       authenticated: true,
     }),
   )
-  .with_cookie(admin_session_cookie(session.token))?;
-
-  Ok(response)
+  .with_cookie(admin_session_cookie(session.token))
 }

@@ -50,16 +50,18 @@ fn request(method: &str, path: &str) -> axum::http::request::Builder {
 
 #[tokio::test]
 async fn declared_and_streamed_body_limits_return_json_with_cors_and_security_headers() {
-  let (state, _pg) = common::state().await;
+  // Exercise a configured limit above Axum's default 2 MiB extractor limit.
+  let limit = 3 * 1024 * 1024;
+  let (state, _pg) = common::state_with(|config| config.http.max_body_bytes = limit).await;
   let router = router(state);
   let declared = request("POST", "/echo")
-    .header("content-length", "2048")
-    .body(Body::from(vec![b'x'; 2048]))
+    .header("content-length", limit + 1)
+    .body(Body::from(vec![b'x'; limit + 1]))
     .unwrap();
   let streamed = request("POST", "/echo")
     .body(Body::from_stream(futures_util::stream::iter([
-      Ok::<_, io::Error>(Bytes::from(vec![b'x'; 600])),
-      Ok(Bytes::from(vec![b'y'; 600])),
+      Ok::<_, io::Error>(Bytes::from(vec![b'x'; limit])),
+      Ok(Bytes::from_static(b"y")),
     ])))
     .unwrap();
   for req in [declared, streamed] {
@@ -79,15 +81,15 @@ async fn declared_and_streamed_body_limits_return_json_with_cors_and_security_he
   let response = router
     .oneshot(
       request("POST", "/echo")
-        .body(Body::from(vec![b'x'; 1024]))
+        .body(Body::from(vec![b'x'; limit]))
         .unwrap(),
     )
     .await
     .unwrap();
   assert_eq!(response.status(), StatusCode::OK);
   assert_eq!(
-    to_bytes(response.into_body(), 2048).await.unwrap().len(),
-    1024
+    to_bytes(response.into_body(), limit).await.unwrap().len(),
+    limit
   );
 }
 

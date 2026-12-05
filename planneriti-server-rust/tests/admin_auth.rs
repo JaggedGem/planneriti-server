@@ -164,3 +164,13 @@ async fn authenticate_rejects_unknown_token() {
   );
   database.close().await;
 }
+
+#[tokio::test]
+async fn logout_from_a_cold_cache_revokes_the_persisted_session() {
+  let (database, service, _pg) = setup().await;
+  let login = service.login(credentials(PASSWORD)).await.unwrap();
+  let other = AdminAuthService::new(database, admin_config("unused-during-logout"));
+
+  other.logout(&login.session.token_hash).await.unwrap();
+  assert!(other.authenticate(&login.token).await.is_err());
+}

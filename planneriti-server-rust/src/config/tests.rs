@@ -257,3 +257,31 @@ fn postgres_root_certificate_must_be_a_readable_file() {
   .unwrap();
   assert!(error.to_string().contains("DB_SSL_ROOT_CERT"));
 }
+
+#[test]
+fn rate_limit_configuration_maps_each_scope_to_its_own_policy() {
+  let config = config(&[
+    ("RATE_LIMIT_GENERAL_BURST", "11"),
+    ("RATE_LIMIT_GENERAL_REPLENISH", "1s"),
+    ("RATE_LIMIT_ADMIN_AUTH_BURST", "22"),
+    ("RATE_LIMIT_ADMIN_AUTH_REPLENISH", "2s"),
+    ("RATE_LIMIT_ADMIN_SESSION_IP_BURST", "33"),
+    ("RATE_LIMIT_ADMIN_SESSION_IP_REPLENISH", "3s"),
+    ("RATE_LIMIT_ADMIN_SESSION_ID_BURST", "44"),
+    ("RATE_LIMIT_ADMIN_SESSION_ID_REPLENISH", "4s"),
+    ("RATE_LIMIT_EXPENSIVE_BURST", "55"),
+    ("RATE_LIMIT_EXPENSIVE_REPLENISH", "5s"),
+  ])
+  .unwrap();
+  let limits = config.http.rate_limits;
+  for (limit, burst, seconds) in [
+    (limits.general, 11, 1),
+    (limits.admin_auth, 22, 2),
+    (limits.admin_session.ip, 33, 3),
+    (limits.admin_session.session_id, 44, 4),
+    (limits.expensive, 55, 5),
+  ] {
+    assert_eq!(limit.burst.get(), burst);
+    assert_eq!(limit.replenish, Duration::seconds(seconds));
+  }
+}

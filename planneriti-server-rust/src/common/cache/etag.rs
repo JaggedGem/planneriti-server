@@ -45,6 +45,25 @@ mod tests {
   }
 
   #[test]
+  fn etag_generation_propagates_serialization_errors() {
+    struct Unserializable;
+
+    impl Serialize for Unserializable {
+      fn serialize<S>(&self, _: S) -> Result<S::Ok, S::Error>
+      where
+        S: serde::Serializer,
+      {
+        Err(serde::ser::Error::custom("test serialization error"))
+      }
+    }
+
+    assert!(matches!(
+      generate_etag(&Unserializable),
+      Err(CacheError::Serialization(error)) if error.to_string() == "test serialization error"
+    ));
+  }
+
+  #[test]
   fn etags_are_deterministic_quoted_hashes() {
     let first = generate_etag(&response(8)).unwrap();
     let second = generate_etag(&response(8)).unwrap();

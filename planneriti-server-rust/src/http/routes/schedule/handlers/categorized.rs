@@ -1,5 +1,4 @@
 use axum::http::StatusCode;
-use axum_extra::headers::ETag;
 use chrono::{Datelike, NaiveDate, TimeDelta, Utc};
 use std::sync::Arc;
 
@@ -46,14 +45,12 @@ pub async fn get_schedule_by_week(
 
   let periods: Vec<SchedulePeriod> = schedule_service.get_default_schedule().await?.data;
   let mut responses: Vec<ByDateResponse> = Vec::new();
-  let mut etags: Vec<Option<ETag>> = Vec::new();
   for day in monday.iter_days().take(7) {
     let cached_date = schedule_service
       .get_schedule_by_date_with_periods(day, periods.clone())
       .await?;
 
     responses.push(cached_date.response);
-    etags.push(cached_date.etag);
   }
 
   let response = ByWeekResponse { days: responses };

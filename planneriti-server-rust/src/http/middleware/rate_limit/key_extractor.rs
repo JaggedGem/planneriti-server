@@ -25,3 +25,37 @@ impl KeyExtractor for AdminSessionRateLimitKeyExtractor {
     Ok(KeyOutcome::new(AdminSessionRateLimitKey(session.id)))
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use axum::http::Request;
+  use chrono::Utc;
+
+  use super::*;
+
+  #[test]
+  fn key_requires_a_session_extension_and_uses_its_id() {
+    let (mut parts, ()) = Request::new(()).into_parts();
+    let extractor = AdminSessionRateLimitKeyExtractor;
+
+    assert!(matches!(
+      extractor.extract(&parts),
+      Err(ExtractionError::Other(error))
+        if matches!(error.downcast_ref::<RateLimitError>(), Some(RateLimitError::MissingAdminSession))
+    ));
+
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    parts.extensions.insert(AdminSession {
+      id,
+      username: "admin".into(),
+      token_hash: "test-token-hash".into(),
+      created_at: now,
+      last_used_at: now,
+    });
+    assert_eq!(
+      extractor.extract(&parts).unwrap().key,
+      AdminSessionRateLimitKey(id)
+    );
+  }
+}

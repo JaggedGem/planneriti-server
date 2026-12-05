@@ -699,6 +699,7 @@ async fn invalid_schedule_query_values_are_rejected() {
       .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
     assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
+    assert_eq!(json_body(response).await["code"], "BAD_REQUEST", "{path}");
   }
 }
 
@@ -742,4 +743,87 @@ async fn week_defaults_to_today_and_inactive_overrides_are_ignored() {
   let body = json_body(inactive).await;
   assert!(body["override"].is_null());
   assert_eq!(body["periods"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn public_and_protected_routes_use_independent_per_ip_quotas() {
+  let (state, _pg) = common::state_with(|config| {
+    for policy in [
+      &mut config.http.rate_limits.general,
+      &mut config.http.rate_limits.expensive,
+    ] {
+      policy.burst = 1.try_into().unwrap();
+      policy.replenish = chrono::Duration::minutes(5);
+    }
+  })
+  .await;
+  let key = state.config.security.api_key.clone();
+  let router = build_router(state);
+
+  for (path, accepted) in [("/", StatusCode::OK), ("/health", StatusCode::OK)] {
+    for (peer, forwarded, status) in [
+      ("127.0.0.1:3000", "198.51.100.1", accepted),
+      (
+        "127.0.0.1:3001",
+        "198.51.100.2",
+        StatusCode::TOO_MANY_REQUESTS,
+      ),
+      ("127.0.0.2:3000", "198.51.100.1", accepted),
+    ] {
+      let peer = peer.parse::<SocketAddr>().unwrap();
+      let response = router
+        .clone()
+        .oneshot(
+          request("GET", path)
+            .extension(ConnectInfo(peer))
+            .header("x-forwarded-for", forwarded)
+            .header("api-key", key.expose_secret())
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+      assert_eq!(response.status(), status, "{path} from {peer}");
+      if status == StatusCode::TOO_MANY_REQUESTS {
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let retry_after = response.headers()["retry-after"]
+          .to_str()
+          .unwrap()
+          .parse::<u64>()
+          .unwrap();
+        assert!((1..=300).contains(&retry_after));
+      }
+    }
+  }
+}
+
+#[tokio::test]
+async fn closed_database_returns_unavailable_only_from_readiness_route() {
+  let (state, _pg) = common::state().await;
+  let key = state.config.security.api_key.clone();
+  state.database.close().await;
+  let router = build_router(state);
+  let health = router
+    .clone()
+    .oneshot(
+      request("GET", "/health")
+        .header("api-key", key.expose_secret())
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(health.status(), StatusCode::SERVICE_UNAVAILABLE);
+  assert_eq!(health.headers()["cache-control"], "no-store");
+  assert_eq!(json_body(health).await["code"], "DATABASE_UNAVAILABLE");
+
+  let keepalive = router
+    .oneshot(
+      request("HEAD", "/api/keepalive")
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(keepalive.status(), StatusCode::OK);
 }

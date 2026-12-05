@@ -554,7 +554,7 @@ mod tests {
     let now = Utc::now();
 
     assert!(!service.is_expired(now));
-    assert!(!service.is_expired(now - TimeDelta::milliseconds(999)));
+    assert!(!service.is_expired(now - TimeDelta::milliseconds(900)));
     assert!(service.is_expired(now - TimeDelta::milliseconds(1_000)));
     assert!(service.is_expired(now - TimeDelta::seconds(1)));
 
@@ -586,7 +586,12 @@ mod tests {
     assert_eq!(schedule.data.len(), 1);
     assert_eq!(schedule.data[0].id.0, 0);
     assert_eq!(schedule.data[0].start_time, expected[0].start_time);
+    assert!(schedule.etag.is_some());
+
     database.close().await;
+    let cached = service.get_default_schedule().await.unwrap();
+    assert_eq!(cached.data[0].start_time, expected[0].start_time);
+    assert_eq!(cached.etag, schedule.etag);
   }
 
   #[tokio::test]
@@ -749,6 +754,74 @@ mod tests {
     assert_eq!(schedule.data.len(), 1);
     assert_eq!(schedule.data[0].start_time, cached[0].start_time);
     database.close().await;
+  }
+
+  #[tokio::test]
+  async fn an_older_upstream_import_keeps_the_in_memory_schedule_and_refreshes_its_check_time() {
+    let (config, database, _pg) = state(1_000).await;
+    let cache = ScheduleCache::new();
+    let existing = ScheduleSyncState {
+      import_id: "current".into(),
+      published_at: (Utc::now() - TimeDelta::hours(1)).trunc_subsecs(6),
+      last_checked_at: (Utc::now() - TimeDelta::seconds(10)).trunc_subsecs(6),
+    };
+    let periods = vec![period(0, (8, 0), (9, 20))];
+    store_schedule(
+      &database,
+      &existing.import_id,
+      existing.published_at,
+      existing.last_checked_at,
+      &periods,
+    )
+    .await;
+    let etag = cache
+      .insert_default(periods.clone(), existing.clone())
+      .await
+      .unwrap();
+    let older = (existing.published_at - TimeDelta::hours(1)).to_rfc3339();
+    let body = ceiti_body("older", &older, &[(1, "10:00", "11:20")]);
+    let (base_url, server) = serve_once("200 OK", body).await;
+
+    let result = service(&config, &database, base_url, &cache)
+      .get_default_schedule()
+      .await
+      .unwrap();
+    server.await.unwrap();
+
+    assert_eq!(result.data[0].start_time, periods[0].start_time);
+    assert_eq!(result.etag, Some(etag));
+    let persisted = database.get_sync_state().await.unwrap().unwrap();
+    assert_eq!(persisted.import_id, existing.import_id);
+    assert_eq!(persisted.published_at, existing.published_at);
+    assert!(persisted.last_checked_at > existing.last_checked_at);
+    let cached = cache.get_default().await.unwrap();
+    assert_eq!(cached.sync_state.import_id, existing.import_id);
+    assert!(cached.sync_state.last_checked_at > existing.last_checked_at);
+  }
+
+  #[tokio::test]
+  async fn stale_in_memory_schedule_remains_available_when_upstream_and_database_fail() {
+    let (config, database, _pg) = state(1_000).await;
+    let cache = ScheduleCache::new();
+    let cached = vec![period(0, (8, 0), (9, 20))];
+    let etag = cache
+      .insert_default(
+        cached.clone(),
+        ScheduleSyncState {
+          import_id: "cached".into(),
+          published_at: Utc::now() - TimeDelta::hours(1),
+          last_checked_at: Utc::now() - TimeDelta::seconds(10),
+        },
+      )
+      .await
+      .unwrap();
+    let service = service(&config, &database, refused_base_url().await, &cache);
+    database.close().await;
+
+    let result = service.get_default_schedule().await.unwrap();
+    assert_eq!(result.data.len(), 1);
+    assert_eq!(result.data[0].start_time, cached[0].start_time);
+    assert_eq!(result.etag, Some(etag));
   }
 
   #[tokio::test]

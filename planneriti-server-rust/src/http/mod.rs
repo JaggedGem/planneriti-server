@@ -1,5 +1,6 @@
 mod cookies;
 pub mod dto;
+mod extractors;
 mod middleware;
 mod routes;
 mod routing;

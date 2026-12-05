@@ -41,3 +41,36 @@ impl From<crate::common::CacheError> for AdminAuthServiceError {
 }
 
 pub type AdminAuthServiceResult<T> = Result<T, AdminAuthServiceError>;
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::common::CacheError;
+
+  #[test]
+  fn database_errors_keep_domain_and_infrastructure_failures_distinct() {
+    assert!(matches!(
+      AdminAuthServiceError::from(DatabaseError::Domain(DomainError::InvalidEtag)),
+      AdminAuthServiceError::Domain(DomainError::InvalidEtag)
+    ));
+    assert!(matches!(
+      AdminAuthServiceError::from(DatabaseError::Unavailable {
+        source: sqlx::Error::PoolClosed
+      }),
+      AdminAuthServiceError::Database(DatabaseError::Unavailable {
+        source: sqlx::Error::PoolClosed
+      })
+    ));
+  }
+
+  #[test]
+  fn cache_error_conversion_preserves_its_source() {
+    let error = AdminAuthServiceError::from(CacheError::InvalidEtag);
+    assert!(matches!(
+      error
+        .source()
+        .and_then(|source| source.downcast_ref::<CacheError>()),
+      Some(CacheError::InvalidEtag)
+    ));
+  }
+}

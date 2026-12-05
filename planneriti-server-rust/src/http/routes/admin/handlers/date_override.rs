@@ -1,8 +1,9 @@
 use axum::{
   Extension, Json,
   extract::{Path, Query, State},
+  http::StatusCode,
 };
-use reqwest::StatusCode;
+use axum_extra::extract::WithRejection;
 
 use crate::{
   db::{
@@ -26,12 +27,13 @@ use crate::{
       DateOverrideListQuery, DateOverrideListResponse, DateOverrideResponse,
       UpdateDateOverrideRequest, UpdateDateOverrideResponse,
     },
+    extractors::{AppJson, AppPath, AppQuery},
   },
 };
 
 pub async fn query_list(
   State(schedule): State<ScheduleState>,
-  Json(body): Json<DateOverrideListQuery>,
+  WithRejection(Json(body), _): AppJson<DateOverrideListQuery>,
 ) -> AppResult<Json<DateOverrideListResponse>> {
   let filters = match body.filters {
     Some(filters) => DateOverrideFilters {
@@ -59,7 +61,7 @@ pub async fn query_list(
 
 pub async fn list(
   State(schedule): State<ScheduleState>,
-  Query(params): Query<DateOverrideListGetQuery>,
+  WithRejection(Query(params), _): AppQuery<DateOverrideListGetQuery>,
 ) -> AppResult<Json<DateOverrideListResponse>> {
   let filters = DateOverrideFilters {
     start_date: params.start_date,
@@ -93,31 +95,20 @@ async fn list_overrides(
     items: result
       .items
       .into_iter()
-      .map(|override_| DateOverrideResponse {
-        id: override_.id,
-        date: override_.date,
-        mode: override_.mode,
-        reason: override_.reason,
-        is_active: override_.is_active,
-        source: override_.source,
-        periods: override_.periods,
-        removals: override_.removals,
-      })
+      .map(DateOverrideResponse::from)
       .collect(),
     page: result.page,
     total: result.total,
     page_size: result.per_page,
   };
 
-  let response = AppResponse::new(StatusCode::OK, Json(data));
-
-  Ok(response)
+  Ok(AppResponse::new(StatusCode::OK, Json(data)))
 }
 
 pub async fn create(
   State(schedule): State<ScheduleState>,
   Extension(session): Extension<AdminSession>,
-  Json(body): Json<CreateDateOverrideRequest>,
+  WithRejection(Json(body), _): AppJson<CreateDateOverrideRequest>,
 ) -> AppResult<Json<CreateDateOverrideResponse>> {
   let updated_by = Some(session.username);
   let new_override = NewDateOverride {
@@ -135,25 +126,15 @@ pub async fn create(
 
   let result = schedule.overrides.create(new_override).await?;
 
-  let body = DateOverrideResponse {
-    id: result.id,
-    date: result.date,
-    mode: result.mode,
-    reason: result.reason,
-    is_active: result.is_active,
-    source: result.source,
-    periods: result.periods,
-    removals: result.removals,
-  };
-
-  let response = AppResponse::new(StatusCode::CREATED, Json(CreateDateOverrideResponse(body)));
-
-  Ok(response)
+  Ok(AppResponse::new(
+    StatusCode::CREATED,
+    Json(CreateDateOverrideResponse(result.into())),
+  ))
 }
 
 pub async fn get_override(
   State(schedule): State<ScheduleState>,
-  Path(id): Path<OverrideId>,
+  WithRejection(Path(id), _): AppPath<OverrideId>,
 ) -> AppResult<Json<DateOverrideResponse>> {
   let result = schedule.overrides.get(id).await?;
 
@@ -164,27 +145,14 @@ pub async fn get_override(
     });
   };
 
-  let body = DateOverrideResponse {
-    id: result.id,
-    date: result.date,
-    mode: result.mode,
-    reason: result.reason,
-    is_active: result.is_active,
-    source: result.source,
-    periods: result.periods,
-    removals: result.removals,
-  };
-
-  let response = AppResponse::new(StatusCode::OK, Json(body));
-
-  Ok(response)
+  Ok(AppResponse::new(StatusCode::OK, Json(result.into())))
 }
 
 pub async fn update(
   State(schedule): State<ScheduleState>,
   Extension(session): Extension<AdminSession>,
-  Path(id): Path<OverrideId>,
-  Json(body): Json<UpdateDateOverrideRequest>,
+  WithRejection(Path(id), _): AppPath<OverrideId>,
+  WithRejection(Json(body), _): AppJson<UpdateDateOverrideRequest>,
 ) -> AppResult<Json<UpdateDateOverrideResponse>> {
   let updated_by = session.username;
 
@@ -212,25 +180,15 @@ pub async fn update(
 
   let result = schedule.overrides.update(id, updated_by, update).await?;
 
-  let body = DateOverrideResponse {
-    id: result.id,
-    date: result.date,
-    mode: result.mode,
-    reason: result.reason,
-    is_active: result.is_active,
-    source: result.source,
-    periods: result.periods,
-    removals: result.removals,
-  };
-
-  let response = AppResponse::new(StatusCode::OK, Json(UpdateDateOverrideResponse(body)));
-
-  Ok(response)
+  Ok(AppResponse::new(
+    StatusCode::OK,
+    Json(UpdateDateOverrideResponse(result.into())),
+  ))
 }
 
 pub async fn delete(
   State(schedule): State<ScheduleState>,
-  Path(id): Path<OverrideId>,
+  WithRejection(Path(id), _): AppPath<OverrideId>,
 ) -> AppResult<()> {
   match schedule.overrides.delete(id).await? {
     true => Ok(AppResponse::empty(StatusCode::NO_CONTENT)),
@@ -243,7 +201,7 @@ pub async fn delete(
 
 pub async fn bulk_delete(
   State(schedule): State<ScheduleState>,
-  Json(body): Json<BulkDeleteDateOverridesRequest>,
+  WithRejection(Json(body), _): AppJson<BulkDeleteDateOverridesRequest>,
 ) -> AppResult<Json<BulkDeleteDateOverridesResponse>> {
   let result = schedule.overrides.bulk_delete(&body.ids).await?;
   let response = BulkDeleteDateOverridesResponse {
@@ -257,7 +215,7 @@ pub async fn bulk_delete(
 
 pub async fn bulk_status(
   State(schedule): State<ScheduleState>,
-  Json(body): Json<BulkSetDateOverrideStatusRequest>,
+  WithRejection(Json(body), _): AppJson<BulkSetDateOverrideStatusRequest>,
 ) -> AppResult<Json<BulkSetDateOverrideStatusResponse>> {
   let overrides: Vec<ActiveUpdate> = body
     .overrides

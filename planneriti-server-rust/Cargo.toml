@@ -47,6 +47,7 @@ uuid = { version = "1.29.0", features = ["v4", "serde"] }
 axum-governor = "2.1.2"
 
 [dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util"] }
 flate2 = "1.1"
 pgtemp = "0.7"
 tempfile = "3.23"

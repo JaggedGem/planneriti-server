@@ -57,6 +57,12 @@ pub enum ErrorCode {
   DateOverrideAlreadyExists,
   EmptyUpdate,
 
+  // Body related
+  InvalidStructure,
+  InvalidJson,
+  UnsupportedMediaType,
+  Unreadable,
+
   // Database
   DatabaseUnavailable,
   DatabaseTimeout,
@@ -141,6 +147,43 @@ pub enum AppError {
 
   #[error("Failed to retrieve the overrides")]
   DateOverrideService(#[from] DateOverrideServiceError),
+
+  #[error(transparent)]
+  RequestBody(#[from] RequestBodyError),
+}
+
+#[derive(Debug, Error)]
+pub enum RequestBodyError {
+  #[error("The request body does not match the expected structure")]
+  InvalidStructure,
+
+  #[error("The request body contains invalid JSON")]
+  InvalidJson,
+
+  #[error("The request content type is not supported")]
+  UnsupportedMediaType,
+
+  #[error("The request body could not be read")]
+  Unreadable,
+}
+
+impl RequestBodyError {
+  fn response_parts(self) -> (StatusCode, ErrorCode, String) {
+    let (status, code) = match self {
+      Self::InvalidStructure => (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorCode::InvalidStructure,
+      ),
+      Self::InvalidJson => (StatusCode::BAD_REQUEST, ErrorCode::InvalidJson),
+      Self::UnsupportedMediaType => (
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ErrorCode::UnsupportedMediaType,
+      ),
+      Self::Unreadable => (StatusCode::BAD_REQUEST, ErrorCode::Unreadable),
+    };
+
+    (status, code, self.to_string())
+  }
 }
 
 impl AppError {
@@ -310,6 +353,7 @@ impl AppError {
 
           DatabaseError::Constraint { .. }
           | DatabaseError::Query { .. }
+          | DatabaseError::Domain(_)
           | DatabaseError::InvalidConfiguration => (
             StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::InternalError,
@@ -320,12 +364,6 @@ impl AppError {
             StatusCode::BAD_GATEWAY,
             ErrorCode::UpstreamError,
             "An upstream dependency didn't return the expected data".to_owned(),
-          ),
-
-          DatabaseError::Domain(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ErrorCode::InternalError,
-            "An unexpected error occurred".to_owned(),
           ),
 
           DatabaseError::DateOverrideAlreadyExists => (
@@ -388,6 +426,10 @@ impl AppError {
           ),
         }
       }
+      Self::DateOverrideService(DateOverrideServiceError::Database(
+        error @ DatabaseError::DateOverrideAlreadyExists,
+      )) => Self::Database(error).response_parts(),
+
       Self::DateOverrideService(error) => {
         tracing::error!(
           error.kind = %error,
@@ -412,16 +454,18 @@ impl AppError {
           DateOverrideServiceError::NotFound(..) => (
             StatusCode::NOT_FOUND,
             ErrorCode::ResourceNotFound,
-            "The requested override id was not found".to_string(),
+            error.to_string(),
           ),
 
           DateOverrideServiceError::EmptyUpdate => (
             StatusCode::BAD_REQUEST,
             ErrorCode::EmptyUpdate,
-            "At least one field must be provided for updating.".to_string(),
+            error.to_string(),
           ),
         }
       }
+
+      Self::RequestBody(error) => error.response_parts(),
     }
   }
 }

@@ -1,10 +1,12 @@
 use axum::{
   extract::{Request, State},
   handler::Handler,
-  http::{HeaderValue, Method, StatusCode, header},
+  http::{HeaderValue, Method, header},
   response::IntoResponse,
   routing::MethodRouter,
 };
+
+use crate::error::AppError;
 
 // todo: change the custom implementation to official axum implementation when the new version comes out
 pub fn query<H, T, S>(handler: H, additional_methods: &[Method]) -> MethodRouter<S>
@@ -36,7 +38,7 @@ where
       if request.method().as_str() == "QUERY" {
         handler.call(request, state).await
       } else {
-        (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, allow)]).into_response()
+        ([(header::ALLOW, allow)], AppError::MethodNotAllowed).into_response()
       }
     }
   })

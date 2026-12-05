@@ -195,6 +195,39 @@ mod tests {
   use super::*;
 
   #[test]
+  fn pagination_applies_defaults_clamps_sizes_and_keeps_offsets_in_range() {
+    for (page, per_page, expected) in [
+      (None, None, (1, 20, 0)),
+      (Some(0), Some(0), (1, 1, 0)),
+      (Some(2), Some(15), (2, 15, 15)),
+      (
+        Some(u32::MAX),
+        Some(u32::MAX),
+        (u32::MAX, 100, 429_496_729_400),
+      ),
+    ] {
+      let result = Pagination::new(page, per_page);
+      assert_eq!((result.page, result.per_page, result.offset()), expected);
+      assert_eq!(result.limit(), i64::from(expected.1));
+    }
+  }
+
+  #[test]
+  fn update_value_maps_only_provided_values() {
+    let update = UpdateValue::from(Some(2));
+    assert!(!update.is_empty());
+    assert!(matches!(
+      update.map(|value| value * 3),
+      UpdateValue::Update(6)
+    ));
+
+    let unchanged = UpdateValue::from(None::<u32>);
+    assert!(unchanged.is_empty());
+    let mapped: UpdateValue<String> = unchanged.map(|_| panic!("no value to map"));
+    assert!(mapped.is_empty());
+  }
+
+  #[test]
   fn updated_fields_lists_only_updated_field_variants_and_values() {
     let update = UpdateDateOverride {
       mode: UpdateValue::Update(OverrideMode::Replace),

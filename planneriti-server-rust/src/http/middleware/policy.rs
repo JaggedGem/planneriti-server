@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
   Router,
-  extract::{Request, State},
+  extract::{DefaultBodyLimit, Request, State},
   http::{HeaderValue, Method, StatusCode, header, uri::Authority},
   middleware::{Next, from_fn, from_fn_with_state},
   response::{IntoResponse, Response},
@@ -175,6 +175,8 @@ pub fn apply_policy(router: Router<AppState>, config: Arc<Config>) -> Router<App
     ])
     .expose_headers([header::HeaderName::from_static("x-request-id")]);
   router
+    // The global limit already covers buffered and streamed request bodies.
+    .layer(DefaultBodyLimit::disable())
     .layer(RequestBodyLimitLayer::new(config.http.max_body_bytes))
     .layer(TimeoutLayer::with_status_code(
       StatusCode::REQUEST_TIMEOUT,

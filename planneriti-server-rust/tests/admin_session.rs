@@ -460,3 +460,90 @@ async fn delete_expired_with_no_sessions_is_a_noop() {
   database.delete_expired(&policy()).await.unwrap();
   database.close().await;
 }
+
+#[tokio::test]
+async fn scheduled_cleanup_retries_database_failure_then_removes_expired_sessions() {
+  use std::{sync::Arc, time::Duration as StdDuration};
+
+  use planneriti_server_rust::{cleanup::spawn_cleanup_task, shutdown::abort_cleanup};
+  use tokio::{sync::mpsc, time};
+  use tracing::{Event, Level, Subscriber};
+  use tracing_subscriber::{Layer, layer::SubscriberExt};
+
+  struct CleanupEvents(mpsc::UnboundedSender<Level>);
+
+  impl<S: Subscriber> Layer<S> for CleanupEvents {
+    fn on_event(&self, event: &Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+      let metadata = event.metadata();
+      if metadata.target() == "planneriti_server_rust::cleanup" {
+        let _ = self.0.send(*metadata.level());
+      }
+    }
+  }
+
+  let (database, _pg) = setup().await;
+  let policy = policy();
+  let now = Utc::now();
+  let expired = new_session(
+    "admin",
+    "expired",
+    now - Duration::days(31),
+    now - Duration::days(31),
+  );
+  let active = new_session("admin", "active", now, now);
+  database.create(expired, &policy).await.unwrap();
+  database.create(active, &policy).await.unwrap();
+
+  sqlx::query("ALTER TABLE admin_sessions RENAME TO temporarily_unavailable")
+    .execute(&database.0)
+    .await
+    .unwrap();
+
+  let retry_interval = StdDuration::from_secs(60);
+  let (events, mut observed) = mpsc::unbounded_channel();
+  let subscriber = tracing_subscriber::registry().with(CleanupEvents(events));
+  let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
+  time::pause();
+  let task = spawn_cleanup_task(Arc::new(database.clone()), policy, retry_interval);
+  let abort_handle = task.abort_handle();
+  tokio::task::yield_now().await;
+  assert!(observed.try_recv().is_err());
+  time::advance(StdDuration::from_secs(24 * 60 * 60)).await;
+  time::resume();
+  assert_eq!(
+    time::timeout(StdDuration::from_secs(5), observed.recv())
+      .await
+      .unwrap(),
+    Some(Level::ERROR)
+  );
+
+  sqlx::query("ALTER TABLE temporarily_unavailable RENAME TO admin_sessions")
+    .execute(&database.0)
+    .await
+    .unwrap();
+
+  time::pause();
+  time::advance(retry_interval).await;
+  time::resume();
+  assert_eq!(
+    time::timeout(StdDuration::from_secs(5), observed.recv())
+      .await
+      .unwrap(),
+    Some(Level::DEBUG)
+  );
+  let hashes: Vec<String> = sqlx::query_scalar("SELECT token_hash FROM admin_sessions")
+    .fetch_all(&database.0)
+    .await
+    .unwrap();
+  assert_eq!(hashes, ["active"]);
+
+  abort_cleanup(task).await.unwrap();
+  time::timeout(StdDuration::from_secs(5), async {
+    while !abort_handle.is_finished() {
+      tokio::task::yield_now().await;
+    }
+  })
+  .await
+  .unwrap();
+}

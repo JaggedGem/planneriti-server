@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::domain::schedule::{
   OverrideId, PeriodId,
   date_override::{DateOverrideSortField, DateOverrideSorting, SortDirection},
-  period::{OverrideMode, OverrideSource, SchedulePeriod},
+  period::{DateOverride, OverrideMode, OverrideSource, SchedulePeriod},
 };
 
 #[derive(Debug, Deserialize)]
@@ -51,6 +51,21 @@ pub struct DateOverrideResponse {
 
   pub periods: Vec<SchedulePeriod>,
   pub removals: Vec<PeriodId>,
+}
+
+impl From<DateOverride> for DateOverrideResponse {
+  fn from(value: DateOverride) -> Self {
+    Self {
+      id: value.id,
+      date: value.date,
+      mode: value.mode,
+      reason: value.reason,
+      is_active: value.is_active,
+      source: value.source,
+      periods: value.periods,
+      removals: value.removals,
+    }
+  }
 }
 
 #[derive(Debug, Serialize)]

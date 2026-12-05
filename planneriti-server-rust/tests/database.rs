@@ -21,7 +21,7 @@ use planneriti_server_rust::{
       DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, Pagination, SortDirection,
       UpdateResult,
     },
-    period::SchedulePeriod,
+    period::{OverrideMode, OverrideSource, SchedulePeriod},
   },
   http::dto::schedule::ByDateResponse,
   services::schedule::{DateOverrideService, cache::ScheduleCache},
@@ -265,7 +265,6 @@ async fn exhausted_and_closed_pools_fail_with_typed_errors() {
   let (state, _pg) = common::state().await;
   let pool = &state.database.0;
   let held = pool.acquire().await.unwrap();
-  // Readiness has its own short deadline, independent of the longer acquisition timeout.
   assert!(matches!(
     state.database.health_check().await,
     Err(DatabaseError::Timeout { .. })
@@ -299,30 +298,11 @@ async fn invalid_pool_options_return_an_error_instead_of_panicking() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable loopback PostgreSQL; see docs/production-hardening.md"]
-async fn postgres_connection_transactions_and_statement_deadline() {
-  let database = Database::connect(&common::postgres_config()).await.unwrap();
-  assert!(database.health_check().await.is_ok());
-  transaction_contract(&database).await;
-  let pool = &database.0;
-  pool
-    .execute("CREATE TEMP TABLE child (value TEXT REFERENCES test_values(value))")
-    .await
-    .unwrap();
-  let error: DatabaseError = sqlx::query("INSERT INTO child VALUES ('absent')")
-    .execute(pool)
-    .await
-    .unwrap_err()
-    .into();
-  assert!(matches!(
-    error,
-    DatabaseError::Constraint {
-      kind: ConstraintKind::ForeignKey,
-      ..
-    }
-  ));
+async fn postgres_statement_timeout_cancels_queries_without_poisoning_the_pool() {
+  let (state, _pg) = common::state().await;
+  let database = state.database;
   let error = sqlx::query("SELECT pg_sleep(10)")
-    .execute(pool)
+    .execute(&database.0)
     .await
     .unwrap_err();
   assert_eq!(
@@ -341,11 +321,22 @@ async fn postgres_connection_transactions_and_statement_deadline() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable loopback PostgreSQL without TLS"]
 async fn postgres_verified_tls_never_falls_back_to_plaintext() {
-  let mut config = common::postgres_config();
+  let pg = PgTempDB::async_new().await;
+  let mut config = common::postgres_config_from_pg(&pg, "postgres");
+  let plaintext = Database::connect(&config).await.unwrap();
+  let ssl: String = sqlx::query_scalar("SHOW ssl")
+    .fetch_one(&plaintext.0)
+    .await
+    .unwrap();
+  assert_eq!(ssl, "off");
+  plaintext.close().await;
+
   config.tls = PostgresTls::VerifyFull;
-  assert!(Database::connect(&config).await.is_err());
+  assert!(matches!(
+    Database::connect(&config).await,
+    Err(DatabaseError::Connection { .. })
+  ));
 }
 
 async fn insert_override(
@@ -595,6 +586,40 @@ async fn date_override_repository_lists_filters_and_maps_rows() {
   ));
   assert!(!overrides.items[2].is_active);
 
+  sqlx::query(
+    "UPDATE date_overrides
+     SET created_at = DATE '2026-01-01' + CASE id WHEN $1 THEN 2 WHEN $2 THEN 0 ELSE 1 END,
+         updated_at = DATE '2026-01-04' + CASE id WHEN $1 THEN 0 WHEN $2 THEN 2 ELSE 1 END",
+  )
+  .bind(first)
+  .bind(second)
+  .execute(pool)
+  .await
+  .unwrap();
+  for (field, expected) in [
+    (DateOverrideSortField::CreatedAt, [second, third, first]),
+    (DateOverrideSortField::UpdatedAt, [first, third, second]),
+    (DateOverrideSortField::IsActive, [third, first, second]),
+  ] {
+    let result = state
+      .database
+      .list(
+        &DateOverrideFilters::default(),
+        &Pagination::default(),
+        &DateOverrideSorting {
+          field,
+          direction: SortDirection::Asc,
+        },
+      )
+      .await
+      .unwrap();
+    assert_eq!(
+      result.items.iter().map(|row| row.id.0).collect::<Vec<_>>(),
+      expected,
+      "{field:?}"
+    );
+  }
+
   let periods = &overrides.items[1].periods;
   assert_eq!(
     periods.iter().map(|period| period.id.0).collect::<Vec<_>>(),
@@ -794,18 +819,19 @@ async fn date_override_repository_updates_periods_and_removals() {
   .await
   .unwrap();
 
+  let recovery_date = NaiveDate::from_ymd_opt(2026, 2, 3).unwrap();
   let updated = state
     .database
     .update(
       OverrideId::new(override_id),
       "first-editor".to_owned(),
       UpdateDateOverride {
-        mode: UpdateValue::Unchanged,
+        mode: UpdateValue::Update(OverrideMode::Replace),
         reason: UpdateValue::Update("New reason".to_string()),
-        replace_weekday: UpdateValue::Unchanged,
-        recover_from_date: UpdateValue::Unchanged,
-        is_active: UpdateValue::Unchanged,
-        source: UpdateValue::Unchanged,
+        replace_weekday: UpdateValue::Update("monday".into()),
+        recover_from_date: UpdateValue::Update(recovery_date),
+        is_active: UpdateValue::Update(false),
+        source: UpdateValue::Update(OverrideSource::Ocr),
         periods: UpdateValue::Update(vec![
           schedule_period(3, (11, 0), (12, 20)),
           schedule_period(6, (13, 0), (14, 0)),
@@ -821,6 +847,17 @@ async fn date_override_repository_updates_periods_and_removals() {
   };
 
   assert_eq!(updated.reason, "New reason");
+  assert!(matches!(updated.mode, OverrideMode::Replace));
+  assert!(matches!(updated.source, OverrideSource::Ocr));
+  assert!(!updated.is_active);
+  let (weekday, recovered_from): (String, NaiveDate) =
+    sqlx::query_as("SELECT replace_weekday, recover_from_date FROM date_overrides WHERE id = $1")
+      .bind(override_id)
+      .fetch_one(pool)
+      .await
+      .unwrap();
+  assert_eq!(weekday, "monday");
+  assert_eq!(recovered_from, recovery_date);
   assert_eq!(
     updated
       .periods
@@ -848,12 +885,12 @@ async fn date_override_repository_updates_periods_and_removals() {
       OverrideId::new(override_id),
       "another-editor".to_owned(),
       UpdateDateOverride {
-        mode: UpdateValue::Unchanged,
+        mode: UpdateValue::Update(OverrideMode::Replace),
         reason: UpdateValue::Update("New reason".to_string()),
-        replace_weekday: UpdateValue::Unchanged,
-        recover_from_date: UpdateValue::Unchanged,
-        is_active: UpdateValue::Unchanged,
-        source: UpdateValue::Unchanged,
+        replace_weekday: UpdateValue::Update("monday".into()),
+        recover_from_date: UpdateValue::Update(recovery_date),
+        is_active: UpdateValue::Update(false),
+        source: UpdateValue::Update(OverrideSource::Ocr),
         periods: UpdateValue::Update(vec![
           schedule_period(6, (13, 0), (14, 0)),
           schedule_period(3, (11, 0), (12, 20)),
@@ -1007,6 +1044,18 @@ async fn date_override_service_uses_filtered_pagination_and_invalidates_deleted_
     .unwrap();
   assert_eq!(overrides.len(), 101);
   assert!(overrides.windows(2).all(|pair| pair[0].date < pair[1].date));
+
+  assert!(service.get_for_date(deleted_date).await.unwrap().is_none());
+  assert!(
+    service
+      .get_for_date_range(deleted_date, overrides[0].date)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+  let first_date = overrides[0].date;
+  let first = service.get_for_date(first_date).await.unwrap().unwrap();
+  assert_eq!(first.date, first_date);
 
   let deleted_id: i64 = sqlx::query_scalar("SELECT id FROM date_overrides WHERE date = $1")
     .bind(deleted_date)
@@ -1495,6 +1544,36 @@ async fn document_repository_lists_filters_and_upserts_documents() {
       .unwrap()
       .is_none()
   );
+  let updated_id = state
+    .database
+    .upsert_historic_document(&HistoricDocumentInput {
+      document_type: "thesis",
+      academic_start: 2025,
+      academic_end: 2026,
+      semester: "sem2",
+      exam_study_year: None,
+      source_url: "https://example.invalid/revised.pdf",
+      filename: "revised.pdf",
+      etag: None,
+      last_modified: Some("Mon, 09 Mar 2026 10:00:00 GMT"),
+      payload_json: r#"{"events":[3]}"#,
+    })
+    .await
+    .unwrap();
+  assert_eq!(updated_id, new);
+  let revised = state
+    .database
+    .get_document_by_id(new)
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(revised.filename, "revised.pdf");
+  assert_eq!(revised.source_url, "https://example.invalid/revised.pdf");
+  assert_eq!(revised.etag, None);
+  assert!(revised.last_modified.is_some());
+  assert_eq!(revised.payload_json, r#"{"events":[3]}"#);
+  assert_eq!(revised.created_at, latest.created_at);
+
   assert_eq!(state.database.delete_document_by_id(999).await.unwrap(), 0);
   assert_eq!(state.database.delete_document_by_id(old).await.unwrap(), 1);
   state.database.close().await;
@@ -1650,4 +1729,170 @@ async fn schedule_repository_enforces_monotonic_sync_state() {
     2
   );
   state.database.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_document_upsert_reuses_the_inserted_id_and_updates_metadata() {
+  let pg = PgTempDB::async_new().await;
+  let mut config = common::postgres_config_from_pg(&pg, "planneriti_test");
+  config.pool.max_connections = 3;
+  config.pool.acquire_timeout_secs = 5;
+  config.pool.statement_timeout_secs = 10;
+  let database = common::connect_fresh(&pg, config).await;
+
+  let mut concurrent_insert = database.0.begin().await.unwrap();
+  let existing_id: i64 = sqlx::query_scalar(
+    "INSERT INTO exam_thesis_documents
+     (document_type, academic_start, academic_end, semester, source_url, filename, payload_json)
+     VALUES ('thesis', 2025, 2026, 'sem1', 'https://example.invalid/old.pdf', 'old.pdf', '{}')
+     RETURNING id",
+  )
+  .fetch_one(&mut *concurrent_insert)
+  .await
+  .unwrap();
+
+  let writer = database.clone();
+  let upsert = tokio::spawn(async move {
+    writer
+      .upsert_historic_document(&HistoricDocumentInput {
+        document_type: "thesis",
+        academic_start: 2025,
+        academic_end: 2026,
+        semester: "sem1",
+        exam_study_year: None,
+        source_url: "https://example.invalid/new.pdf",
+        filename: "new.pdf",
+        etag: Some("new-etag"),
+        last_modified: Some("Mon, 09 Mar 2026 10:00:00 GMT"),
+        payload_json: r#"{"events":[1]}"#,
+      })
+      .await
+  });
+
+  // Wait until the upsert reaches INSERT while the conflicting row is still uncommitted.
+  use tokio::time::{Duration as StdDuration, sleep, timeout};
+  timeout(StdDuration::from_secs(5), async {
+    loop {
+      let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+           SELECT 1 FROM pg_stat_activity
+           WHERE datname = current_database()
+             AND wait_event_type = 'Lock'
+             AND query LIKE '%INSERT INTO exam_thesis_documents%'
+         )",
+      )
+      .fetch_one(&database.0)
+      .await
+      .unwrap();
+      if blocked {
+        break;
+      }
+      sleep(StdDuration::from_millis(10)).await;
+    }
+  })
+  .await
+  .expect("the upsert should wait for the conflicting insert");
+  concurrent_insert.commit().await.unwrap();
+
+  assert_eq!(upsert.await.unwrap().unwrap(), existing_id);
+  let documents = database
+    .list_historic_documents("thesis", None, 10, true)
+    .await
+    .unwrap();
+  assert_eq!(documents.len(), 1);
+  let document = database
+    .get_document_by_id(existing_id)
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(document.filename, "new.pdf");
+  assert_eq!(document.source_url, "https://example.invalid/new.pdf");
+  assert_eq!(document.etag.as_deref(), Some("new-etag"));
+  assert_eq!(
+    document.last_modified.as_deref(),
+    Some("Mon, 09 Mar 2026 10:00:00 GMT")
+  );
+  assert_eq!(document.payload_json, r#"{"events":[1]}"#);
+}
+
+#[tokio::test]
+async fn creating_an_override_is_atomic_and_rejects_an_existing_date() {
+  use planneriti_server_rust::domain::schedule::date_override::NewDateOverride;
+
+  let (state, _pg) = common::state().await;
+  let date = NaiveDate::from_ymd_opt(2026, 3, 18).unwrap();
+  let new_override = |removals| NewDateOverride {
+    date,
+    mode: OverrideMode::Modify,
+    reason: "School event".into(),
+    replace_weekday: None,
+    recover_from_date: None,
+    is_active: true,
+    source: OverrideSource::Manual,
+    updated_by: Some("admin".into()),
+    periods: vec![schedule_period(0, (8, 0), (9, 20))],
+    removals,
+  };
+
+  let removed_period = PeriodId::new(1);
+  assert!(matches!(
+    state
+      .database
+      .create(new_override(vec![removed_period, removed_period]))
+      .await,
+    Err(DatabaseError::Constraint {
+      kind: ConstraintKind::Unique,
+      ..
+    })
+  ));
+  assert!(state.database.find_by_date(date).await.unwrap().is_none());
+
+  let created = state
+    .database
+    .create(new_override(vec![removed_period]))
+    .await
+    .unwrap();
+  assert!(matches!(
+    state.database.create(new_override(vec![])).await,
+    Err(DatabaseError::DateOverrideAlreadyExists)
+  ));
+  let stored = state
+    .database
+    .find_by_id(created.id)
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(stored.periods.len(), 1);
+  assert_eq!(stored.periods[0].id.0, 0);
+  assert!(matches!(stored.removals.as_slice(), [PeriodId(1)]));
+}
+
+#[tokio::test]
+async fn readiness_has_a_shorter_deadline_than_pool_acquisition() {
+  use tokio::time::{self, Duration as StdDuration, Instant};
+
+  let pg = PgTempDB::async_new().await;
+  let mut config = common::postgres_config_from_pg(&pg, "postgres");
+  config.pool.acquire_timeout_secs = 30;
+  let database = Database::connect(&config).await.unwrap();
+  let connection = database.0.acquire().await.unwrap();
+
+  time::pause();
+  let start = Instant::now();
+  assert!(matches!(
+    database.health_check().await,
+    Err(DatabaseError::Timeout {
+      source: sqlx::Error::PoolTimedOut
+    })
+  ));
+  let elapsed = start.elapsed();
+  let expected = StdDuration::from_secs(2)..=StdDuration::from_millis(2010);
+  assert!(
+    expected.contains(&elapsed),
+    "readiness returned after {elapsed:?}"
+  );
+
+  time::resume();
+  drop(connection);
+  assert!(database.health_check().await.is_ok());
 }
