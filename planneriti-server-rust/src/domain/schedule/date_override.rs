@@ -22,16 +22,33 @@ pub struct NewDateOverride {
 
 pub enum UpdateValue<T> {
   Update(T),
-  NoChange,
+  Unchanged,
 }
 
 impl<T> UpdateValue<T> {
   pub fn map<U>(self, f: impl FnOnce(T) -> U) -> UpdateValue<U> {
     match self {
       Self::Update(value) => UpdateValue::Update(f(value)),
-      Self::NoChange => UpdateValue::NoChange,
+      Self::Unchanged => UpdateValue::Unchanged,
     }
   }
+
+  pub fn is_empty(&self) -> bool {
+    matches!(self, Self::Unchanged)
+  }
+}
+
+impl<T> From<Option<T>> for UpdateValue<T> {
+  fn from(value: Option<T>) -> Self {
+    value.map_or_else(|| Self::Unchanged, |val| Self::Update(val))
+  }
+}
+
+#[derive(Debug)]
+pub enum UpdateResult<T> {
+  Updated(T),
+  Unchanged(T),
+  NotFound,
 }
 
 pub struct UpdateDateOverride {
@@ -45,6 +62,67 @@ pub struct UpdateDateOverride {
 
   pub periods: UpdateValue<Vec<SchedulePeriod>>,
   pub removals: UpdateValue<Vec<PeriodId>>,
+}
+
+pub enum UpdatedDateOverrideField<'a> {
+  Mode(&'a OverrideMode),
+  Reason(&'a String),
+  ReplaceWeekday(&'a String),
+  RecoverFromDate(&'a NaiveDate),
+  IsActive(&'a bool),
+  Source(&'a OverrideSource),
+  UpdatedBy(&'a String),
+  Periods(&'a Vec<SchedulePeriod>),
+  Removals(&'a Vec<PeriodId>),
+}
+
+impl UpdateDateOverride {
+  pub fn updated_fields(&self) -> impl Iterator<Item = UpdatedDateOverrideField<'_>> {
+    [
+      match &self.mode {
+        UpdateValue::Update(value) => Some(UpdatedDateOverrideField::Mode(value)),
+        UpdateValue::Unchanged => None,
+      },
+      match &self.reason {
+        UpdateValue::Update(value) => Some(UpdatedDateOverrideField::Reason(value)),
+        UpdateValue::Unchanged => None,
+      },
+      match &self.replace_weekday {
+        UpdateValue::Update(value) => Some(UpdatedDateOverrideField::ReplaceWeekday(value)),
+        UpdateValue::Unchanged => None,
+      },
+      match &self.recover_from_date {
+        UpdateValue::Update(value) => Some(UpdatedDateOverrideField::RecoverFromDate(value)),
+        UpdateValue::Unchanged => None,
+      },
+      match &self.is_active {
+        UpdateValue::Update(value) => Some(UpdatedDateOverrideField::IsActive(value)),
+        UpdateValue::Unchanged => None,
+      },
+      match &self.source {
+        UpdateValue::Update(value) => Some(UpdatedDateOverrideField::Source(value)),
+        UpdateValue::Unchanged => None,
+      },
+      match &self.updated_by {
+        UpdateValue::Update(value) => Some(UpdatedDateOverrideField::UpdatedBy(value)),
+        UpdateValue::Unchanged => None,
+      },
+      match &self.periods {
+        UpdateValue::Update(value) => Some(UpdatedDateOverrideField::Periods(value)),
+        UpdateValue::Unchanged => None,
+      },
+      match &self.removals {
+        UpdateValue::Update(value) => Some(UpdatedDateOverrideField::Removals(value)),
+        UpdateValue::Unchanged => None,
+      },
+    ]
+    .into_iter()
+    .flatten()
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.updated_fields().next().is_none()
+  }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -116,4 +194,44 @@ pub enum SortDirection {
   Asc,
   #[default]
   Desc,
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn updated_fields_lists_only_updated_field_variants_and_values() {
+    let update = UpdateDateOverride {
+      mode: UpdateValue::Update(OverrideMode::Replace),
+      reason: UpdateValue::Unchanged,
+      replace_weekday: UpdateValue::Update("monday".into()),
+      recover_from_date: UpdateValue::Unchanged,
+      is_active: UpdateValue::Update(false),
+      source: UpdateValue::Unchanged,
+      updated_by: UpdateValue::Unchanged,
+      periods: UpdateValue::Update(Vec::new()),
+      removals: UpdateValue::Unchanged,
+    };
+
+    let mut fields = update.updated_fields();
+    assert!(matches!(
+      fields.next(),
+      Some(UpdatedDateOverrideField::Mode(OverrideMode::Replace))
+    ));
+    assert!(matches!(
+      fields.next(),
+      Some(UpdatedDateOverrideField::ReplaceWeekday(value)) if *value == "monday"
+    ));
+    assert!(matches!(
+      fields.next(),
+      Some(UpdatedDateOverrideField::IsActive(value)) if !*value
+    ));
+    assert!(matches!(
+      fields.next(),
+      Some(UpdatedDateOverrideField::Periods(value)) if value.is_empty()
+    ));
+    assert!(fields.next().is_none());
+    assert!(!update.is_empty());
+  }
 }

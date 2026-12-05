@@ -55,6 +55,7 @@ pub enum ErrorCode {
   InternalError,
   UpstreamError,
   DateOverrideAlreadyExists,
+  EmptyUpdate,
 
   // Database
   DatabaseUnavailable,
@@ -406,6 +407,18 @@ impl AppError {
             StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::InternalError,
             "An unexpected error occurred".to_owned(),
+          ),
+
+          DateOverrideServiceError::NotFound(..) => (
+            StatusCode::NOT_FOUND,
+            ErrorCode::ResourceNotFound,
+            "The requested override id was not found".to_string(),
+          ),
+
+          DateOverrideServiceError::EmptyUpdate => (
+            StatusCode::BAD_REQUEST,
+            ErrorCode::EmptyUpdate,
+            "At least one field must be provided for updating.".to_string(),
           ),
         }
       }

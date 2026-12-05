@@ -5,7 +5,7 @@ use axum::{
 use reqwest::StatusCode;
 
 use crate::{
-  db::models::schedule::NewDateOverride,
+  db::models::schedule::{NewDateOverride, UpdateDateOverride},
   domain::{
     admin::session::AdminSession,
     schedule::{
@@ -19,6 +19,7 @@ use crate::{
     dto::date_override::{
       CreateDateOverrideRequest, CreateDateOverrideResponse, DateOverrideListGetQuery,
       DateOverrideListQuery, DateOverrideListResponse, DateOverrideResponse,
+      UpdateDateOverrideRequest, UpdateDateOverrideResponse,
     },
   },
 };
@@ -170,6 +171,55 @@ pub async fn get_override(
   };
 
   let response = AppResponse::new(StatusCode::OK, Json(body));
+
+  Ok(response)
+}
+
+pub async fn update(
+  State(schedule): State<ScheduleState>,
+  Extension(session): Extension<AdminSession>,
+  Path(id): Path<OverrideId>,
+  Json(body): Json<UpdateDateOverrideRequest>,
+) -> AppResult<Json<UpdateDateOverrideResponse>> {
+  let updated_by = Some(session.username);
+
+  let UpdateDateOverrideRequest {
+    is_active,
+    mode,
+    reason,
+    recover_from_date,
+    replace_weekday,
+    source,
+    periods,
+    removals,
+  } = body;
+
+  let update = UpdateDateOverride {
+    is_active: is_active.into(),
+    mode: mode.into(),
+    periods: periods.into(),
+    reason: reason.into(),
+    replace_weekday: replace_weekday.into(),
+    recover_from_date: recover_from_date.into(),
+    source: source.into(),
+    updated_by: updated_by.into(),
+    removals: removals.into(),
+  };
+
+  let result = schedule.overrides.update(id, update).await?;
+
+  let body = DateOverrideResponse {
+    id: result.id,
+    date: result.date,
+    mode: result.mode,
+    reason: result.reason,
+    is_active: result.is_active,
+    source: result.source,
+    periods: result.periods,
+    removals: result.removals,
+  };
+
+  let response = AppResponse::new(StatusCode::OK, Json(UpdateDateOverrideResponse(body)));
 
   Ok(response)
 }

@@ -19,6 +19,7 @@ use planneriti_server_rust::{
     OverrideId, PeriodId,
     date_override::{
       DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, Pagination, SortDirection,
+      UpdateResult,
     },
     period::SchedulePeriod,
   },
@@ -798,20 +799,23 @@ async fn date_override_repository_updates_periods_and_removals() {
     .update(
       OverrideId::new(override_id),
       UpdateDateOverride {
-        mode: UpdateValue::NoChange,
+        mode: UpdateValue::Unchanged,
         reason: UpdateValue::Update("New reason".to_string()),
-        replace_weekday: UpdateValue::NoChange,
-        recover_from_date: UpdateValue::NoChange,
-        is_active: UpdateValue::NoChange,
-        source: UpdateValue::NoChange,
-        updated_by: UpdateValue::NoChange,
+        replace_weekday: UpdateValue::Unchanged,
+        recover_from_date: UpdateValue::Unchanged,
+        is_active: UpdateValue::Unchanged,
+        source: UpdateValue::Unchanged,
+        updated_by: UpdateValue::Unchanged,
         periods: UpdateValue::Update(vec![schedule_period(3, (11, 0), (12, 20))]),
         removals: UpdateValue::Update(vec![PeriodId::new(4), PeriodId::new(5)]),
       },
     )
     .await
-    .unwrap()
     .unwrap();
+  let updated = match updated {
+    UpdateResult::Updated(updated) => updated,
+    _ => panic!("expected updated date override"),
+  };
 
   assert_eq!(updated.reason, "New reason");
   assert_eq!(
@@ -835,25 +839,45 @@ async fn date_override_repository_updates_periods_and_removals() {
     [4, 5]
   );
 
+  let unchanged = state
+    .database
+    .update(
+      OverrideId::new(override_id),
+      UpdateDateOverride {
+        mode: UpdateValue::Unchanged,
+        reason: UpdateValue::Update("New reason".to_string()),
+        replace_weekday: UpdateValue::Unchanged,
+        recover_from_date: UpdateValue::Unchanged,
+        is_active: UpdateValue::Unchanged,
+        source: UpdateValue::Unchanged,
+        updated_by: UpdateValue::Unchanged,
+        periods: UpdateValue::Update(vec![schedule_period(3, (11, 0), (12, 20))]),
+        removals: UpdateValue::Update(vec![PeriodId::new(4), PeriodId::new(5)]),
+      },
+    )
+    .await
+    .unwrap();
+  assert!(matches!(unchanged, UpdateResult::Unchanged(_)));
+
   let missing = state
     .database
     .update(
       OverrideId::new(i64::MAX),
       UpdateDateOverride {
-        mode: UpdateValue::NoChange,
-        reason: UpdateValue::NoChange,
-        replace_weekday: UpdateValue::NoChange,
-        recover_from_date: UpdateValue::NoChange,
-        is_active: UpdateValue::NoChange,
-        source: UpdateValue::NoChange,
-        updated_by: UpdateValue::NoChange,
+        mode: UpdateValue::Unchanged,
+        reason: UpdateValue::Unchanged,
+        replace_weekday: UpdateValue::Unchanged,
+        recover_from_date: UpdateValue::Unchanged,
+        is_active: UpdateValue::Unchanged,
+        source: UpdateValue::Unchanged,
+        updated_by: UpdateValue::Unchanged,
         periods: UpdateValue::Update(Vec::new()),
         removals: UpdateValue::Update(Vec::new()),
       },
     )
     .await
     .unwrap();
-  assert!(missing.is_none());
+  assert!(matches!(missing, UpdateResult::NotFound));
 
   state.database.close().await;
 }

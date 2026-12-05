@@ -20,7 +20,12 @@ pub struct DateOverrideRow {
   pub updated_by: Option<String>,
   pub created_at: DateTime<Utc>,
   pub updated_at: DateTime<Utc>,
+}
 
+#[derive(Debug, sqlx::FromRow)]
+pub struct DateOverrideListRow {
+  #[sqlx(flatten)]
+  pub date_override: DateOverrideRow,
   pub total: i64,
 }
 

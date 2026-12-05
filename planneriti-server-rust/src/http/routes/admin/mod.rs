@@ -15,7 +15,7 @@ use crate::{
     AppState,
     middleware::{apply_admin_auth, apply_origin_policy, rate_limit::AdminSessionRateLimitLayer},
     routes::admin::handlers::{
-      date_override::{create, get_override, list, query_list},
+      date_override::{create, get_override, list, query_list, update},
       session::{get_session, login, logout},
     },
     routing::query,
@@ -42,7 +42,7 @@ pub fn router(
         .get(list)
         .post(create),
     )
-    .route("/overrides/{id}", get(get_override));
+    .route("/overrides/{id}", get(get_override).patch(update));
 
   let protected_router = apply_admin_auth(
     Router::<AppState>::new()

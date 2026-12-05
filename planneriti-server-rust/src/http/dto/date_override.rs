@@ -86,14 +86,13 @@ pub struct UpdateDateOverrideRequest {
   pub recover_from_date: Option<NaiveDate>,
   pub is_active: Option<bool>,
   pub source: Option<OverrideSource>,
-  pub updated_by: Option<String>,
 
   pub periods: Option<Vec<SchedulePeriod>>,
   pub removals: Option<Vec<PeriodId>>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct UpdateDateOverrideResponse(DateOverrideResponse);
+pub struct UpdateDateOverrideResponse(pub DateOverrideResponse);
 
 #[derive(Debug, Deserialize)]
 pub struct BulkDeleteDateOverridesRequest {

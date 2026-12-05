@@ -12,12 +12,15 @@ use crate::{
       OverrideId,
       date_override::{
         DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, NewDateOverride,
-        Pagination, SortDirection, UpdateDateOverride,
+        Pagination, SortDirection, UpdateDateOverride, UpdateResult,
       },
       period::DateOverride,
     },
   },
-  services::schedule::{cache::ScheduleCache, error::DateOverrideServiceResult},
+  services::schedule::{
+    cache::ScheduleCache,
+    error::{DateOverrideServiceError, DateOverrideServiceResult},
+  },
 };
 
 pub struct DateOverrideService {
@@ -58,12 +61,22 @@ impl DateOverrideService {
     &self,
     id: OverrideId,
     update: UpdateDateOverride,
-  ) -> DateOverrideServiceResult<Option<DateOverride>> {
-    let result = self.db.update(id, update).await?;
-
-    if let Some(updated) = &result {
-      self.cache.invalidate_base(updated.date).await;
+  ) -> DateOverrideServiceResult<DateOverride> {
+    if update.is_empty() {
+      return Err(DateOverrideServiceError::EmptyUpdate);
     }
+
+    let result = match self.db.update(id, update).await? {
+      UpdateResult::Updated(value) => {
+        self.cache.invalidate_base(value.date).await;
+
+        value
+      }
+
+      UpdateResult::Unchanged(value) => value,
+
+      UpdateResult::NotFound => return Err(DateOverrideServiceError::NotFound(id)),
+    };
 
     Ok(result)
   }
