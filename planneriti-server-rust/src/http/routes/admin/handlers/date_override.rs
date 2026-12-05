@@ -231,7 +231,7 @@ pub async fn delete(
     true => Ok(AppResponse::empty(StatusCode::NO_CONTENT)),
     false => Err(AppError::NotFound {
       kind: NotFoundKind::Resource,
-      message: Some("Date override was not found".to_string()),
+      message: Some("The requested date override was not found".to_string()),
     }),
   }
 }
