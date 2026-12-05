@@ -60,13 +60,14 @@ impl DateOverrideService {
   pub async fn update(
     &self,
     id: OverrideId,
+    updated_by: String,
     update: UpdateDateOverride,
   ) -> DateOverrideServiceResult<DateOverride> {
     if update.is_empty() {
       return Err(DateOverrideServiceError::EmptyUpdate);
     }
 
-    let result = match self.db.update(id, update).await? {
+    let result = match self.db.update(id, updated_by, update).await? {
       UpdateResult::Updated(value) => {
         self.cache.invalidate_base(value.date).await;
 

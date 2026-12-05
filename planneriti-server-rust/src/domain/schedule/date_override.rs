@@ -58,7 +58,6 @@ pub struct UpdateDateOverride {
   pub recover_from_date: UpdateValue<NaiveDate>,
   pub is_active: UpdateValue<bool>,
   pub source: UpdateValue<OverrideSource>,
-  pub updated_by: UpdateValue<String>,
 
   pub periods: UpdateValue<Vec<SchedulePeriod>>,
   pub removals: UpdateValue<Vec<PeriodId>>,
@@ -71,7 +70,6 @@ pub enum UpdatedDateOverrideField<'a> {
   RecoverFromDate(&'a NaiveDate),
   IsActive(&'a bool),
   Source(&'a OverrideSource),
-  UpdatedBy(&'a String),
   Periods(&'a Vec<SchedulePeriod>),
   Removals(&'a Vec<PeriodId>),
 }
@@ -101,10 +99,6 @@ impl UpdateDateOverride {
       },
       match &self.source {
         UpdateValue::Update(value) => Some(UpdatedDateOverrideField::Source(value)),
-        UpdateValue::Unchanged => None,
-      },
-      match &self.updated_by {
-        UpdateValue::Update(value) => Some(UpdatedDateOverrideField::UpdatedBy(value)),
         UpdateValue::Unchanged => None,
       },
       match &self.periods {
@@ -209,7 +203,6 @@ mod tests {
       recover_from_date: UpdateValue::Unchanged,
       is_active: UpdateValue::Update(false),
       source: UpdateValue::Unchanged,
-      updated_by: UpdateValue::Unchanged,
       periods: UpdateValue::Update(Vec::new()),
       removals: UpdateValue::Unchanged,
     };

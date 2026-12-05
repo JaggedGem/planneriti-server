@@ -798,6 +798,7 @@ async fn date_override_repository_updates_periods_and_removals() {
     .database
     .update(
       OverrideId::new(override_id),
+      "first-editor".to_owned(),
       UpdateDateOverride {
         mode: UpdateValue::Unchanged,
         reason: UpdateValue::Update("New reason".to_string()),
@@ -805,8 +806,10 @@ async fn date_override_repository_updates_periods_and_removals() {
         recover_from_date: UpdateValue::Unchanged,
         is_active: UpdateValue::Unchanged,
         source: UpdateValue::Unchanged,
-        updated_by: UpdateValue::Unchanged,
-        periods: UpdateValue::Update(vec![schedule_period(3, (11, 0), (12, 20))]),
+        periods: UpdateValue::Update(vec![
+          schedule_period(3, (11, 0), (12, 20)),
+          schedule_period(6, (13, 0), (14, 0)),
+        ]),
         removals: UpdateValue::Update(vec![PeriodId::new(4), PeriodId::new(5)]),
       },
     )
@@ -824,7 +827,7 @@ async fn date_override_repository_updates_periods_and_removals() {
       .iter()
       .map(|period| period.id.0)
       .collect::<Vec<_>>(),
-    [3]
+    [3, 6]
   );
   assert_eq!(
     updated.periods[0].start_time,
@@ -843,6 +846,7 @@ async fn date_override_repository_updates_periods_and_removals() {
     .database
     .update(
       OverrideId::new(override_id),
+      "another-editor".to_owned(),
       UpdateDateOverride {
         mode: UpdateValue::Unchanged,
         reason: UpdateValue::Update("New reason".to_string()),
@@ -850,9 +854,11 @@ async fn date_override_repository_updates_periods_and_removals() {
         recover_from_date: UpdateValue::Unchanged,
         is_active: UpdateValue::Unchanged,
         source: UpdateValue::Unchanged,
-        updated_by: UpdateValue::Unchanged,
-        periods: UpdateValue::Update(vec![schedule_period(3, (11, 0), (12, 20))]),
-        removals: UpdateValue::Update(vec![PeriodId::new(4), PeriodId::new(5)]),
+        periods: UpdateValue::Update(vec![
+          schedule_period(6, (13, 0), (14, 0)),
+          schedule_period(3, (11, 0), (12, 20)),
+        ]),
+        removals: UpdateValue::Update(vec![PeriodId::new(5), PeriodId::new(4)]),
       },
     )
     .await
@@ -863,6 +869,7 @@ async fn date_override_repository_updates_periods_and_removals() {
     .database
     .update(
       OverrideId::new(i64::MAX),
+      "another-editor".to_owned(),
       UpdateDateOverride {
         mode: UpdateValue::Unchanged,
         reason: UpdateValue::Unchanged,
@@ -870,7 +877,6 @@ async fn date_override_repository_updates_periods_and_removals() {
         recover_from_date: UpdateValue::Unchanged,
         is_active: UpdateValue::Unchanged,
         source: UpdateValue::Unchanged,
-        updated_by: UpdateValue::Unchanged,
         periods: UpdateValue::Update(Vec::new()),
         removals: UpdateValue::Update(Vec::new()),
       },

@@ -213,7 +213,14 @@ pub async fn state() -> (AppState, PgTempDB) {
 
 /// Builds the application state with the admin password hashed for real and
 /// lets tests adjust the configuration before the services are constructed.
-pub async fn state_with(mut mutate: impl FnMut(&mut Config)) -> (AppState, PgTempDB) {
+pub async fn state_with(mutate: impl FnMut(&mut Config)) -> (AppState, PgTempDB) {
+  state_with_cache(mutate, ScheduleCache::new()).await
+}
+
+async fn state_with_cache(
+  mut mutate: impl FnMut(&mut Config),
+  schedule_cache: ScheduleCache,
+) -> (AppState, PgTempDB) {
   let mut config = config();
   mutate(&mut config);
 
@@ -225,7 +232,6 @@ pub async fn state_with(mut mutate: impl FnMut(&mut Config)) -> (AppState, PgTem
   create_database(&pg, &config.database).await;
   let database = Database::connect(&config.database).await.unwrap();
   database.migrate().await.unwrap();
-  let schedule_cache = ScheduleCache::new();
   let schedule_service = Arc::new(ScheduleService::new(
     CeitiClient::new(),
     database.clone(),
@@ -258,16 +264,27 @@ pub async fn admin_state(admin_password: &str) -> (AppState, PgTempDB) {
 
 /// The same as `admin_state`, with extra configuration adjustments.
 pub async fn admin_state_with(
-  mut mutate: impl FnMut(&mut Config),
+  mutate: impl FnMut(&mut Config),
   admin_password: &str,
 ) -> (AppState, PgTempDB) {
-  state_with(|config| {
-    mutate(config);
-    // Argon2id verification is deliberately expensive; the 1-second request
-    // timeout used by other fixtures can otherwise make these tests flaky.
-    config.http.request_timeout_secs = 15;
-    let hash = hash_password(&SecretString::from(admin_password)).unwrap();
-    config.admin.auth.password_hash = hash.into();
-  })
+  admin_state_with_cache(mutate, admin_password, ScheduleCache::new()).await
+}
+
+pub async fn admin_state_with_cache(
+  mut mutate: impl FnMut(&mut Config),
+  admin_password: &str,
+  schedule_cache: ScheduleCache,
+) -> (AppState, PgTempDB) {
+  state_with_cache(
+    |config| {
+      mutate(config);
+      // Argon2id verification is deliberately expensive; the 1-second request
+      // timeout used by other fixtures can otherwise make these tests flaky.
+      config.http.request_timeout_secs = 15;
+      let hash = hash_password(&SecretString::from(admin_password)).unwrap();
+      config.admin.auth.password_hash = hash.into();
+    },
+    schedule_cache,
+  )
   .await
 }

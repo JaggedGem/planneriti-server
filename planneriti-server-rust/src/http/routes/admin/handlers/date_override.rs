@@ -181,7 +181,7 @@ pub async fn update(
   Path(id): Path<OverrideId>,
   Json(body): Json<UpdateDateOverrideRequest>,
 ) -> AppResult<Json<UpdateDateOverrideResponse>> {
-  let updated_by = Some(session.username);
+  let updated_by = session.username;
 
   let UpdateDateOverrideRequest {
     is_active,
@@ -202,11 +202,10 @@ pub async fn update(
     replace_weekday: replace_weekday.into(),
     recover_from_date: recover_from_date.into(),
     source: source.into(),
-    updated_by: updated_by.into(),
     removals: removals.into(),
   };
 
-  let result = schedule.overrides.update(id, update).await?;
+  let result = schedule.overrides.update(id, updated_by, update).await?;
 
   let body = DateOverrideResponse {
     id: result.id,

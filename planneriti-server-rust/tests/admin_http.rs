@@ -6,8 +6,11 @@ use axum::{
   http::{HeaderValue, Request, StatusCode},
   response::Response,
 };
-use chrono::{Duration, Utc};
-use planneriti_server_rust::http::build_router;
+use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
+use planneriti_server_rust::{
+  http::{build_router, dto::schedule::ByDateResponse},
+  services::schedule::cache::ScheduleCache,
+};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -71,6 +74,102 @@ async fn login(
     )
     .await
     .unwrap()
+}
+
+async fn patch_date_override(
+  router: &axum::Router,
+  id: i64,
+  cookie: &str,
+  body: Value,
+) -> Response {
+  router
+    .clone()
+    .oneshot(
+      request("PATCH", &format!("/admin/schedule/overrides/{id}"))
+        .header("origin", FRONTEND_ORIGIN)
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn date_override_audit(pool: &sqlx::PgPool, id: i64) -> (Option<String>, DateTime<Utc>) {
+  sqlx::query_as("SELECT updated_by, updated_at FROM date_overrides WHERE id = $1")
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn date_override_patch_records_audit_and_invalidates_cache_only_on_change() {
+  let cache = ScheduleCache::new();
+  let (state, _pg) = common::admin_state_with_cache(|_| {}, ADMIN_PASSWORD, cache.clone()).await;
+  let pool = &state.database.0;
+  let date = NaiveDate::from_ymd_opt(2026, 3, 18).unwrap();
+  let previous_edit = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
+  let id: i64 = sqlx::query_scalar(
+    "INSERT INTO date_overrides (date, mode, reason, source, is_active, updated_by, updated_at)
+     VALUES ($1, 'modify', 'Original reason', 'manual', TRUE, 'previous-editor', $2)
+     RETURNING id",
+  )
+  .bind(date)
+  .bind(previous_edit)
+  .fetch_one(pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO date_override_periods (override_id, period_index, start_time, end_time)
+     VALUES ($1, 1, '09:00', '10:00')",
+  )
+  .bind(id)
+  .execute(pool)
+  .await
+  .unwrap();
+  cache
+    .insert_base(
+      date,
+      ByDateResponse {
+        date,
+        weekday: date.weekday(),
+        periods: Vec::new(),
+        override_: None,
+      },
+    )
+    .await
+    .unwrap();
+
+  let router = build_router(state.clone());
+  let response = login(&router, "admin", ADMIN_PASSWORD, Some(FRONTEND_ORIGIN)).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let cookie = session_cookie_from(&response);
+  let original_audit = (Some("previous-editor".to_owned()), previous_edit);
+
+  let response = patch_date_override(&router, id, &cookie, json!({})).await;
+  assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+  assert_eq!(json_body(response).await["code"], "EMPTY_UPDATE");
+  assert_eq!(date_override_audit(pool, id).await, original_audit);
+  assert!(cache.get_base(date).await.is_some());
+
+  let response =
+    patch_date_override(&router, id, &cookie, json!({"reason": "Original reason"})).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  assert_eq!(json_body(response).await["reason"], "Original reason");
+  assert_eq!(date_override_audit(pool, id).await, original_audit);
+  assert!(cache.get_base(date).await.is_some());
+
+  let response = patch_date_override(&router, id, &cookie, json!({"periods": []})).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  assert_eq!(json_body(response).await["periods"], json!([]));
+  let (updated_by, updated_at) = date_override_audit(pool, id).await;
+  assert_eq!(updated_by.as_deref(), Some("admin"));
+  assert!(updated_at > previous_edit);
+  assert!(cache.get_base(date).await.is_none());
+
+  state.database.close().await;
 }
 
 #[tokio::test]

@@ -17,7 +17,8 @@ use crate::{
       OverrideId, PeriodId,
       date_override::{
         DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, NewDateOverride,
-        Pagination, SortDirection, UpdateDateOverride, UpdateResult, UpdatedDateOverrideField,
+        Pagination, SortDirection, UpdateDateOverride, UpdateResult, UpdateValue,
+        UpdatedDateOverrideField,
       },
       period::{DateOverride, SchedulePeriod},
     },
@@ -55,6 +56,7 @@ pub trait DateOverrideRepository {
   fn update(
     &self,
     id: OverrideId,
+    updated_by: String,
     update: UpdateDateOverride,
   ) -> impl Future<Output = DatabaseResult<UpdateResult<DateOverride>>>;
 
@@ -426,9 +428,16 @@ impl DateOverrideRepository for Database {
   async fn update(
     &self,
     id: OverrideId,
-    update: UpdateDateOverride,
+    updated_by: String,
+    mut update: UpdateDateOverride,
   ) -> DatabaseResult<UpdateResult<DateOverride>> {
-    let now = Utc::now();
+    // Collections are stored and read in period-index order.
+    if let UpdateValue::Update(periods) = &mut update.periods {
+      periods.sort_unstable_by_key(|period| period.id.0);
+    }
+    if let UpdateValue::Update(removals) = &mut update.removals {
+      removals.sort_unstable_by_key(|period_id| period_id.0);
+    }
 
     let mut tx = self.0.begin().await?;
 
@@ -562,13 +571,6 @@ impl DateOverrideRepository for Database {
           }
         }
 
-        UpdatedDateOverrideField::UpdatedBy(val) => {
-          if override_row.updated_by.as_deref() != Some(val.as_str()) {
-            add_update(&mut separated, "updated_by", val.clone());
-            has_changes = true;
-          }
-        }
-
         UpdatedDateOverrideField::Periods(periods) => {
           if same_periods(&override_.periods, periods) {
             continue;
@@ -638,7 +640,8 @@ impl DateOverrideRepository for Database {
       return Ok(UpdateResult::Unchanged(override_));
     }
 
-    add_update(&mut separated, "updated_at", now);
+    add_update(&mut separated, "updated_by", updated_by);
+    add_update(&mut separated, "updated_at", Utc::now());
 
     query.push(" WHERE id = ").push_bind(override_.id.0);
     query.push(
