@@ -36,6 +36,13 @@ pub struct BulkDeleteResult {
   pub not_found_ids: Vec<OverrideId>,
 }
 
+pub struct BulkUpdateActiveResult {
+  pub requested: u32,
+  pub affected: u32,
+  pub unchanged: u32,
+  pub not_found_ids: Vec<OverrideId>,
+}
+
 impl DateOverrideService {
   pub fn new(db: Database, cache: ScheduleCache) -> Self {
     Self { db, cache }
@@ -130,18 +137,39 @@ impl DateOverrideService {
   pub async fn bulk_update_active(
     &self,
     updates: &[ActiveUpdate],
-  ) -> DateOverrideServiceResult<u64> {
-    if updates.is_empty() {
-      return Ok(0);
-    }
+  ) -> DateOverrideServiceResult<BulkUpdateActiveResult> {
+    let mut seen = HashSet::new();
+    let ids: Vec<_> = updates
+      .iter()
+      .map(|update| update.id)
+      .filter(|id| seen.insert(*id))
+      .collect();
+    let requested =
+      u32::try_from(ids.len()).map_err(|source| DomainError::InvalidNumberConversion { source })?;
 
-    let dates = self.db.bulk_update_active(updates).await?;
-    let updated = u64::try_from(dates.len())
-      .map_err(|error| DomainError::InvalidNumberConversion { source: error })?;
+    let matched = self.db.bulk_update_active(updates).await?;
+    let matched_ids: HashSet<_> = matched.iter().map(|row| row.id).collect();
+    let dates: Vec<_> = matched
+      .into_iter()
+      .filter_map(|row| row.changed_date)
+      .collect();
+    let affected = u32::try_from(dates.len())
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+    let unchanged = u32::try_from(matched_ids.len() - dates.len())
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+    let not_found_ids = ids
+      .into_iter()
+      .filter(|id| !matched_ids.contains(id))
+      .collect();
 
     self.invalidate_dates(dates).await;
 
-    Ok(updated)
+    Ok(BulkUpdateActiveResult {
+      requested,
+      affected,
+      unchanged,
+      not_found_ids,
+    })
   }
 
   pub async fn get_for_date(

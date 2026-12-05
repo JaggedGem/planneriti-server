@@ -923,7 +923,7 @@ async fn date_override_mutations_return_affected_dates() {
   );
   assert!(state.database.bulk_delete(&[]).await.unwrap().is_empty());
 
-  let mut updated_dates = state
+  let updated = state
     .database
     .bulk_update_active(&[
       ActiveUpdate {
@@ -941,10 +941,11 @@ async fn date_override_mutations_return_affected_dates() {
     ])
     .await
     .unwrap();
-  updated_dates.sort_unstable();
+  assert_eq!(updated.len(), 1);
+  assert_eq!(updated[0].id, OverrideId::new(third));
   assert_eq!(
-    updated_dates,
-    [NaiveDate::from_ymd_opt(2026, 3, 3).unwrap()]
+    updated[0].changed_date,
+    Some(NaiveDate::from_ymd_opt(2026, 3, 3).unwrap())
   );
 
   let active: bool = sqlx::query_scalar("SELECT is_active FROM date_overrides WHERE id = $1")
@@ -1062,16 +1063,26 @@ async fn date_override_service_uses_filtered_pagination_and_invalidates_deleted_
     )
     .await
     .unwrap();
-  assert_eq!(
-    service
-      .bulk_update_active(&[ActiveUpdate {
-        id: OverrideId::new(active_id),
-        is_active: false,
-      }])
-      .await
-      .unwrap(),
-    1
-  );
+  let unchanged = service
+    .bulk_update_active(&[ActiveUpdate {
+      id: OverrideId::new(active_id),
+      is_active: true,
+    }])
+    .await
+    .unwrap();
+  assert_eq!(unchanged.affected, 0);
+  assert_eq!(unchanged.unchanged, 1);
+  assert!(cache.get_base(active_date).await.is_some());
+
+  let updated = service
+    .bulk_update_active(&[ActiveUpdate {
+      id: OverrideId::new(active_id),
+      is_active: false,
+    }])
+    .await
+    .unwrap();
+  assert_eq!(updated.affected, 1);
+  assert_eq!(updated.unchanged, 0);
   assert!(cache.get_base(active_date).await.is_none());
 
   state.database.close().await;

@@ -5,7 +5,10 @@ use axum::{
 use reqwest::StatusCode;
 
 use crate::{
-  db::models::schedule::{NewDateOverride, UpdateDateOverride},
+  db::{
+    models::schedule::{NewDateOverride, UpdateDateOverride},
+    repositories::schedule::ActiveUpdate,
+  },
   domain::{
     admin::session::AdminSession,
     schedule::{
@@ -17,10 +20,11 @@ use crate::{
   http::{
     ScheduleState,
     dto::date_override::{
-      BulkDeleteDateOverridesRequest, BulkDeleteDateOverridesResponse, CreateDateOverrideRequest,
-      CreateDateOverrideResponse, DateOverrideListGetQuery, DateOverrideListQuery,
-      DateOverrideListResponse, DateOverrideResponse, UpdateDateOverrideRequest,
-      UpdateDateOverrideResponse,
+      BulkDeleteDateOverridesRequest, BulkDeleteDateOverridesResponse,
+      BulkSetDateOverrideStatusRequest, BulkSetDateOverrideStatusResponse,
+      CreateDateOverrideRequest, CreateDateOverrideResponse, DateOverrideListGetQuery,
+      DateOverrideListQuery, DateOverrideListResponse, DateOverrideResponse,
+      UpdateDateOverrideRequest, UpdateDateOverrideResponse,
     },
   },
 };
@@ -245,6 +249,30 @@ pub async fn bulk_delete(
   let response = BulkDeleteDateOverridesResponse {
     requested: result.requested,
     affected: result.affected,
+    not_found_ids: result.not_found_ids,
+  };
+
+  Ok(AppResponse::new(StatusCode::OK, Json(response)))
+}
+
+pub async fn bulk_status(
+  State(schedule): State<ScheduleState>,
+  Json(body): Json<BulkSetDateOverrideStatusRequest>,
+) -> AppResult<Json<BulkSetDateOverrideStatusResponse>> {
+  let overrides: Vec<ActiveUpdate> = body
+    .overrides
+    .into_iter()
+    .map(|update| ActiveUpdate {
+      id: update.id,
+      is_active: update.status,
+    })
+    .collect();
+
+  let result = schedule.overrides.bulk_update_active(&overrides).await?;
+  let response = BulkSetDateOverrideStatusResponse {
+    requested: result.requested,
+    affected: result.affected,
+    unchanged: result.unchanged,
     not_found_ids: result.not_found_ids,
   };
 

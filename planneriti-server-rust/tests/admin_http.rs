@@ -209,6 +209,64 @@ async fn date_override_bulk_delete_returns_missing_ids() {
 }
 
 #[tokio::test]
+async fn date_override_bulk_status_reports_changed_unchanged_and_missing_ids() {
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
+  let pool = &state.database.0;
+  let ids: Vec<i64> = sqlx::query_scalar(
+    "INSERT INTO date_overrides (date, mode, reason, source, is_active)
+     VALUES ('2026-03-18', 'modify', '', 'manual', TRUE),
+            ('2026-03-19', 'modify', '', 'manual', TRUE)
+     RETURNING id",
+  )
+  .fetch_all(pool)
+  .await
+  .unwrap();
+  let changed_id = ids[0];
+  let unchanged_id = ids[1];
+  let missing_id = i64::MAX;
+  let other_missing_id = missing_id - 1;
+  let router = build_router(state.clone());
+  let response = login(&router, "admin", ADMIN_PASSWORD, Some(FRONTEND_ORIGIN)).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let cookie = session_cookie_from(&response);
+
+  let body = json!({"overrides": [
+    {"id": changed_id, "status": true},
+    {"id": missing_id, "status": false},
+    {"id": unchanged_id, "status": true},
+    {"id": changed_id, "status": false},
+    {"id": other_missing_id, "status": true},
+    {"id": missing_id, "status": true}
+  ]});
+  let response = router
+    .oneshot(
+      request("POST", "/admin/schedule/overrides/bulk-status")
+        .header("origin", FRONTEND_ORIGIN)
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::OK);
+  assert_eq!(
+    json_body(response).await,
+    json!({"requested": 4, "affected": 1, "unchanged": 1,
+           "not_found_ids": [missing_id, other_missing_id]})
+  );
+
+  let active: bool = sqlx::query_scalar("SELECT is_active FROM date_overrides WHERE id = $1")
+    .bind(changed_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+  assert!(!active);
+
+  state.database.close().await;
+}
+
+#[tokio::test]
 async fn login_without_an_origin_is_rejected() {
   let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());

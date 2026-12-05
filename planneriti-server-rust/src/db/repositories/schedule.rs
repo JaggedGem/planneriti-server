@@ -30,6 +30,11 @@ pub struct ActiveUpdate {
   pub is_active: bool,
 }
 
+pub struct ActiveUpdateResult {
+  pub id: OverrideId,
+  pub changed_date: Option<NaiveDate>,
+}
+
 pub trait DateOverrideRepository {
   fn find_by_id(
     &self,
@@ -70,7 +75,7 @@ pub trait DateOverrideRepository {
   fn bulk_update_active(
     &self,
     updates: &[ActiveUpdate],
-  ) -> impl Future<Output = DatabaseResult<Vec<NaiveDate>>>;
+  ) -> impl Future<Output = DatabaseResult<Vec<ActiveUpdateResult>>>;
 }
 
 #[derive(Default)]
@@ -699,7 +704,10 @@ impl DateOverrideRepository for Database {
     Ok(deleted)
   }
 
-  async fn bulk_update_active(&self, updates: &[ActiveUpdate]) -> DatabaseResult<Vec<NaiveDate>> {
+  async fn bulk_update_active(
+    &self,
+    updates: &[ActiveUpdate],
+  ) -> DatabaseResult<Vec<ActiveUpdateResult>> {
     if updates.is_empty() {
       return Ok(Vec::new());
     }
@@ -709,32 +717,40 @@ impl DateOverrideRepository for Database {
       updates_by_id.insert(update.id.0, update.is_active);
     }
 
-    let mut unique_updates = updates_by_id.into_iter().collect::<Vec<_>>();
-    unique_updates.sort_unstable_by_key(|(id, _)| *id);
+    let (ids, statuses): (Vec<_>, Vec<_>) = updates_by_id.into_iter().unzip();
 
-    let mut query = QueryBuilder::<Postgres>::new(
-      "
-    UPDATE date_overrides AS d
-      SET is_active = up.is_active
-      FROM (",
-    );
+    // Lock matching rows in ID order so concurrent requests classify them using the status they update.
+    let rows = query_as::<_, (i64, Option<NaiveDate>)>(
+      r#"
+      WITH matched AS MATERIALIZED (
+        SELECT d.id, input.is_active, d.is_active IS DISTINCT FROM input.is_active AS needs_update
+        FROM date_overrides AS d
+        JOIN UNNEST($1::BIGINT[], $2::BOOLEAN[]) AS input(id, is_active) ON d.id = input.id
+        ORDER BY d.id
+        FOR NO KEY UPDATE OF d
+      ), changed AS (
+        UPDATE date_overrides AS d
+        SET is_active = matched.is_active
+        FROM matched
+        WHERE d.id = matched.id AND matched.needs_update
+        RETURNING d.id, d.date
+      )
+      SELECT matched.id, changed.date
+      FROM matched LEFT JOIN changed USING (id)
+      "#,
+    )
+    .bind(&ids)
+    .bind(&statuses)
+    .fetch_all(&self.0)
+    .await?;
 
-    query.push_values(unique_updates, |mut row, (id, is_active)| {
-      row.push_bind(id).push_bind(is_active);
-    });
-
-    query.push(
-      "
-    ) AS up(id, is_active)
-    WHERE d.id = up.id
-    RETURNING d.date
-    ",
-    );
-
-    let result = query
-      .build_query_scalar::<NaiveDate>()
-      .fetch_all(&self.0)
-      .await?;
+    let result = rows
+      .into_iter()
+      .map(|(id, changed_date)| ActiveUpdateResult {
+        id: OverrideId::new(id),
+        changed_date,
+      })
+      .collect();
 
     Ok(result)
   }
