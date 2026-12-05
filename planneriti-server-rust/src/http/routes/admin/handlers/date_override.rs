@@ -222,3 +222,16 @@ pub async fn update(
 
   Ok(response)
 }
+
+pub async fn delete(
+  State(schedule): State<ScheduleState>,
+  Path(id): Path<OverrideId>,
+) -> AppResult<()> {
+  match schedule.overrides.delete(id).await? {
+    true => Ok(AppResponse::empty(StatusCode::NO_CONTENT)),
+    false => Err(AppError::NotFound {
+      kind: NotFoundKind::Resource,
+      message: Some("Date override was not found".to_string()),
+    }),
+  }
+}
