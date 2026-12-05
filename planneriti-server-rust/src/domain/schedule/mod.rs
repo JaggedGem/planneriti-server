@@ -12,7 +12,7 @@ impl PeriodId {
   }
 }
 
-#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
 pub struct OverrideId(pub i64);
 
 impl OverrideId {

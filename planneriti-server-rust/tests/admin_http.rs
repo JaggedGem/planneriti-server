@@ -173,6 +173,42 @@ async fn date_override_patch_records_audit_and_invalidates_cache_only_on_change(
 }
 
 #[tokio::test]
+async fn date_override_bulk_delete_returns_missing_ids() {
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
+  let id: i64 = sqlx::query_scalar(
+    "INSERT INTO date_overrides (date, mode, reason, source)
+     VALUES ('2026-03-18', 'modify', 'Test override', 'manual')
+     RETURNING id",
+  )
+  .fetch_one(&state.database.0)
+  .await
+  .unwrap();
+  let router = build_router(state.clone());
+  let response = login(&router, "admin", ADMIN_PASSWORD, Some(FRONTEND_ORIGIN)).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  let cookie = session_cookie_from(&response);
+
+  let response = router
+    .oneshot(
+      request("POST", "/admin/schedule/overrides/bulk-delete")
+        .header("origin", FRONTEND_ORIGIN)
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"ids": [id, i64::MAX]}).to_string()))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::OK);
+  assert_eq!(
+    json_body(response).await,
+    json!({"requested": 2, "affected": 1, "not_found_ids": [i64::MAX]})
+  );
+
+  state.database.close().await;
+}
+
+#[tokio::test]
 async fn login_without_an_origin_is_rejected() {
   let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let router = build_router(state.clone());

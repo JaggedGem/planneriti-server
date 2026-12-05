@@ -15,7 +15,7 @@ use crate::{
     AppState,
     middleware::{apply_admin_auth, apply_origin_policy, rate_limit::AdminSessionRateLimitLayer},
     routes::admin::handlers::{
-      date_override::{create, delete, get_override, list, query_list, update},
+      date_override::{bulk_delete, create, delete, get_override, list, query_list, update},
       session::{get_session, login, logout},
     },
     routing::query,
@@ -42,6 +42,7 @@ pub fn router(
         .get(list)
         .post(create),
     )
+    .route("/overrides/bulk-delete", post(bulk_delete))
     .route(
       "/overrides/{id}",
       get(get_override).patch(update).delete(delete),

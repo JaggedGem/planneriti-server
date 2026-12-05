@@ -17,9 +17,10 @@ use crate::{
   http::{
     ScheduleState,
     dto::date_override::{
-      CreateDateOverrideRequest, CreateDateOverrideResponse, DateOverrideListGetQuery,
-      DateOverrideListQuery, DateOverrideListResponse, DateOverrideResponse,
-      UpdateDateOverrideRequest, UpdateDateOverrideResponse,
+      BulkDeleteDateOverridesRequest, BulkDeleteDateOverridesResponse, CreateDateOverrideRequest,
+      CreateDateOverrideResponse, DateOverrideListGetQuery, DateOverrideListQuery,
+      DateOverrideListResponse, DateOverrideResponse, UpdateDateOverrideRequest,
+      UpdateDateOverrideResponse,
     },
   },
 };
@@ -234,4 +235,18 @@ pub async fn delete(
       message: Some("The requested date override was not found".to_string()),
     }),
   }
+}
+
+pub async fn bulk_delete(
+  State(schedule): State<ScheduleState>,
+  Json(body): Json<BulkDeleteDateOverridesRequest>,
+) -> AppResult<Json<BulkDeleteDateOverridesResponse>> {
+  let result = schedule.overrides.bulk_delete(&body.ids).await?;
+  let response = BulkDeleteDateOverridesResponse {
+    requested: result.requested,
+    affected: result.affected,
+    not_found_ids: result.not_found_ids,
+  };
+
+  Ok(AppResponse::new(StatusCode::OK, Json(response)))
 }

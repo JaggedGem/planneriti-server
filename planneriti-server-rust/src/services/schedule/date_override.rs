@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::NaiveDate;
 
 use crate::{
@@ -26,6 +28,12 @@ use crate::{
 pub struct DateOverrideService {
   db: Database,
   cache: ScheduleCache,
+}
+
+pub struct BulkDeleteResult {
+  pub requested: u32,
+  pub affected: u32,
+  pub not_found_ids: Vec<OverrideId>,
 }
 
 impl DateOverrideService {
@@ -92,18 +100,31 @@ impl DateOverrideService {
     Ok(true)
   }
 
-  pub async fn bulk_delete(&self, ids: &[OverrideId]) -> DateOverrideServiceResult<u64> {
-    if ids.is_empty() {
-      return Ok(0);
-    }
+  pub async fn bulk_delete(
+    &self,
+    ids: &[OverrideId],
+  ) -> DateOverrideServiceResult<BulkDeleteResult> {
+    let mut seen = HashSet::new();
+    let ids: Vec<_> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+    let requested =
+      u32::try_from(ids.len()).map_err(|source| DomainError::InvalidNumberConversion { source })?;
 
-    let dates = self.db.bulk_delete(ids).await?;
-    let deleted = u64::try_from(dates.len())
-      .map_err(|error| DomainError::InvalidNumberConversion { source: error })?;
+    let deleted = self.db.bulk_delete(&ids).await?;
+    let (deleted_ids, dates): (HashSet<_>, Vec<_>) = deleted.into_iter().unzip();
+    let affected = u32::try_from(dates.len())
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+    let not_found_ids = ids
+      .into_iter()
+      .filter(|id| !deleted_ids.contains(id))
+      .collect();
 
     self.invalidate_dates(dates).await;
 
-    Ok(deleted)
+    Ok(BulkDeleteResult {
+      requested,
+      affected,
+      not_found_ids,
+    })
   }
 
   pub async fn bulk_update_active(

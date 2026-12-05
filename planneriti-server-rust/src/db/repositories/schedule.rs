@@ -62,8 +62,10 @@ pub trait DateOverrideRepository {
 
   fn delete(&self, id: OverrideId) -> impl Future<Output = DatabaseResult<Option<NaiveDate>>>;
 
-  fn bulk_delete(&self, ids: &[OverrideId])
-  -> impl Future<Output = DatabaseResult<Vec<NaiveDate>>>;
+  fn bulk_delete(
+    &self,
+    ids: &[OverrideId],
+  ) -> impl Future<Output = DatabaseResult<Vec<(OverrideId, NaiveDate)>>>;
 
   fn bulk_update_active(
     &self,
@@ -675,21 +677,26 @@ impl DateOverrideRepository for Database {
     Ok(deleted)
   }
 
-  async fn bulk_delete(&self, ids: &[OverrideId]) -> DatabaseResult<Vec<NaiveDate>> {
+  async fn bulk_delete(&self, ids: &[OverrideId]) -> DatabaseResult<Vec<(OverrideId, NaiveDate)>> {
     if ids.is_empty() {
       return Ok(Vec::new());
     }
 
     let ids: Vec<i64> = ids.iter().map(|id| id.0).collect();
 
-    let result = sqlx::query_scalar::<_, NaiveDate>(
-      "DELETE FROM date_overrides WHERE id = ANY($1) RETURNING date",
+    let rows = query_as::<_, (i64, NaiveDate)>(
+      "DELETE FROM date_overrides WHERE id = ANY($1) RETURNING id, date",
     )
     .bind(&ids)
     .fetch_all(&self.0)
     .await?;
 
-    Ok(result)
+    let deleted = rows
+      .into_iter()
+      .map(|(id, date)| (OverrideId::new(id), date))
+      .collect();
+
+    Ok(deleted)
   }
 
   async fn bulk_update_active(&self, updates: &[ActiveUpdate]) -> DatabaseResult<Vec<NaiveDate>> {

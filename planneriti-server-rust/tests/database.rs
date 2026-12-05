@@ -909,15 +909,17 @@ async fn date_override_mutations_return_affected_dates() {
     Some(NaiveDate::from_ymd_opt(2026, 3, 1).unwrap())
   );
 
-  let mut deleted_dates = state
+  let deleted = state
     .database
     .bulk_delete(&[OverrideId::new(second), OverrideId::new(i64::MAX)])
     .await
     .unwrap();
-  deleted_dates.sort_unstable();
   assert_eq!(
-    deleted_dates,
-    [NaiveDate::from_ymd_opt(2026, 3, 2).unwrap()]
+    deleted,
+    [(
+      OverrideId::new(second),
+      NaiveDate::from_ymd_opt(2026, 3, 2).unwrap()
+    )]
   );
   assert!(state.database.bulk_delete(&[]).await.unwrap().is_empty());
 
@@ -1018,10 +1020,8 @@ async fn date_override_service_uses_filtered_pagination_and_invalidates_deleted_
     NaiveDate::from_ymd_opt(2026, 4, 13).unwrap(),
     NaiveDate::from_ymd_opt(2026, 4, 14).unwrap(),
   ];
-  let bulk_ids = vec![
-    insert_override(pool, "2026-04-13", "modify", "", "manual", true).await,
-    insert_override(pool, "2026-04-14", "modify", "", "manual", true).await,
-  ];
+  let first = insert_override(pool, "2026-04-13", "modify", "", "manual", true).await;
+  let second = insert_override(pool, "2026-04-14", "modify", "", "manual", true).await;
   for date in bulk_dates {
     cache
       .insert_base(
@@ -1036,17 +1036,13 @@ async fn date_override_service_uses_filtered_pagination_and_invalidates_deleted_
       .await
       .unwrap();
   }
+  let ids = [first, i64::MAX, second, first, i64::MAX - 1, i64::MAX].map(OverrideId::new);
+  let result = service.bulk_delete(&ids).await.unwrap();
+  assert_eq!(result.requested, 4);
+  assert_eq!(result.affected, 2);
   assert_eq!(
-    service
-      .bulk_delete(
-        &bulk_ids
-          .into_iter()
-          .map(OverrideId::new)
-          .collect::<Vec<_>>(),
-      )
-      .await
-      .unwrap(),
-    2
+    result.not_found_ids,
+    [OverrideId::new(i64::MAX), OverrideId::new(i64::MAX - 1)]
   );
   for date in bulk_dates {
     assert!(cache.get_base(date).await.is_none());
