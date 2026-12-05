@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use chrono::Utc;
 use getrandom::getrandom;
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroize};
+use tokio::{sync::Semaphore, task::spawn_blocking};
 use uuid::Uuid;
 
 use crate::{
@@ -14,19 +17,20 @@ use crate::{
     session::{AdminLoginResult, AdminSession, NewAdminSession},
   },
   services::admin::{
-    cache::AdminSessionCache,
-    credentials::AdminCredentialsVerifier,
+    credentials::{AdminCredentialsVerifier, MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES},
     error::{AdminAuthServiceError, AdminAuthServiceResult},
   },
 };
 
 /// Entropy of a session bearer token, in bytes.
 const TOKEN_BYTES: usize = 32;
+const MAX_CONCURRENT_PASSWORD_CHECKS: usize = 2;
 
 pub struct AdminAuthService {
   db: Database,
-  cache: AdminSessionCache,
-  credentials_verifier: AdminCredentialsVerifier,
+  policy: SessionPolicy,
+  credentials_verifier: Arc<AdminCredentialsVerifier>,
+  password_checks: Arc<Semaphore>,
 }
 
 impl AdminAuthService {
@@ -40,9 +44,10 @@ impl AdminAuthService {
     };
 
     Self {
-      db: db.clone(),
-      cache: AdminSessionCache::new(db, policy),
-      credentials_verifier: AdminCredentialsVerifier::new(config.auth),
+      db,
+      policy,
+      credentials_verifier: Arc::new(AdminCredentialsVerifier::new(config.auth)),
+      password_checks: Arc::new(Semaphore::new(MAX_CONCURRENT_PASSWORD_CHECKS)),
     }
   }
 
@@ -63,26 +68,35 @@ impl AdminAuthService {
     Ok(token)
   }
 
-  async fn cache_session(
-    &self,
-    token_hash: SecretString,
-    session: AdminSession,
-  ) -> AdminAuthServiceResult<()> {
-    self
-      .cache
-      .insert_session(token_hash, session)
-      .await
-      .map_err(AdminAuthServiceError::from)
-  }
-
   pub async fn login(
     &self,
     credentials: AdminCredentials,
   ) -> AdminAuthServiceResult<AdminLoginResult> {
-    if !self
-      .credentials_verifier
-      .verify_credentials(&credentials.username, &credentials.password)
+    let AdminCredentials { username, password } = credentials;
+    if username.is_empty()
+      || username.len() > MAX_USERNAME_BYTES
+      || password.expose_secret().is_empty()
+      || password.expose_secret().len() > MAX_PASSWORD_BYTES
     {
+      return Err(AdminAuthServiceError::InvalidCredentials);
+    }
+
+    let permit = self
+      .password_checks
+      .clone()
+      .try_acquire_owned()
+      .map_err(|_| AdminAuthServiceError::PasswordChecksBusy)?;
+    let verifier = self.credentials_verifier.clone();
+    let (username, verified) = spawn_blocking(move || {
+      // Hold the permit until Argon2 finishes, even if the HTTP request is cancelled.
+      let _permit = permit;
+      let verified = verifier.verify_credentials(&username, &password);
+      (username, verified)
+    })
+    .await
+    .map_err(AdminAuthServiceError::PasswordCheckFailed)?;
+
+    if !verified {
       return Err(AdminAuthServiceError::InvalidCredentials);
     }
 
@@ -91,78 +105,51 @@ impl AdminAuthService {
     let now = Utc::now();
     let session = AdminSession {
       id: Uuid::new_v4(),
-      username: credentials.username,
+      username,
       token_hash: token_hash.clone(),
       created_at: now,
       last_used_at: now,
     };
 
-    let revoked = self
+    self
       .db
       .create(
         NewAdminSession {
           id: session.id,
           username: session.username.clone(),
-          token_hash: token_hash.clone(),
+          token_hash,
           created_at: now,
           last_used_at: now,
         },
-        self.cache.policy(),
+        &self.policy,
       )
       .await?;
-
-    for token_hash in revoked {
-      self.cache.invalidate_session(&token_hash).await;
-    }
-
-    if let Err(error) = self.cache_session(token_hash, session.clone()).await {
-      tracing::error!(
-        error = ?error,
-        "Failed to cache the newly created admin session"
-      );
-    }
 
     Ok(AdminLoginResult { session, token })
   }
 
   pub async fn authenticate(&self, token: &SecretString) -> AdminAuthServiceResult<AdminSession> {
-    let token_hash: SecretString = Self::hash_token(token).into();
-
-    if let Some(cached) = self.cache.get_session(&token_hash).await {
-      return Ok(cached.session.clone());
+    let raw_token = token.expose_secret();
+    if raw_token.len() != TOKEN_BYTES * 2 || !raw_token.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+      return Err(AdminAuthServiceError::InvalidToken);
     }
 
+    let token_hash = Self::hash_token(token).into();
     let session = self
       .db
-      .find_valid(&token_hash, self.cache.policy())
+      .find_valid(&token_hash, &self.policy)
       .await?
+      .filter(|session| {
+        self
+          .credentials_verifier
+          .matches_username(&session.username)
+      })
       .ok_or(AdminAuthServiceError::InvalidToken)?;
-
-    if let Err(error) = self.cache_session(token_hash, session.clone()).await {
-      tracing::error!(
-        error = ?error,
-        "Failed to cache the authenticated admin session"
-      );
-    }
-
     Ok(session)
   }
 
   pub async fn logout(&self, token_hash: &SecretString) -> AdminAuthServiceResult<()> {
-    let session = match self.cache.get_session(token_hash).await {
-      Some(cached) => Some(cached.session.clone()),
-      None => self.db.find_valid(token_hash, self.cache.policy()).await?,
-    };
-
-    let Some(session) = session else {
-      return Ok(());
-    };
-
-    // Revoke before invalidating the cache: a concurrent `authenticate` must not
-    // be able to re-cache a session that is already revoked in the database.
-    self.db.revoke(session.id).await?;
-    self.cache.invalidate_session(token_hash).await;
-
-    Ok(())
+    Ok(self.db.revoke_by_token_hash(token_hash).await?)
   }
 }

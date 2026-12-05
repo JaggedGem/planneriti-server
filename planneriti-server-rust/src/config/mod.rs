@@ -14,7 +14,10 @@ pub use database::{DatabaseConfig, PoolConfig, PostgresTls};
 pub(crate) use http::authority_host;
 pub use http::{AdminSessionRateLimit, HttpConfig, RateLimit, RateLimitPolicy};
 
-use crate::config::common::required_duration;
+use crate::{
+  config::common::bounded_duration,
+  services::admin::credentials::{MAX_USERNAME_BYTES, parse_password_hash},
+};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -107,44 +110,39 @@ impl Config {
     );
 
     let admin_session = AdminSessionConfig {
-      idle_timeout: required_duration(&env, "ADMIN_SESSION_IDLE_TIMEOUT")?,
-      max_lifetime: required_duration(&env, "ADMIN_SESSION_MAX_LIFETIME")?,
-      retention: required_duration(&env, "ADMIN_SESSION_RETENTION")?,
-      last_used_update_interval: required_duration(
-        &env,
-        "ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL",
-      )?,
+      idle_timeout: bounded_duration(&env, "ADMIN_SESSION_IDLE_TIMEOUT")?,
+      max_lifetime: bounded_duration(&env, "ADMIN_SESSION_MAX_LIFETIME")?,
+      retention: bounded_duration(&env, "ADMIN_SESSION_RETENTION")?,
+      last_used_update_interval: bounded_duration(&env, "ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL")?,
       max_active_sessions: env.parse_or("ADMIN_MAX_ACTIVE_SESSIONS", 3)?,
     };
     ensure!(
-      admin_session.idle_timeout > Duration::zero(),
-      "ADMIN_SESSION_IDLE_TIMEOUT must be positive"
-    );
-    ensure!(
-      admin_session.max_lifetime > Duration::zero(),
-      "ADMIN_SESSION_MAX_LIFETIME must be positive"
-    );
-    ensure!(
-      admin_session.retention > Duration::zero(),
-      "ADMIN_SESSION_RETENTION must be positive"
-    );
-    ensure!(
-      admin_session.last_used_update_interval > Duration::zero(),
-      "ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL must be positive"
+      (1..=1000).contains(&admin_session.max_active_sessions),
+      "ADMIN_MAX_ACTIVE_SESSIONS must be between 1 and 1000"
     );
     ensure!(
       admin_session.idle_timeout <= admin_session.max_lifetime,
       "ADMIN_SESSION_IDLE_TIMEOUT cannot exceed ADMIN_SESSION_MAX_LIFETIME"
     );
     ensure!(
-      admin_session.last_used_update_interval <= admin_session.idle_timeout,
-      "ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL cannot exceed ADMIN_SESSION_IDLE_TIMEOUT"
+      admin_session.last_used_update_interval < admin_session.idle_timeout,
+      "ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL must be shorter than ADMIN_SESSION_IDLE_TIMEOUT"
     );
 
     let admin_auth = AdminAuthConfig {
       username: env.required("ADMIN_USERNAME")?,
       password_hash: env.required("ADMIN_PASSWORD_HASH")?.into(),
     };
+
+    ensure!(
+      admin_auth.username.len() <= MAX_USERNAME_BYTES
+        && admin_auth.username.trim() == admin_auth.username,
+      "ADMIN_USERNAME must contain at most {MAX_USERNAME_BYTES} bytes without surrounding whitespace"
+    );
+    ensure!(
+      parse_password_hash(&admin_auth.password_hash).is_some(),
+      "ADMIN_PASSWORD_HASH must be an Argon2id v19 hash with a 16-byte or longer salt and digest, 19–64 MiB memory, 2–6 iterations and 1–4 lanes"
+    );
 
     Ok(Self {
       production,
@@ -162,7 +160,14 @@ impl Config {
         auth: admin_auth,
         session: admin_session,
       },
-      cleanup_retry_interval: required_duration(&env, "ADMIN_SESSION_CLEANUP_RETRY_INTERVAL")?,
+      cleanup_retry_interval: if env
+        .optional("ADMIN_SESSION_CLEANUP_RETRY_INTERVAL")?
+        .is_some()
+      {
+        bounded_duration(&env, "ADMIN_SESSION_CLEANUP_RETRY_INTERVAL")?
+      } else {
+        Duration::minutes(5)
+      },
     })
   }
 }

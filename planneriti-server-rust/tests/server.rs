@@ -62,6 +62,34 @@ async fn real_tcp_health_and_clean_shutdown() {
 }
 
 #[tokio::test]
+async fn incomplete_headers_have_a_transport_deadline() {
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = listener.local_addr().unwrap();
+  let (stop_tx, stop_rx) = oneshot::channel();
+  let server = tokio::spawn(serve(
+    listener,
+    Router::new(),
+    async {
+      stop_rx.await?;
+      Ok(())
+    },
+    Duration::from_secs(1),
+  ));
+  let mut stream = TcpStream::connect(address).await.unwrap();
+  stream
+    .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n")
+    .await
+    .unwrap();
+  let mut response = String::new();
+  let closed = timeout(Duration::from_secs(7), stream.read_to_string(&mut response))
+    .await
+    .expect("the connection should close after the header deadline");
+  assert!(closed.is_err() || response.is_empty() || response.starts_with("HTTP/1.1 408"));
+  stop_tx.send(()).unwrap();
+  server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn shutdown_drains_a_request_that_is_already_running() {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = listener.local_addr().unwrap();
@@ -159,9 +187,11 @@ async fn stalled_requests_do_not_make_shutdown_unbounded() {
     .unwrap()
     .unwrap_err();
   assert!(error.to_string().contains("shutdown timed out"));
-  client.abort();
-  // Main closes the database and exits the Tokio runtime after this error,
-  // which cancels connection tasks. Dropping axum::Serve alone doesn't abort them.
+  let client_result = timeout(Duration::from_secs(2), client)
+    .await
+    .unwrap()
+    .unwrap();
+  assert!(client_result.is_err() || client_result.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -218,7 +248,7 @@ async fn binary_handles_sigterm_and_closes_its_pool() {
     .env("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m")
     .env("ADMIN_SESSION_CLEANUP_RETRY_INTERVAL", "5m")
     .env("ADMIN_USERNAME", "admin")
-    .env("ADMIN_PASSWORD_HASH", "hash")
+    .env("ADMIN_PASSWORD_HASH", "$argon2id$v=19$m=19456,t=2,p=1$gLQ7X93jwuH9bL/SahbP1g$WOrobdWrRwM72wUN9VgkAq9/UVRMVoskBI8Q0av7T3I")
     .env("SERVER_PORT", address.port().to_string())
     .env("RATE_LIMIT_GENERAL_REPLENISH", "12s")
     .env("RATE_LIMIT_GENERAL_BURST", "60")

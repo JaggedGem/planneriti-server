@@ -160,6 +160,7 @@ pub fn config() -> Config {
         "[::1]".into(),
         "*.school.example".into(),
       ],
+      trusted_proxy_ips: Vec::new(),
       frontend_origin: Some("https://app.example.com".parse().unwrap()),
       request_timeout_secs: 1,
       max_body_bytes: 1024,
@@ -213,14 +214,7 @@ pub async fn state() -> (AppState, PgTempDB) {
 
 /// Builds the application state with the admin password hashed for real and
 /// lets tests adjust the configuration before the services are constructed.
-pub async fn state_with(mutate: impl FnMut(&mut Config)) -> (AppState, PgTempDB) {
-  state_with_cache(mutate, ScheduleCache::new()).await
-}
-
-async fn state_with_cache(
-  mut mutate: impl FnMut(&mut Config),
-  schedule_cache: ScheduleCache,
-) -> (AppState, PgTempDB) {
+pub async fn state_with(mut mutate: impl FnMut(&mut Config)) -> (AppState, PgTempDB) {
   let mut config = config();
   mutate(&mut config);
 
@@ -233,15 +227,12 @@ async fn state_with_cache(
   let database = Database::connect(&config.database).await.unwrap();
   database.migrate().await.unwrap();
   let schedule_service = Arc::new(ScheduleService::new(
-    CeitiClient::new(),
+    CeitiClient::new().unwrap(),
     database.clone(),
-    config.clone(),
-    schedule_cache.clone(),
+    config.schedule_expiry_ms,
+    ScheduleCache::new(),
   ));
-  let override_service = Arc::new(DateOverrideService::new(
-    database.clone(),
-    schedule_cache.clone(),
-  ));
+  let override_service = Arc::new(DateOverrideService::new(database.clone()));
   let admin_auth_service = AdminAuthService::new(database.clone(), config.clone().admin);
   let state = AppState {
     config: Arc::new(config),
@@ -264,27 +255,15 @@ pub async fn admin_state(admin_password: &str) -> (AppState, PgTempDB) {
 
 /// The same as `admin_state`, with extra configuration adjustments.
 pub async fn admin_state_with(
-  mutate: impl FnMut(&mut Config),
-  admin_password: &str,
-) -> (AppState, PgTempDB) {
-  admin_state_with_cache(mutate, admin_password, ScheduleCache::new()).await
-}
-
-pub async fn admin_state_with_cache(
   mut mutate: impl FnMut(&mut Config),
   admin_password: &str,
-  schedule_cache: ScheduleCache,
 ) -> (AppState, PgTempDB) {
-  state_with_cache(
-    |config| {
-      mutate(config);
-      // Argon2id verification is deliberately expensive; the 1-second request
-      // timeout used by other fixtures can otherwise make these tests flaky.
-      config.http.request_timeout_secs = 15;
-      let hash = hash_password(&SecretString::from(admin_password)).unwrap();
-      config.admin.auth.password_hash = hash.into();
-    },
-    schedule_cache,
-  )
+  state_with(|config| {
+    mutate(config);
+    // Argon2 verification can exceed the 1-second fixture request timeout.
+    config.http.request_timeout_secs = 15;
+    let hash = hash_password(&SecretString::from(admin_password)).unwrap();
+    config.admin.auth.password_hash = hash.into();
+  })
   .await
 }

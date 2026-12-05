@@ -35,7 +35,7 @@ pub fn spawn_cleanup_task(
 
       tokio::time::sleep(delay).await;
 
-      // Retry failed cleanups every 5 minutes.
+      // Retry failed cleanups at the configured interval.
       loop {
         match database.delete_expired(&policy).await {
           Ok(()) => {

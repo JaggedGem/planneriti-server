@@ -401,7 +401,7 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
   .await
   .unwrap();
 
-  let router = build_router(state);
+  let router = build_router(state.clone());
   let date_response = router
     .clone()
     .oneshot(
@@ -445,6 +445,13 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
     "public, max-age=120, stale-while-revalidate=300"
   );
 
+  // A write made outside the router must be visible after a previous read.
+  sqlx::query("UPDATE date_overrides SET mode = 'empty' WHERE id = $1")
+    .bind(override_id)
+    .execute(pool)
+    .await
+    .unwrap();
+
   let week_response = router
     .oneshot(
       request("GET", "/api/schedule?anchor_date=2026-03-18&week_offset=0")
@@ -466,6 +473,8 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
     NaiveDate::from_ymd_opt(2026, 3, 18).unwrap().to_string()
   );
   assert_eq!(week_body["days"][2]["override"]["reason"], "Exam period");
+  assert_eq!(week_body["days"][2]["override"]["mode"], "empty");
+  assert_eq!(week_body["days"][2]["periods"], serde_json::json!([]));
 }
 
 async fn seed_schedule(state: &planneriti_server_rust::http::AppState) {
@@ -585,7 +594,7 @@ async fn default_schedule_conditional_get_returns_not_modified() {
     "public, max-age=120, stale-while-revalidate=300"
   );
   let etag = initial.headers()["etag"].clone();
-  assert!(etag.to_str().unwrap().starts_with('"'));
+  assert!(etag.to_str().unwrap().starts_with("W/\""));
 
   let conditional = router
     .oneshot(

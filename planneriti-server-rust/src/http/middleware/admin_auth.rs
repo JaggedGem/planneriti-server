@@ -9,9 +9,11 @@ use axum::{
 use axum_extra::extract::CookieJar;
 use secrecy::SecretString;
 
-use crate::{error::AppError, http::AppState, services::admin::AdminAuthService};
-
-const ADMIN_SESSION_COOKIE: &str = "__Host-admin_session";
+use crate::{
+  error::AppError,
+  http::{AppState, cookies::ADMIN_SESSION_COOKIE},
+  services::admin::AdminAuthService,
+};
 
 async fn require_admin_auth(
   State(admin): State<Arc<AdminAuthService>>,

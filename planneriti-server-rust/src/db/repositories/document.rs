@@ -1,7 +1,7 @@
 use sqlx::{Postgres, QueryBuilder};
 
 use crate::db::{
-  Database, DatabaseError, DatabaseResult,
+  Database, DatabaseResult,
   models::document::{ExamThesisDocumentsRow, HistoricDocument},
 };
 
@@ -18,7 +18,6 @@ pub struct HistoricDocumentInput<'a> {
   pub payload_json: &'a str,
 }
 
-// todo: return the domain struct
 pub trait ExamThesisDocumentsRepository {
   fn get_document_by_id(
     &self,
@@ -178,94 +177,45 @@ impl ExamThesisDocumentsRepository for Database {
     &self,
     document: &HistoricDocumentInput<'_>,
   ) -> DatabaseResult<i64> {
-    if let Some(id) = self
-      .find_historic_document(
-        document.document_type,
-        document.academic_start,
-        document.academic_end,
-        document.semester,
-        document.exam_study_year,
-      )
-      .await?
-    {
-      sqlx::query(
-        r#"
-        UPDATE exam_thesis_documents
-        SET source_url = $1, filename = $2, etag = $3, last_modified = $4,
-            payload_json = $5, updated_at = CURRENT_TIMESTAMP
-        WHERE id = $6
-        "#,
-      )
-      .bind(document.source_url)
-      .bind(document.filename)
-      .bind(document.etag)
-      .bind(document.last_modified)
-      .bind(document.payload_json)
-      .bind(id)
-      .execute(&self.0)
-      .await?;
-      return Ok(id);
-    }
+    // PostgreSQL requires a separate conflict target for each partial unique index.
+    let conflict_target = if document.exam_study_year.is_some() {
+      "(document_type, academic_start, academic_end, semester, exam_study_year)
+       WHERE exam_study_year IS NOT NULL"
+    } else {
+      "(document_type, academic_start, academic_end, semester)
+       WHERE exam_study_year IS NULL"
+    };
+    let mut query = QueryBuilder::<Postgres>::new(
+      "INSERT INTO exam_thesis_documents (
+         document_type, academic_start, academic_end, semester, exam_study_year,
+         source_url, filename, etag, last_modified, payload_json
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT ",
+    );
+    query.push(conflict_target).push(
+      " DO UPDATE
+       SET source_url = excluded.source_url, filename = excluded.filename, etag = excluded.etag,
+           last_modified = excluded.last_modified, payload_json = excluded.payload_json,
+           updated_at = CURRENT_TIMESTAMP
+       RETURNING id",
+    );
 
-    if let Some(id) = sqlx::query_scalar(
-      r#"
-        INSERT INTO exam_thesis_documents (
-          document_type, academic_start, academic_end, semester,
-          exam_study_year, source_url, filename, etag, last_modified,
-          payload_json
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-        ON CONFLICT DO NOTHING
-        RETURNING id
-      "#,
+    Ok(
+      query
+        .build_query_scalar()
+        .bind(document.document_type)
+        .bind(document.academic_start)
+        .bind(document.academic_end)
+        .bind(document.semester)
+        .bind(document.exam_study_year)
+        .bind(document.source_url)
+        .bind(document.filename)
+        .bind(document.etag)
+        .bind(document.last_modified)
+        .bind(document.payload_json)
+        .fetch_one(&self.0)
+        .await?,
     )
-    .bind(document.document_type)
-    .bind(document.academic_start)
-    .bind(document.academic_end)
-    .bind(document.semester)
-    .bind(document.exam_study_year)
-    .bind(document.source_url)
-    .bind(document.filename)
-    .bind(document.etag)
-    .bind(document.last_modified)
-    .bind(document.payload_json)
-    .fetch_optional(&self.0)
-    .await?
-    {
-      return Ok(id);
-    }
-
-    let id = self
-      .find_historic_document(
-        document.document_type,
-        document.academic_start,
-        document.academic_end,
-        document.semester,
-        document.exam_study_year,
-      )
-      .await?
-      .ok_or_else(|| DatabaseError::Query {
-        source: sqlx::Error::RowNotFound,
-      })?;
-
-    sqlx::query(
-      r#"
-      UPDATE exam_thesis_documents
-      SET source_url = $1, filename = $2, etag = $3, last_modified = $4,
-          payload_json = $5, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $6
-      "#,
-    )
-    .bind(document.source_url)
-    .bind(document.filename)
-    .bind(document.etag)
-    .bind(document.last_modified)
-    .bind(document.payload_json)
-    .bind(id)
-    .execute(&self.0)
-    .await?;
-
-    Ok(id)
   }
 
   async fn delete_document_by_id(&self, id: i64) -> DatabaseResult<u64> {

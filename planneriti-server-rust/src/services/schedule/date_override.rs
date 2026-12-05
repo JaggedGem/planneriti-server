@@ -6,28 +6,24 @@ use crate::{
   common::PaginatedResult,
   db::{
     Database,
-    repositories::schedule::{ActiveUpdate, DateOverrideRepository},
+    repositories::date_override::{ActiveUpdate, DateOverrideRepository},
   },
   domain::{
     error::DomainError,
     schedule::{
       OverrideId,
       date_override::{
-        DateOverrideFilters, DateOverrideSortField, DateOverrideSorting, NewDateOverride,
-        Pagination, SortDirection, UpdateDateOverride, UpdateResult,
+        DateOverrideFilters, DateOverrideSorting, NewDateOverride, Pagination, UpdateDateOverride,
+        UpdateResult,
       },
       period::DateOverride,
     },
   },
-  services::schedule::{
-    cache::ScheduleCache,
-    error::{DateOverrideServiceError, DateOverrideServiceResult},
-  },
+  services::schedule::error::{DateOverrideServiceError, DateOverrideServiceResult},
 };
 
 pub struct DateOverrideService {
   db: Database,
-  cache: ScheduleCache,
 }
 
 pub struct BulkDeleteResult {
@@ -44,19 +40,15 @@ pub struct BulkUpdateActiveResult {
 }
 
 impl DateOverrideService {
-  pub fn new(db: Database, cache: ScheduleCache) -> Self {
-    Self { db, cache }
+  pub fn new(db: Database) -> Self {
+    Self { db }
   }
 
   pub async fn create(
     &self,
     new_override: NewDateOverride,
   ) -> DateOverrideServiceResult<DateOverride> {
-    let result = self.db.create(new_override).await?;
-
-    self.cache.invalidate_base(result.date).await;
-
-    Ok(result)
+    Ok(self.db.create(new_override).await?)
   }
 
   pub async fn get(&self, id: OverrideId) -> DateOverrideServiceResult<Option<DateOverride>> {
@@ -83,13 +75,7 @@ impl DateOverrideService {
     }
 
     let result = match self.db.update(id, updated_by, update).await? {
-      UpdateResult::Updated(value) => {
-        self.cache.invalidate_base(value.date).await;
-
-        value
-      }
-
-      UpdateResult::Unchanged(value) => value,
+      UpdateResult::Updated(value) | UpdateResult::Unchanged(value) => value,
 
       UpdateResult::NotFound => return Err(DateOverrideServiceError::NotFound(id)),
     };
@@ -98,13 +84,7 @@ impl DateOverrideService {
   }
 
   pub async fn delete(&self, id: OverrideId) -> DateOverrideServiceResult<bool> {
-    let Some(date) = self.db.delete(id).await? else {
-      return Ok(false);
-    };
-
-    self.cache.invalidate_base(date).await;
-
-    Ok(true)
+    Ok(self.db.delete(id).await?.is_some())
   }
 
   pub async fn bulk_delete(
@@ -117,15 +97,13 @@ impl DateOverrideService {
       u32::try_from(ids.len()).map_err(|source| DomainError::InvalidNumberConversion { source })?;
 
     let deleted = self.db.bulk_delete(&ids).await?;
-    let (deleted_ids, dates): (HashSet<_>, Vec<_>) = deleted.into_iter().unzip();
-    let affected = u32::try_from(dates.len())
+    let deleted_ids: HashSet<_> = deleted.into_iter().map(|(id, _)| id).collect();
+    let affected = u32::try_from(deleted_ids.len())
       .map_err(|source| DomainError::InvalidNumberConversion { source })?;
     let not_found_ids = ids
       .into_iter()
       .filter(|id| !deleted_ids.contains(id))
       .collect();
-
-    self.invalidate_dates(dates).await;
 
     Ok(BulkDeleteResult {
       requested,
@@ -137,6 +115,7 @@ impl DateOverrideService {
   pub async fn bulk_update_active(
     &self,
     updates: &[ActiveUpdate],
+    updated_by: Option<&str>,
   ) -> DateOverrideServiceResult<BulkUpdateActiveResult> {
     let mut seen = HashSet::new();
     let ids: Vec<_> = updates
@@ -147,22 +126,20 @@ impl DateOverrideService {
     let requested =
       u32::try_from(ids.len()).map_err(|source| DomainError::InvalidNumberConversion { source })?;
 
-    let matched = self.db.bulk_update_active(updates).await?;
+    let matched = self.db.bulk_update_active(updates, updated_by).await?;
     let matched_ids: HashSet<_> = matched.iter().map(|row| row.id).collect();
-    let dates: Vec<_> = matched
-      .into_iter()
-      .filter_map(|row| row.changed_date)
-      .collect();
-    let affected = u32::try_from(dates.len())
-      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
-    let unchanged = u32::try_from(matched_ids.len() - dates.len())
+    let changed = matched
+      .iter()
+      .filter(|row| row.changed_date.is_some())
+      .count();
+    let affected =
+      u32::try_from(changed).map_err(|source| DomainError::InvalidNumberConversion { source })?;
+    let unchanged = u32::try_from(matched_ids.len() - changed)
       .map_err(|source| DomainError::InvalidNumberConversion { source })?;
     let not_found_ids = ids
       .into_iter()
       .filter(|id| !matched_ids.contains(id))
       .collect();
-
-    self.invalidate_dates(dates).await;
 
     Ok(BulkUpdateActiveResult {
       requested,
@@ -184,55 +161,11 @@ impl DateOverrideService {
     start_date: NaiveDate,
     end_date: NaiveDate,
   ) -> DateOverrideServiceResult<Vec<DateOverride>> {
-    if start_date > end_date {
-      return Ok(Vec::new());
-    }
-
-    let filters = DateOverrideFilters {
-      start_date: Some(start_date),
-      end_date: Some(end_date),
-      is_active: Some(true),
-      search: None,
-    };
-    let sorting = DateOverrideSorting {
-      field: DateOverrideSortField::Date,
-      direction: SortDirection::Asc,
-    };
-    let per_page = Pagination::MAX_PER_PAGE;
-    let mut page = 1;
-    let mut overrides = Vec::new();
-    let mut total = None;
-
-    loop {
-      let result = self
-        .list(
-          filters.clone(),
-          Pagination::new(Some(page), Some(per_page)),
-          sorting,
-        )
-        .await?;
-      let expected_total = *total.get_or_insert(result.total);
-      let page_is_empty = result.items.is_empty();
-      overrides.extend(result.items);
-
-      let found = u64::try_from(overrides.len())
-        .map_err(|error| DomainError::InvalidNumberConversion { source: error })?;
-      if found >= expected_total || page_is_empty {
-        break;
-      }
-
-      page = page.checked_add(1).ok_or(DomainError::InvalidTotalNumber)?;
-    }
-
-    Ok(overrides)
-  }
-
-  async fn invalidate_dates(&self, mut dates: Vec<NaiveDate>) {
-    dates.sort_unstable();
-    dates.dedup();
-
-    for date in dates {
-      self.cache.invalidate_base(date).await;
-    }
+    Ok(
+      self
+        .db
+        .find_active_between(start_date, end_date, false)
+        .await?,
+    )
   }
 }

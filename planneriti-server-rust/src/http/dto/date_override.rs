@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::domain::schedule::{
   OverrideId, PeriodId,
@@ -36,7 +36,9 @@ pub struct DateOverrideListGetQuery {
   pub search: Option<String>,
   pub page: Option<u32>,
   pub page_size: Option<u32>,
+  #[serde(default)]
   pub field: DateOverrideSortField,
+  #[serde(default)]
   pub direction: SortDirection,
 }
 
@@ -48,6 +50,10 @@ pub struct DateOverrideResponse {
   pub reason: String,
   pub is_active: bool,
   pub source: OverrideSource,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub replace_weekday: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub recover_from_date: Option<NaiveDate>,
 
   pub periods: Vec<SchedulePeriod>,
   pub removals: Vec<PeriodId>,
@@ -62,6 +68,8 @@ impl From<DateOverride> for DateOverrideResponse {
       reason: value.reason,
       is_active: value.is_active,
       source: value.source,
+      replace_weekday: value.replace_weekday,
+      recover_from_date: value.recover_from_date,
       periods: value.periods,
       removals: value.removals,
     }
@@ -97,13 +105,24 @@ pub struct CreateDateOverrideResponse(pub DateOverrideResponse);
 pub struct UpdateDateOverrideRequest {
   pub mode: Option<OverrideMode>,
   pub reason: Option<String>,
-  pub replace_weekday: Option<String>,
-  pub recover_from_date: Option<NaiveDate>,
+  #[serde(default, deserialize_with = "present_nullable")]
+  pub replace_weekday: Option<Option<String>>,
+  #[serde(default, deserialize_with = "present_nullable")]
+  pub recover_from_date: Option<Option<NaiveDate>>,
   pub is_active: Option<bool>,
   pub source: Option<OverrideSource>,
 
   pub periods: Option<Vec<SchedulePeriod>>,
   pub removals: Option<Vec<PeriodId>>,
+}
+
+// Preserve JSON null so a PATCH can clear a nullable column.
+fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+  D: Deserializer<'de>,
+  T: Deserialize<'de>,
+{
+  Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Serialize)]

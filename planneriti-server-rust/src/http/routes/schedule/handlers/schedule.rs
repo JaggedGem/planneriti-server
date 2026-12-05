@@ -3,15 +3,12 @@ use axum::{
   extract::{Query, State},
   http::StatusCode,
 };
-use axum_extra::{
-  TypedHeader,
-  extract::WithRejection,
-  headers::{ETag, HeaderMapExt, IfNoneMatch},
-};
+use axum_extra::{TypedHeader, extract::WithRejection, headers::IfNoneMatch};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+  common::generate_etag,
   domain::schedule::period::SchedulePeriod,
   error::{AppResponse, AppResult},
   http::{
@@ -59,20 +56,22 @@ pub async fn schedule(
   if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> AppResult<Json<ScheduleResponse>> {
   let response = match params.date {
-    Some(date) => get_schedule_by_date(date, schedule.service)
-      .await?
-      .map(ScheduleResponse::Date),
-    None => get_schedule_by_week(params.week_offset, params.anchor_date, schedule.service)
-      .await?
-      .map(ScheduleResponse::Week),
+    Some(date) => get_schedule_by_date(date, &schedule.service).await?,
+    None => get_schedule_by_week(params.week_offset, params.anchor_date, &schedule.service).await?,
   };
-
-  if let (Some(TypedHeader(client_etags)), Some(current_etag)) =
-    (if_none_match, response.headers.typed_get::<ETag>())
-    && !client_etags.precondition_passes(&current_etag)
-  {
-    return Ok(AppResponse::empty(StatusCode::NOT_MODIFIED).with_headers(response.headers));
+  let mut response = response.map(Json);
+  if let Some(body) = &response.body {
+    match generate_etag(&body.0) {
+      Ok(etag) => {
+        if let Some(TypedHeader(client_etags)) = if_none_match
+          && !client_etags.precondition_passes(&etag)
+        {
+          return Ok(AppResponse::empty(StatusCode::NOT_MODIFIED).with_typed_header(etag));
+        }
+        response = response.with_typed_header(etag);
+      }
+      Err(error) => tracing::warn!(%error, "Could not generate the schedule ETag"),
+    }
   }
-
-  Ok(response.map(Json))
+  Ok(response)
 }

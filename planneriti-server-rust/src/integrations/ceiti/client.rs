@@ -4,56 +4,69 @@ use crate::integrations::ceiti::{
 };
 use std::time::Duration;
 
-const BASE_API_URL: &str = "https://api.orar.ceiti.md/trpc";
+const SCHEDULE_URL: &str = "https://api.orar.ceiti.md/trpc/schedule.active";
+const MAX_SCHEDULE_BODY_BYTES: usize = 256 * 1024;
 
 use reqwest::Client;
 
 pub struct CeitiClient {
   http: Client,
-  base_url: String,
-}
-
-impl Default for CeitiClient {
-  fn default() -> Self {
-    let http = reqwest::Client::builder()
-      .timeout(Duration::from_secs(15))
-      .connect_timeout(Duration::from_secs(5))
-      .build()
-      .unwrap_or_else(|_| reqwest::Client::new());
-
-    Self {
-      http,
-      base_url: BASE_API_URL.to_owned(),
-    }
-  }
+  schedule_url: String,
 }
 
 impl CeitiClient {
-  pub fn new() -> Self {
-    Self::default()
+  pub fn new() -> Result<Self, reqwest::Error> {
+    let http = Client::builder()
+      .timeout(Duration::from_secs(10))
+      .connect_timeout(Duration::from_secs(3))
+      .redirect(reqwest::redirect::Policy::none())
+      .no_proxy()
+      .build()?;
+
+    Ok(Self {
+      http,
+      schedule_url: SCHEDULE_URL.to_owned(),
+    })
   }
 
   #[cfg(test)]
   pub(crate) fn with_base_url(base_url: impl Into<String>) -> Self {
     Self {
-      base_url: base_url.into(),
-      ..Self::default()
+      schedule_url: format!("{}/schedule.active", base_url.into()),
+      ..Self::new().unwrap()
     }
   }
 
   pub async fn get_default_schedule(&self) -> CeitiResult<ScheduleResponse> {
-    let response = self
+    let mut response = self
       .http
-      .get(format!("{}/schedule.active", self.base_url))
+      .get(&self.schedule_url)
       .send()
       .await
+      .and_then(reqwest::Response::error_for_status)
       .map_err(|error| CeitiError::RequestFailed { error: Some(error) })?;
+    if !response.status().is_success() {
+      return Err(CeitiError::UnexpectedStatus(response.status()));
+    }
+    if response
+      .content_length()
+      .is_some_and(|size| size > MAX_SCHEDULE_BODY_BYTES as u64)
+    {
+      return Err(CeitiError::BodyTooLarge);
+    }
 
-    let response: ApiResponse<ScheduleResponse> = response
-      .error_for_status()
-      .map_err(|error| CeitiError::RequestFailed { error: Some(error) })?
-      .json()
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+      .chunk()
       .await
+      .map_err(|error| CeitiError::RequestFailed { error: Some(error) })?
+    {
+      if chunk.len() > MAX_SCHEDULE_BODY_BYTES - body.len() {
+        return Err(CeitiError::BodyTooLarge);
+      }
+      body.extend_from_slice(&chunk);
+    }
+    let response: ApiResponse<ScheduleResponse> = serde_json::from_slice(&body)
       .map_err(|error| CeitiError::InvalidJson { error: Some(error) })?;
 
     Ok(response.result.data.json)
@@ -127,6 +140,35 @@ mod tests {
         .get_default_schedule()
         .await,
       Err(CeitiError::InvalidJson { .. })
+    ));
+    server.await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn bounds_chunked_upstream_responses() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      let mut request = [0_u8; 4096];
+      let _ = socket.read(&mut request).await.unwrap();
+      socket
+        .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        .await
+        .unwrap();
+      let size = MAX_SCHEDULE_BODY_BYTES + 1;
+      socket
+        .write_all(format!("{size:x}\r\n").as_bytes())
+        .await
+        .unwrap();
+      let _ = socket.write_all(&vec![b' '; size]).await;
+    });
+
+    assert!(matches!(
+      CeitiClient::with_base_url(format!("http://{address}"))
+        .get_default_schedule()
+        .await,
+      Err(CeitiError::BodyTooLarge)
     ));
     server.await.unwrap();
   }

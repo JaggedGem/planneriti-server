@@ -46,12 +46,15 @@ pub trait AdminSessionRepository {
 
   fn revoke(&self, session_id: Uuid) -> impl Future<Output = DatabaseResult<()>> + Send;
 
+  fn revoke_by_token_hash(
+    &self,
+    token_hash: &SecretString,
+  ) -> impl Future<Output = DatabaseResult<()>> + Send;
+
   fn delete_expired(
     &self,
     policy: &SessionPolicy,
   ) -> impl Future<Output = DatabaseResult<()>> + Send;
-
-  fn update_last_used_at(&self, id: &str) -> impl Future<Output = DatabaseResult<u64>> + Send;
 }
 
 impl AdminSessionRepository for Database {
@@ -60,8 +63,16 @@ impl AdminSessionRepository for Database {
     session: NewAdminSession,
     policy: &SessionPolicy,
   ) -> DatabaseResult<Vec<SecretString>> {
+    if policy.max_active_sessions < 1 {
+      return Err(crate::db::DatabaseError::InvalidConfiguration);
+    }
     let mut tx = self.0.begin().await?;
 
+    // Serialize the cap check and insert for this account across every replica.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+      .bind(&session.username)
+      .execute(&mut *tx)
+      .await?;
     let now = Utc::now();
 
     let mut select_query = QueryBuilder::<Postgres>::new(
@@ -218,16 +229,22 @@ impl AdminSessionRepository for Database {
       tx.commit().await?;
     }
 
-    // Hard-delete sessions whose revocation is past the retention window.
-    QueryBuilder::<Postgres>::new(
-      "
-      DELETE FROM admin_sessions
-       WHERE revoked_at <= ",
-    )
-    .push_bind(retention_cutoff)
-    .build()
-    .execute(&self.0)
-    .await?;
+    loop {
+      let result = sqlx::query(
+        "WITH expired AS (
+           SELECT id FROM admin_sessions WHERE revoked_at <= $1
+           ORDER BY revoked_at, id LIMIT $2 FOR UPDATE SKIP LOCKED
+         )
+         DELETE FROM admin_sessions AS s USING expired WHERE s.id = expired.id",
+      )
+      .bind(retention_cutoff)
+      .bind(SESSION_CLEANUP_BATCH_SIZE)
+      .execute(&self.0)
+      .await?;
+      if result.rows_affected() < SESSION_CLEANUP_BATCH_SIZE as u64 {
+        break;
+      }
+    }
 
     Ok(())
   }
@@ -237,44 +254,61 @@ impl AdminSessionRepository for Database {
     token_hash: &SecretString,
     policy: &SessionPolicy,
   ) -> DatabaseResult<Option<AdminSession>> {
-    let mut query = QueryBuilder::<Postgres>::new(
-      r#"
-        SELECT id, username, token_hash, created_at, last_used_at, revoked_at
-        FROM admin_sessions
-        WHERE token_hash =
-      "#,
-    );
-
-    let Some(row) = query
-      .push_bind(token_hash.expose_secret())
-      .build_query_as::<AdminSessionRow>()
-      .fetch_optional(&self.0)
-      .await?
+    let now = Utc::now();
+    let lifetime_cutoff = now - policy.max_lifetime;
+    let idle_cutoff = now - policy.idle_timeout;
+    let update_cutoff = now - policy.last_used_update_interval;
+    let Some(mut row) = sqlx::query_as::<_, AdminSessionRow>(
+      "SELECT id, username, token_hash, created_at, last_used_at
+       FROM admin_sessions
+       WHERE token_hash = $1 AND revoked_at IS NULL
+         AND created_at > $2 AND last_used_at > $3",
+    )
+    .bind(token_hash.expose_secret())
+    .bind(lifetime_cutoff)
+    .bind(idle_cutoff)
+    .fetch_optional(&self.0)
+    .await?
     else {
       return Ok(None);
     };
 
-    let now = Utc::now();
-
-    if row.revoked_at.is_some()
-      || row.created_at <= now - policy.max_lifetime
-      || row.last_used_at <= now - policy.idle_timeout
-    {
-      return Ok(None);
-    }
-
     let id = Uuid::parse_str(&row.id).map_err(|_| DomainError::InvalidAdminSessionId)?;
-
-    let mut last_used_at = row.last_used_at;
-
-    // Throttle writes: only advance `last_used_at` once per interval. A
-    // zero-row update means the session was revoked concurrently.
-    if last_used_at <= now - policy.last_used_update_interval {
-      if self.update_last_used_at(&row.id).await? == 0 {
+    if row.last_used_at <= update_cutoff {
+      // Recheck expiry and revocation under the row lock before advancing activity.
+      let last_used_at = sqlx::query_scalar(
+        "UPDATE admin_sessions
+         SET last_used_at = GREATEST(last_used_at, $2)
+         WHERE id = $1 AND revoked_at IS NULL
+           AND created_at > $3 AND last_used_at > $4 AND last_used_at <= $5
+         RETURNING last_used_at",
+      )
+      .bind(&row.id)
+      .bind(now)
+      .bind(lifetime_cutoff)
+      .bind(idle_cutoff)
+      .bind(update_cutoff)
+      .fetch_optional(&self.0)
+      .await?;
+      let last_used_at = match last_used_at {
+        Some(last_used_at) => Some(last_used_at),
+        // Another request may have refreshed the session while this one waited.
+        None => {
+          sqlx::query_scalar(
+            "SELECT last_used_at FROM admin_sessions
+           WHERE id = $1 AND revoked_at IS NULL AND created_at > $2 AND last_used_at > $3",
+          )
+          .bind(&row.id)
+          .bind(lifetime_cutoff)
+          .bind(idle_cutoff)
+          .fetch_optional(&self.0)
+          .await?
+        }
+      };
+      let Some(last_used_at) = last_used_at else {
         return Ok(None);
-      }
-
-      last_used_at = now;
+      };
+      row.last_used_at = last_used_at;
     }
 
     Ok(Some(AdminSession {
@@ -282,7 +316,7 @@ impl AdminSessionRepository for Database {
       username: row.username,
       token_hash: row.token_hash.into(),
       created_at: row.created_at,
-      last_used_at,
+      last_used_at: row.last_used_at,
     }))
   }
 
@@ -306,19 +340,14 @@ impl AdminSessionRepository for Database {
     Ok(())
   }
 
-  async fn update_last_used_at(&self, id: &str) -> DatabaseResult<u64> {
-    let mut query = QueryBuilder::<Postgres>::new("UPDATE admin_sessions SET last_used_at = ");
-
-    let now = Utc::now();
-
-    query
-      .push_bind(now)
-      .push(" WHERE id = ")
-      .push_bind(id)
-      .push(" AND revoked_at IS NULL");
-
-    let result = query.build().execute(&self.0).await?;
-
-    Ok(result.rows_affected())
+  async fn revoke_by_token_hash(&self, token_hash: &SecretString) -> DatabaseResult<()> {
+    sqlx::query(
+      "UPDATE admin_sessions SET revoked_at = $1 WHERE token_hash = $2 AND revoked_at IS NULL",
+    )
+    .bind(Utc::now())
+    .bind(token_hash.expose_secret())
+    .execute(&self.0)
+    .await?;
+    Ok(())
   }
 }

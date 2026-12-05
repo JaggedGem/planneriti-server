@@ -1,6 +1,11 @@
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+  io::{self, IsTerminal, Read},
+  net::SocketAddr,
+  path::PathBuf,
+  sync::Arc,
+};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use planneriti_server_rust::{
   cleanup::spawn_cleanup_task,
@@ -10,12 +15,15 @@ use planneriti_server_rust::{
   integrations::ceiti::CeitiClient,
   logging, server,
   services::{
-    admin::{AdminAuthService, credentials::hash_password},
+    admin::{
+      AdminAuthService,
+      credentials::{MAX_PASSWORD_BYTES, hash_password},
+    },
     schedule::{DateOverrideService, ScheduleService, cache::ScheduleCache},
   },
   shutdown,
 };
-use secrecy::SecretString;
+use secrecy::{SecretString, zeroize::Zeroizing};
 use tokio::net::TcpListener;
 
 #[derive(Debug, Parser)]
@@ -23,10 +31,10 @@ use tokio::net::TcpListener;
 struct Arguments {
   #[arg(long = "env-path")]
   env_path: Option<PathBuf>,
-  /// Read a password, print its Argon2id hash for
+  /// Read a password from stdin, print its Argon2id hash for
   /// `ADMIN_PASSWORD_HASH`, and exit.
-  #[arg(long = "hash-password")]
-  password: Option<SecretString>,
+  #[arg(long)]
+  hash_password: bool,
 }
 
 async fn run_server(
@@ -39,12 +47,12 @@ async fn run_server(
     .await
     .with_context(|| format!("Failed to bind to {address}"))?;
   let schedule_service = Arc::new(ScheduleService::new(
-    CeitiClient::new(),
+    CeitiClient::new().context("Failed to initialize the CEITI HTTP client")?,
     database.clone(),
-    config.clone(),
-    schedule_cache.clone(),
+    config.schedule_expiry_ms,
+    schedule_cache,
   ));
-  let override_service = Arc::new(DateOverrideService::new(database.clone(), schedule_cache));
+  let override_service = Arc::new(DateOverrideService::new(database.clone()));
   let admin_auth_service = AdminAuthService::new(database.clone(), config.admin.clone());
   let router = build_router(AppState {
     config: Arc::new(config),
@@ -68,8 +76,8 @@ async fn run_server(
 fn main() -> Result<()> {
   let args = Arguments::parse();
 
-  if let Some(password) = args.password {
-    hash_password_command(password)?;
+  if args.hash_password {
+    hash_password_command()?;
 
     return Ok(());
   }
@@ -87,7 +95,27 @@ fn main() -> Result<()> {
 
 /// Reads a password from stdin and prints its Argon2id PHC hash for use as
 /// `ADMIN_PASSWORD_HASH`.
-fn hash_password_command(password: SecretString) -> Result<()> {
+fn hash_password_command() -> Result<()> {
+  let stdin = io::stdin();
+  ensure!(
+    !stdin.is_terminal(),
+    "Pipe the password from a password manager or another secure input source"
+  );
+  let mut input = Zeroizing::new(String::new());
+  stdin
+    .lock()
+    .take((MAX_PASSWORD_BYTES + 3) as u64)
+    .read_to_string(&mut input)
+    .context("Failed to read the password as UTF-8")?;
+  let password = input
+    .strip_suffix("\r\n")
+    .or_else(|| input.strip_suffix('\n'))
+    .unwrap_or(&input);
+  ensure!(
+    !password.is_empty() && password.len() <= MAX_PASSWORD_BYTES,
+    "Password must contain 1 to {MAX_PASSWORD_BYTES} bytes"
+  );
+  let password = SecretString::from(password);
   let hash = hash_password(&password).context("Failed to hash the password")?;
   println!("{hash}");
 
@@ -116,7 +144,7 @@ async fn run(config: Config) -> Result<()> {
     config
       .cleanup_retry_interval
       .to_std()
-      .unwrap_or(Duration::ZERO),
+      .context("Invalid cleanup retry interval")?,
   );
   let schedule_cache = ScheduleCache::new();
   let server_result = run_server(config, database.clone(), schedule_cache).await;
@@ -140,14 +168,14 @@ mod tests {
   fn parses_default_and_explicit_arguments() {
     let defaults = Arguments::try_parse_from(["server"]).unwrap();
     assert_eq!(defaults.env_path, None);
-    assert!(defaults.password.is_none());
+    assert!(!defaults.hash_password);
 
     let explicit = Arguments::try_parse_from(["server", "--env-path", "/tmp/test.env"]).unwrap();
     assert_eq!(explicit.env_path, Some(PathBuf::from("/tmp/test.env")));
-    assert!(explicit.password.is_none());
+    assert!(!explicit.hash_password);
 
-    let hashing = Arguments::try_parse_from(["server", "--hash-password", "password"]).unwrap();
-    assert!(hashing.password.is_some());
+    let hashing = Arguments::try_parse_from(["server", "--hash-password"]).unwrap();
+    assert!(hashing.hash_password);
 
     assert!(Arguments::try_parse_from(["server", "--unknown"]).is_err());
   }

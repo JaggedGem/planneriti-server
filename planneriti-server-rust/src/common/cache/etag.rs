@@ -4,11 +4,11 @@ use serde::Serialize;
 use super::error::{CacheError, CacheResult};
 
 pub fn generate_etag<T: Serialize>(value: &T) -> CacheResult<ETag> {
-  let bytes = serde_json::to_vec(value).map_err(CacheError::Serialization)?;
+  let mut hasher = blake3::Hasher::new();
+  serde_json::to_writer(&mut hasher, value).map_err(CacheError::Serialization)?;
 
-  let hash = blake3::hash(&bytes);
-
-  format!("\"{}\"", hash.to_hex())
+  // The same JSON may be transmitted with different content encodings.
+  format!("W/\"{}\"", hasher.finalize().to_hex())
     .parse()
     .map_err(|_| CacheError::InvalidEtag)
 }

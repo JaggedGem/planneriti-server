@@ -114,16 +114,15 @@ async fn logout_revokes_the_session_everywhere() {
   let (database, service, _pg) = setup().await;
   let login = service.login(credentials(PASSWORD)).await.unwrap();
 
-  assert!(service.authenticate(&login.token).await.is_ok());
-  service.logout(&login.session.token_hash).await.unwrap();
-  assert!(service.authenticate(&login.token).await.is_err());
-
-  // A different instance with an empty cache must reject the revoked token,
-  // which requires the session id persisted at login to match the one revoked.
   let other = AdminAuthService::new(
     database.clone(),
     admin_config(&hash_password(&SecretString::from(PASSWORD)).unwrap()),
   );
+  assert!(service.authenticate(&login.token).await.is_ok());
+  assert!(other.authenticate(&login.token).await.is_ok());
+
+  service.logout(&login.session.token_hash).await.unwrap();
+  assert!(service.authenticate(&login.token).await.is_err());
   assert!(other.authenticate(&login.token).await.is_err());
 
   let pool = &database.0;
@@ -166,7 +165,7 @@ async fn authenticate_rejects_unknown_token() {
 }
 
 #[tokio::test]
-async fn logout_from_a_cold_cache_revokes_the_persisted_session() {
+async fn logout_from_a_different_instance_revokes_the_persisted_session() {
   let (database, service, _pg) = setup().await;
   let login = service.login(credentials(PASSWORD)).await.unwrap();
   let other = AdminAuthService::new(database, admin_config("unused-during-logout"));

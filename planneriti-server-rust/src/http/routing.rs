@@ -8,7 +8,11 @@ use axum::{
 
 use crate::error::AppError;
 
-// todo: change the custom implementation to official axum implementation when the new version comes out
+pub fn query_method() -> Method {
+  Method::from_bytes(b"QUERY").expect("QUERY is a valid HTTP method")
+}
+
+// Axum routes extension methods through MethodRouter's fallback.
 pub fn query<H, T, S>(handler: H, additional_methods: &[Method]) -> MethodRouter<S>
 where
   H: Handler<T, S>,

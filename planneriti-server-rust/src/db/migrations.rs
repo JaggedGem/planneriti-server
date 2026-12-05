@@ -1,15 +1,12 @@
-use sqlx_core::migrate::Migrator;
-use std::path::Path;
+use sqlx::migrate::Migrator;
 
 use super::{Database, DatabaseResult};
 
+static MIGRATOR: Migrator = sqlx::migrate!();
+
 impl Database {
   pub async fn migrate(&self) -> DatabaseResult<()> {
-    let migrator = Migrator::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations"))
-      .await
-      .map_err(sqlx::Error::from)?;
-    migrator.run(&self.0).await.map_err(sqlx::Error::from)?;
-
+    MIGRATOR.run(&self.0).await.map_err(sqlx::Error::from)?;
     Ok(())
   }
 }

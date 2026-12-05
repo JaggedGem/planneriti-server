@@ -6,11 +6,8 @@ use axum::{
   http::{HeaderValue, Request, StatusCode},
   response::Response,
 };
-use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
-use planneriti_server_rust::{
-  http::{build_router, dto::schedule::ByDateResponse},
-  services::schedule::cache::ScheduleCache,
-};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use planneriti_server_rust::http::build_router;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -101,9 +98,8 @@ async fn date_override_audit(pool: &sqlx::PgPool, id: i64) -> (Option<String>, D
 }
 
 #[tokio::test]
-async fn date_override_patch_records_audit_and_invalidates_cache_only_on_change() {
-  let cache = ScheduleCache::new();
-  let (state, _pg) = common::admin_state_with_cache(|_| {}, ADMIN_PASSWORD, cache.clone()).await;
+async fn date_override_patch_records_audit_only_on_change() {
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let pool = &state.database.0;
   let date = NaiveDate::from_ymd_opt(2026, 3, 18).unwrap();
   let previous_edit = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
@@ -125,19 +121,6 @@ async fn date_override_patch_records_audit_and_invalidates_cache_only_on_change(
   .execute(pool)
   .await
   .unwrap();
-  cache
-    .insert_base(
-      date,
-      ByDateResponse {
-        date,
-        weekday: date.weekday(),
-        periods: Vec::new(),
-        override_: None,
-      },
-    )
-    .await
-    .unwrap();
-
   let router = build_router(state.clone());
   let response = login(&router, "admin", ADMIN_PASSWORD, Some(FRONTEND_ORIGIN)).await;
   assert_eq!(response.status(), StatusCode::OK);
@@ -148,14 +131,12 @@ async fn date_override_patch_records_audit_and_invalidates_cache_only_on_change(
   assert_eq!(response.status(), StatusCode::BAD_REQUEST);
   assert_eq!(json_body(response).await["code"], "EMPTY_UPDATE");
   assert_eq!(date_override_audit(pool, id).await, original_audit);
-  assert!(cache.get_base(date).await.is_some());
 
   let response =
     patch_date_override(&router, id, &cookie, json!({"reason": "Original reason"})).await;
   assert_eq!(response.status(), StatusCode::OK);
   assert_eq!(json_body(response).await["reason"], "Original reason");
   assert_eq!(date_override_audit(pool, id).await, original_audit);
-  assert!(cache.get_base(date).await.is_some());
 
   let response = patch_date_override(&router, id, &cookie, json!({"periods": []})).await;
   assert_eq!(response.status(), StatusCode::OK);
@@ -163,8 +144,20 @@ async fn date_override_patch_records_audit_and_invalidates_cache_only_on_change(
   let (updated_by, updated_at) = date_override_audit(pool, id).await;
   assert_eq!(updated_by.as_deref(), Some("admin"));
   assert!(updated_at > previous_edit);
-  assert!(cache.get_base(date).await.is_none());
 
+  let response = patch_date_override(
+    &router,
+    id,
+    &cookie,
+    json!({"recover_from_date": "2026-03-17"}),
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+  assert_eq!(json_body(response).await["recover_from_date"], "2026-03-17");
+  let response =
+    patch_date_override(&router, id, &cookie, json!({"recover_from_date": null})).await;
+  assert_eq!(response.status(), StatusCode::OK);
+  assert!(json_body(response).await.get("recover_from_date").is_none());
   state.database.close().await;
 }
 
@@ -219,6 +212,11 @@ async fn date_override_bulk_status_reports_changed_unchanged_and_missing_ids() {
   .unwrap();
   let changed_id = ids[0];
   let unchanged_id = ids[1];
+  sqlx::query("UPDATE date_overrides SET updated_by = 'previous-editor' WHERE id = ANY($1)")
+    .bind(&ids)
+    .execute(pool)
+    .await
+    .unwrap();
   let missing_id = i64::MAX;
   let other_missing_id = missing_id - 1;
   let router = build_router(state.clone());
@@ -259,6 +257,14 @@ async fn date_override_bulk_status_reports_changed_unchanged_and_missing_ids() {
     .unwrap();
   assert!(!active);
 
+  assert_eq!(
+    date_override_audit(pool, changed_id).await.0.as_deref(),
+    Some("admin")
+  );
+  assert_eq!(
+    date_override_audit(pool, unchanged_id).await.0.as_deref(),
+    Some("previous-editor")
+  );
   state.database.close().await;
 }
 
@@ -754,22 +760,13 @@ const OVERRIDES_PATH: &str = "/admin/schedule/overrides";
 
 #[tokio::test]
 async fn admin_can_create_read_and_delete_an_override() {
-  let cache = ScheduleCache::new();
-  let (state, _pg) = common::admin_state_with_cache(|_| {}, ADMIN_PASSWORD, cache.clone()).await;
+  let (state, _pg) = common::admin_state(ADMIN_PASSWORD).await;
   let db = state.database.clone();
   let router = build_router(state);
   let login = login(&router, "admin", ADMIN_PASSWORD, Some(FRONTEND_ORIGIN)).await;
   assert_eq!(login.status(), StatusCode::OK);
   let cookie = session_cookie_from(&login);
   let date = NaiveDate::from_ymd_opt(2026, 3, 18).unwrap();
-  let cached_day = ByDateResponse {
-    date,
-    weekday: date.weekday(),
-    periods: vec![],
-    override_: None,
-  };
-  cache.insert_base(date, cached_day.clone()).await.unwrap();
-
   let payload = json!({
     "date": date,
     "mode": "modify",
@@ -797,14 +794,12 @@ async fn admin_can_create_read_and_delete_an_override() {
     date_override_audit(&db.0, id).await.0.as_deref(),
     Some("admin")
   );
-  assert!(cache.get_base(date).await.is_none());
 
   let path = format!("{OVERRIDES_PATH}/{id}");
   let fetched = override_request(&router, "GET", &path, &cookie, None).await;
   assert_eq!(fetched.status(), StatusCode::OK);
   assert_eq!(json_body(fetched).await, created);
 
-  cache.insert_base(date, cached_day).await.unwrap();
   let deleted = override_request(&router, "DELETE", &path, &cookie, None).await;
   assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
   assert!(
@@ -813,7 +808,6 @@ async fn admin_can_create_read_and_delete_an_override() {
       .unwrap()
       .is_empty()
   );
-  assert!(cache.get_base(date).await.is_none());
 
   for method in ["GET", "DELETE", "PATCH"] {
     let payload = (method == "PATCH").then(|| json!({"reason": "Updated"}));

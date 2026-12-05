@@ -34,7 +34,10 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router<()> {
-  let rate_limits = RateLimitLayers::new(&state.config.http.rate_limits);
+  let rate_limits = RateLimitLayers::new(
+    &state.config.http.rate_limits,
+    &state.config.http.trusted_proxy_ips,
+  );
 
   let public_router = public_router(rate_limits.general.clone());
 

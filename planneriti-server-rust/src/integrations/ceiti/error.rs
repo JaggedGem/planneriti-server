@@ -3,10 +3,22 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CeitiError {
+  #[error("The upstream schedule returned no periods")]
+  EmptySchedule,
+
+  #[error("Upstream schedule refresh is temporarily deferred")]
+  RefreshDeferred,
+
+  #[error("The upstream schedule response exceeded the size limit")]
+  BodyTooLarge,
+
+  #[error("The upstream schedule returned unexpected status {0}")]
+  UnexpectedStatus(reqwest::StatusCode),
+
   #[error("The JSON returned was unable to be deserialized")]
   InvalidJson {
     #[source]
-    error: Option<Error>,
+    error: Option<serde_json::Error>,
   },
 
   #[error("The request to the API failed")]

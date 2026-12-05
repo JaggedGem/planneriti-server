@@ -37,6 +37,8 @@ pub async fn close_database(database: &Database) -> Result<()> {
 
 pub async fn abort_cleanup(task: JoinHandle<()>) -> Result<()> {
   task.abort();
-  tracing::info!("Aborted cleanup task");
-  Ok(())
+  match task.await {
+    Err(error) if error.is_cancelled() => Ok(()),
+    result => result.context("Admin session cleanup task failed"),
+  }
 }

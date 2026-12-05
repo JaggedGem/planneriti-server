@@ -2,7 +2,6 @@ use chrono::NaiveDateTime;
 
 use crate::db::{Database, DatabaseResult, models::user::UserRow};
 
-// todo: return the domain struct
 pub trait UserRepository {
   fn get_user_by_email(
     &self,
@@ -83,7 +82,8 @@ impl UserRepository for Database {
                is_active, is_verified, verification_token, reset_token,
                reset_token_expires, created_at, last_login
         FROM users
-        WHERE reset_token = $1
+        WHERE reset_token = $1 AND is_active IS TRUE
+          AND reset_token_expires > CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
         "#,
       )
       .bind(reset_token)
@@ -103,7 +103,7 @@ impl UserRepository for Database {
                is_active, is_verified, verification_token, reset_token,
                reset_token_expires, created_at, last_login
         FROM users
-        WHERE verification_token = $1
+        WHERE verification_token = $1 AND is_active IS TRUE
         "#,
       )
       .bind(verification_token)

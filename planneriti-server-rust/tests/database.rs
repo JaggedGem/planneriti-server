@@ -1,6 +1,6 @@
 mod common;
 
-use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound, Utc, Weekday};
+use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound, Utc};
 use pgtemp::PgTempDB;
 use planneriti_server_rust::{
   config::{DatabaseConfig, PoolConfig, PostgresTls},
@@ -8,10 +8,10 @@ use planneriti_server_rust::{
     ConstraintKind, Database, DatabaseError,
     models::schedule::{ScheduleSyncStateRow, UpdateDateOverride, UpdateValue},
     repositories::{
+      date_override::{ActiveUpdate, DateOverrideRepository},
       default_schedule::ScheduleRepository,
       document::{ExamThesisDocumentsRepository, HistoricDocumentInput},
       encrypted_data::EncryptedDataRepository,
-      schedule::{ActiveUpdate, DateOverrideRepository},
       user::UserRepository,
     },
   },
@@ -23,8 +23,7 @@ use planneriti_server_rust::{
     },
     period::{OverrideMode, OverrideSource, SchedulePeriod},
   },
-  http::dto::schedule::ByDateResponse,
-  services::schedule::{DateOverrideService, cache::ScheduleCache},
+  services::schedule::DateOverrideService,
 };
 use pretty_assertions::assert_eq;
 use sqlx::Executor;
@@ -488,6 +487,19 @@ async fn user_repository_reads_and_updates_tokens_and_login_state() {
     .unwrap();
   assert_eq!(reset.id, id);
   assert_eq!(reset.reset_token_expires, Some(expires));
+  state
+    .database
+    .set_reset_token(id, Some("reset-token"), Some(expires - Duration::hours(2)))
+    .await
+    .unwrap();
+  assert!(
+    state
+      .database
+      .get_user_by_reset_token("reset-token")
+      .await
+      .unwrap()
+      .is_none()
+  );
 
   assert_eq!(
     state
@@ -828,8 +840,8 @@ async fn date_override_repository_updates_periods_and_removals() {
       UpdateDateOverride {
         mode: UpdateValue::Update(OverrideMode::Replace),
         reason: UpdateValue::Update("New reason".to_string()),
-        replace_weekday: UpdateValue::Update("monday".into()),
-        recover_from_date: UpdateValue::Update(recovery_date),
+        replace_weekday: UpdateValue::Update(Some("monday".into())),
+        recover_from_date: UpdateValue::Update(Some(recovery_date)),
         is_active: UpdateValue::Update(false),
         source: UpdateValue::Update(OverrideSource::Ocr),
         periods: UpdateValue::Update(vec![
@@ -887,8 +899,8 @@ async fn date_override_repository_updates_periods_and_removals() {
       UpdateDateOverride {
         mode: UpdateValue::Update(OverrideMode::Replace),
         reason: UpdateValue::Update("New reason".to_string()),
-        replace_weekday: UpdateValue::Update("monday".into()),
-        recover_from_date: UpdateValue::Update(recovery_date),
+        replace_weekday: UpdateValue::Update(Some("monday".into())),
+        recover_from_date: UpdateValue::Update(Some(recovery_date)),
         is_active: UpdateValue::Update(false),
         source: UpdateValue::Update(OverrideSource::Ocr),
         periods: UpdateValue::Update(vec![
@@ -962,20 +974,23 @@ async fn date_override_mutations_return_affected_dates() {
 
   let updated = state
     .database
-    .bulk_update_active(&[
-      ActiveUpdate {
-        id: OverrideId::new(third),
-        is_active: true,
-      },
-      ActiveUpdate {
-        id: OverrideId::new(third),
-        is_active: false,
-      },
-      ActiveUpdate {
-        id: OverrideId::new(i64::MAX),
-        is_active: false,
-      },
-    ])
+    .bulk_update_active(
+      &[
+        ActiveUpdate {
+          id: OverrideId::new(third),
+          is_active: true,
+        },
+        ActiveUpdate {
+          id: OverrideId::new(third),
+          is_active: false,
+        },
+        ActiveUpdate {
+          id: OverrideId::new(i64::MAX),
+          is_active: false,
+        },
+      ],
+      None,
+    )
     .await
     .unwrap();
   assert_eq!(updated.len(), 1);
@@ -994,7 +1009,7 @@ async fn date_override_mutations_return_affected_dates() {
   assert!(
     state
       .database
-      .bulk_update_active(&[])
+      .bulk_update_active(&[], None)
       .await
       .unwrap()
       .is_empty()
@@ -1004,7 +1019,7 @@ async fn date_override_mutations_return_affected_dates() {
 }
 
 #[tokio::test]
-async fn date_override_service_uses_filtered_pagination_and_invalidates_deleted_dates() {
+async fn date_override_service_reads_active_ranges_and_updates_overrides() {
   let (state, _pg) = common::state().await;
   let pool = &state.database.0;
   sqlx::query(
@@ -1019,22 +1034,8 @@ async fn date_override_service_uses_filtered_pagination_and_invalidates_deleted_
   .unwrap();
   insert_override(pool, "2026-04-12", "modify", "", "manual", false).await;
 
-  let cache = ScheduleCache::new();
   let deleted_date = NaiveDate::from_ymd_opt(2026, 4, 12).unwrap();
-  cache
-    .insert_base(
-      deleted_date,
-      ByDateResponse {
-        date: deleted_date,
-        weekday: Weekday::Sun,
-        periods: Vec::new(),
-        override_: None,
-      },
-    )
-    .await
-    .unwrap();
-
-  let service = DateOverrideService::new(state.database.clone(), cache.clone());
+  let service = DateOverrideService::new(state.database.clone());
   let overrides = service
     .get_for_date_range(
       NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
@@ -1063,7 +1064,7 @@ async fn date_override_service_uses_filtered_pagination_and_invalidates_deleted_
     .await
     .unwrap();
   assert!(service.delete(OverrideId::new(deleted_id)).await.unwrap());
-  assert!(cache.get_base(deleted_date).await.is_none());
+
   assert!(!service.delete(OverrideId::new(i64::MAX)).await.unwrap());
 
   let bulk_dates = [
@@ -1072,20 +1073,6 @@ async fn date_override_service_uses_filtered_pagination_and_invalidates_deleted_
   ];
   let first = insert_override(pool, "2026-04-13", "modify", "", "manual", true).await;
   let second = insert_override(pool, "2026-04-14", "modify", "", "manual", true).await;
-  for date in bulk_dates {
-    cache
-      .insert_base(
-        date,
-        ByDateResponse {
-          date,
-          weekday: Weekday::Mon,
-          periods: Vec::new(),
-          override_: None,
-        },
-      )
-      .await
-      .unwrap();
-  }
   let ids = [first, i64::MAX, second, first, i64::MAX - 1, i64::MAX].map(OverrideId::new);
   let result = service.bulk_delete(&ids).await.unwrap();
   assert_eq!(result.requested, 4);
@@ -1095,44 +1082,38 @@ async fn date_override_service_uses_filtered_pagination_and_invalidates_deleted_
     [OverrideId::new(i64::MAX), OverrideId::new(i64::MAX - 1)]
   );
   for date in bulk_dates {
-    assert!(cache.get_base(date).await.is_none());
+    assert!(service.get_for_date(date).await.unwrap().is_none());
   }
 
   let active_date = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
   let active_id = insert_override(pool, "2026-04-15", "modify", "", "manual", true).await;
-  cache
-    .insert_base(
-      active_date,
-      ByDateResponse {
-        date: active_date,
-        weekday: Weekday::Wed,
-        periods: Vec::new(),
-        override_: None,
-      },
-    )
-    .await
-    .unwrap();
   let unchanged = service
-    .bulk_update_active(&[ActiveUpdate {
-      id: OverrideId::new(active_id),
-      is_active: true,
-    }])
+    .bulk_update_active(
+      &[ActiveUpdate {
+        id: OverrideId::new(active_id),
+        is_active: true,
+      }],
+      None,
+    )
     .await
     .unwrap();
   assert_eq!(unchanged.affected, 0);
   assert_eq!(unchanged.unchanged, 1);
-  assert!(cache.get_base(active_date).await.is_some());
+  assert!(service.get_for_date(active_date).await.unwrap().is_some());
 
   let updated = service
-    .bulk_update_active(&[ActiveUpdate {
-      id: OverrideId::new(active_id),
-      is_active: false,
-    }])
+    .bulk_update_active(
+      &[ActiveUpdate {
+        id: OverrideId::new(active_id),
+        is_active: false,
+      }],
+      None,
+    )
     .await
     .unwrap();
   assert_eq!(updated.affected, 1);
   assert_eq!(updated.unchanged, 0);
-  assert!(cache.get_base(active_date).await.is_none());
+  assert!(service.get_for_date(active_date).await.unwrap().is_none());
 
   state.database.close().await;
 }
@@ -1286,7 +1267,7 @@ async fn encrypted_data_repository_supports_all_lookup_and_update_paths() {
 
   let label = state
     .database
-    .get_encrypted_data_by_id(first)
+    .get_encrypted_data_metadata(user_id, first)
     .await
     .unwrap()
     .unwrap();
@@ -1294,7 +1275,7 @@ async fn encrypted_data_repository_supports_all_lookup_and_update_paths() {
   assert!(
     state
       .database
-      .get_encrypted_data_by_id(999)
+      .get_encrypted_data_metadata(user_id, 999)
       .await
       .unwrap()
       .is_none()
@@ -1302,12 +1283,28 @@ async fn encrypted_data_repository_supports_all_lookup_and_update_paths() {
 
   let row = state
     .database
-    .get_encrypted_data_row_by_id(first)
+    .get_encrypted_data_by_id(user_id, first)
     .await
     .unwrap()
     .unwrap();
   assert_eq!(row.user_id, user_id);
   assert_eq!(row.encrypted_data, "ciphertext");
+  assert!(
+    state
+      .database
+      .get_encrypted_data_by_id(user_id + 1, first)
+      .await
+      .unwrap()
+      .is_none()
+  );
+  assert!(
+    state
+      .database
+      .get_encrypted_data_metadata(user_id + 1, first)
+      .await
+      .unwrap()
+      .is_none()
+  );
   assert_eq!(row.encryption_nonce, "nonce");
   assert_eq!(row.encryption_salt, "salt");
 
@@ -1347,7 +1344,7 @@ async fn encrypted_data_repository_supports_all_lookup_and_update_paths() {
   );
   let updated = state
     .database
-    .get_encrypted_data_row_by_id(first)
+    .get_encrypted_data_by_id(user_id, first)
     .await
     .unwrap()
     .unwrap();
@@ -1689,6 +1686,19 @@ async fn schedule_repository_enforces_monotonic_sync_state() {
     )
     .await
     .unwrap();
+  let applied = state
+    .database
+    .update_default_schedule(
+      &ScheduleSyncStateRow {
+        import_id: "late-result".into(),
+        published_at: published,
+        last_checked_at: published - Duration::seconds(1),
+      },
+      &[schedule_period(0, (16, 0), (17, 20))],
+    )
+    .await
+    .unwrap();
+  assert!(!applied);
   let sync_state = state.database.get_sync_state().await.unwrap().unwrap();
   assert_eq!(sync_state.import_id, "second");
   assert_eq!(

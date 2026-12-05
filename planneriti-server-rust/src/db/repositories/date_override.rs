@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::{NaiveDate, Utc};
-use sqlx::{Postgres, QueryBuilder, query_as};
+use sqlx::{PgConnection, Postgres, QueryBuilder, query_as};
 
 use crate::{
   common::PaginatedResult,
@@ -53,6 +53,13 @@ pub trait DateOverrideRepository {
     date: NaiveDate,
   ) -> impl Future<Output = DatabaseResult<Option<DateOverride>>> + Send;
 
+  fn find_active_between(
+    &self,
+    start: NaiveDate,
+    end: NaiveDate,
+    include_recovery_sources: bool,
+  ) -> impl Future<Output = DatabaseResult<Vec<DateOverride>>> + Send;
+
   fn create(
     &self,
     override_: NewDateOverride,
@@ -75,6 +82,7 @@ pub trait DateOverrideRepository {
   fn bulk_update_active(
     &self,
     updates: &[ActiveUpdate],
+    updated_by: Option<&str>,
   ) -> impl Future<Output = DatabaseResult<Vec<ActiveUpdateResult>>>;
 }
 
@@ -85,7 +93,7 @@ struct OverrideDetails {
 }
 
 async fn load_override_details(
-  database: &Database,
+  connection: &mut PgConnection,
   override_ids: &[i64],
 ) -> DatabaseResult<HashMap<i64, OverrideDetails>> {
   let mut details = HashMap::new();
@@ -102,8 +110,8 @@ async fn load_override_details(
     ORDER BY override_id ASC, period_index ASC
     "#,
   )
-  .bind(override_ids.to_vec())
-  .fetch_all(&database.0)
+  .bind(override_ids)
+  .fetch_all(&mut *connection)
   .await?;
 
   for row in period_rows {
@@ -125,8 +133,8 @@ async fn load_override_details(
     ORDER BY override_id ASC, period_index ASC
     "#,
   )
-  .bind(override_ids.to_vec())
-  .fetch_all(&database.0)
+  .bind(override_ids)
+  .fetch_all(&mut *connection)
   .await?;
 
   for row in removal_rows {
@@ -155,16 +163,17 @@ fn build_date_override(
       row.is_active,
       row.source,
     )?
+    .with_recovery_source(row.replace_weekday, row.recover_from_date)
     .with_periods(details.periods, details.removals),
   )
 }
 
 async fn build_date_overrides(
-  database: &Database,
+  connection: &mut PgConnection,
   rows: Vec<DateOverrideRow>,
 ) -> DatabaseResult<Vec<DateOverride>> {
   let override_ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
-  let mut details = load_override_details(database, &override_ids).await?;
+  let mut details = load_override_details(connection, &override_ids).await?;
 
   rows
     .into_iter()
@@ -226,6 +235,10 @@ fn same_removals(current: &[PeriodId], updated: &[PeriodId]) -> bool {
 
 impl DateOverrideRepository for Database {
   async fn find_by_id(&self, id: OverrideId) -> DatabaseResult<Option<DateOverride>> {
+    let mut tx = self.0.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+      .execute(&mut *tx)
+      .await?;
     let row: Option<DateOverrideRow> = sqlx::query_as(
       r#"
         SELECT id, date, mode, reason, replace_weekday, recover_from_date,
@@ -235,16 +248,19 @@ impl DateOverrideRepository for Database {
       "#,
     )
     .bind(id.0)
-    .fetch_optional(&self.0)
+    .fetch_optional(&mut *tx)
     .await?;
 
     let Some(row) = row else {
+      tx.commit().await?;
       return Ok(None);
     };
 
-    let mut details = load_override_details(self, &[row.id]).await?;
+    let mut details = load_override_details(&mut tx, &[row.id]).await?;
     let row_details = details.remove(&row.id).unwrap_or_default();
-    Ok(Some(build_date_override(row, row_details)?))
+    let result = build_date_override(row, row_details)?;
+    tx.commit().await?;
+    Ok(Some(result))
   }
 
   async fn list(
@@ -253,6 +269,10 @@ impl DateOverrideRepository for Database {
     pagination: &Pagination,
     sorting: &DateOverrideSorting,
   ) -> DatabaseResult<PaginatedResult<DateOverride>> {
+    let mut tx = self.0.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+      .execute(&mut *tx)
+      .await?;
     let mut query = QueryBuilder::<Postgres>::new(
       r#"
         SELECT id, date, mode, reason, replace_weekday, recover_from_date,
@@ -288,7 +308,7 @@ impl DateOverrideRepository for Database {
 
     let rows = query
       .build_query_as::<DateOverrideListRow>()
-      .fetch_all(&self.0)
+      .fetch_all(&mut *tx)
       .await?;
 
     let total = match rows.first() {
@@ -299,14 +319,18 @@ impl DateOverrideRepository for Database {
 
         apply_filters(&mut query, filters);
 
-        let count = query.build_query_scalar::<i64>().fetch_one(&self.0).await?;
+        let count = query
+          .build_query_scalar::<i64>()
+          .fetch_one(&mut *tx)
+          .await?;
 
         u64::try_from(count).map_err(|_| DomainError::InvalidTotalNumber)?
       }
     };
 
     let rows = rows.into_iter().map(|row| row.date_override).collect();
-    let overrides = build_date_overrides(self, rows).await?;
+    let overrides = build_date_overrides(&mut tx, rows).await?;
+    tx.commit().await?;
 
     Ok(PaginatedResult {
       total,
@@ -317,26 +341,42 @@ impl DateOverrideRepository for Database {
   }
 
   async fn find_by_date(&self, date: NaiveDate) -> DatabaseResult<Option<DateOverride>> {
-    let row: Option<DateOverrideRow> = sqlx::query_as(
-      r#"
-        SELECT id, date, mode, reason, replace_weekday, recover_from_date,
-               is_active, source, updated_by, created_at, updated_at
-        FROM date_overrides
-        WHERE date = $1 AND is_active = TRUE
-        LIMIT 1
-        "#,
+    Ok(self.find_active_between(date, date, false).await?.pop())
+  }
+
+  async fn find_active_between(
+    &self,
+    start: NaiveDate,
+    end: NaiveDate,
+    include_recovery_sources: bool,
+  ) -> DatabaseResult<Vec<DateOverride>> {
+    let mut tx = self.0.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+      .execute(&mut *tx)
+      .await?;
+    // Bound work on recovery chains, including cyclic links in legacy data.
+    let rows = sqlx::query_as::<_, DateOverrideRow>(
+      "WITH RECURSIVE recovery(date, depth) AS (
+         SELECT date, 0 FROM date_overrides WHERE date BETWEEN $1 AND $2 AND is_active
+         UNION
+         SELECT o.recover_from_date, r.depth + 1
+         FROM date_overrides AS o JOIN recovery AS r USING (date)
+         WHERE $3 AND r.depth < 31 AND o.is_active
+           AND o.mode <> 'empty' AND o.recover_from_date IS NOT NULL
+       ), dates AS (SELECT DISTINCT date FROM recovery)
+       SELECT o.id, o.date, o.mode, o.reason, o.replace_weekday, o.recover_from_date,
+              o.is_active, o.source, o.updated_by, o.created_at, o.updated_at
+       FROM date_overrides AS o JOIN dates AS d USING (date)
+       WHERE o.is_active ORDER BY o.date",
     )
-    .bind(date)
-    .fetch_optional(&self.0)
+    .bind(start)
+    .bind(end)
+    .bind(include_recovery_sources)
+    .fetch_all(&mut *tx)
     .await?;
-
-    let Some(row) = row else {
-      return Ok(None);
-    };
-
-    let mut details = load_override_details(self, &[row.id]).await?;
-    let row_details = details.remove(&row.id).unwrap_or_default();
-    Ok(Some(build_date_override(row, row_details)?))
+    let overrides = build_date_overrides(&mut tx, rows).await?;
+    tx.commit().await?;
+    Ok(overrides)
   }
 
   async fn create(&self, override_: NewDateOverride) -> DatabaseResult<DateOverride> {
@@ -349,9 +389,15 @@ impl DateOverrideRepository for Database {
       is_active,
       source,
       updated_by,
-      periods,
-      removals,
+      mut periods,
+      mut removals,
     } = override_;
+
+    if recover_from_date == Some(date) {
+      return Err(DomainError::SelfReferentialRecovery.into());
+    }
+    periods.sort_unstable_by_key(|period| period.id.0);
+    removals.sort_unstable_by_key(|id| id.0);
 
     let mut tx = self.0.begin().await?;
 
@@ -367,8 +413,8 @@ impl DateOverrideRepository for Database {
     )
     .bind(date)
     .bind(mode.to_string())
-    .bind(reason.clone())
-    .bind(replace_weekday)
+    .bind(&reason)
+    .bind(&replace_weekday)
     .bind(recover_from_date)
     .bind(is_active)
     .bind(source.to_string())
@@ -391,7 +437,7 @@ impl DateOverrideRepository for Database {
       "#,
       );
 
-      query.push_values(periods.clone(), |mut row, period| {
+      query.push_values(&periods, |mut row, period| {
         row
           .push_bind(id)
           .push_bind(i32::from(period.id.0))
@@ -411,7 +457,7 @@ impl DateOverrideRepository for Database {
       "#,
       );
 
-      query.push_values(removals.clone(), |mut row, period_id| {
+      query.push_values(&removals, |mut row, period_id| {
         row.push_bind(id).push_bind(i32::from(period_id.0));
       });
 
@@ -427,6 +473,8 @@ impl DateOverrideRepository for Database {
       reason,
       is_active,
       source,
+      replace_weekday,
+      recover_from_date,
       periods,
       removals,
     })
@@ -522,7 +570,12 @@ impl DateOverrideRepository for Database {
       })
       .collect::<DatabaseResult<Vec<_>>>()?;
 
-    let override_ = override_.with_periods(periods, removals);
+    let override_ = override_
+      .with_recovery_source(
+        override_row.replace_weekday.clone(),
+        override_row.recover_from_date,
+      )
+      .with_periods(periods, removals);
 
     let mut query = QueryBuilder::<Postgres>::new(
       r#"
@@ -551,14 +604,17 @@ impl DateOverrideRepository for Database {
         }
 
         UpdatedDateOverrideField::ReplaceWeekday(val) => {
-          if override_row.replace_weekday.as_deref() != Some(val.as_str()) {
+          if &override_row.replace_weekday != val {
             add_update(&mut separated, "replace_weekday", val.clone());
             has_changes = true;
           }
         }
 
         UpdatedDateOverrideField::RecoverFromDate(val) => {
-          if override_row.recover_from_date != Some(*val) {
+          if *val == Some(override_row.date) {
+            return Err(DomainError::SelfReferentialRecovery.into());
+          }
+          if override_row.recover_from_date != *val {
             add_update(&mut separated, "recover_from_date", *val);
             has_changes = true;
           }
@@ -662,14 +718,11 @@ impl DateOverrideRepository for Database {
       .fetch_one(&mut *tx)
       .await?;
 
-    tx.commit().await?;
-
-    let mut details = load_override_details(self, &[row.id]).await?;
+    let mut details = load_override_details(&mut tx, &[row.id]).await?;
     let row_details = details.remove(&row.id).unwrap_or_default();
-    Ok(UpdateResult::Updated(build_date_override(
-      row,
-      row_details,
-    )?))
+    let updated = build_date_override(row, row_details)?;
+    tx.commit().await?;
+    Ok(UpdateResult::Updated(updated))
   }
 
   async fn delete(&self, id: OverrideId) -> DatabaseResult<Option<NaiveDate>> {
@@ -690,7 +743,10 @@ impl DateOverrideRepository for Database {
     let ids: Vec<i64> = ids.iter().map(|id| id.0).collect();
 
     let rows = query_as::<_, (i64, NaiveDate)>(
-      "DELETE FROM date_overrides WHERE id = ANY($1) RETURNING id, date",
+      "WITH matched AS (
+         SELECT id FROM date_overrides WHERE id = ANY($1) ORDER BY id FOR UPDATE
+       )
+       DELETE FROM date_overrides AS o USING matched WHERE o.id = matched.id RETURNING o.id, o.date",
     )
     .bind(&ids)
     .fetch_all(&self.0)
@@ -707,6 +763,7 @@ impl DateOverrideRepository for Database {
   async fn bulk_update_active(
     &self,
     updates: &[ActiveUpdate],
+    updated_by: Option<&str>,
   ) -> DatabaseResult<Vec<ActiveUpdateResult>> {
     if updates.is_empty() {
       return Ok(Vec::new());
@@ -730,7 +787,8 @@ impl DateOverrideRepository for Database {
         FOR NO KEY UPDATE OF d
       ), changed AS (
         UPDATE date_overrides AS d
-        SET is_active = matched.is_active
+        SET is_active = matched.is_active, updated_at = CURRENT_TIMESTAMP,
+            updated_by = COALESCE($3, d.updated_by)
         FROM matched
         WHERE d.id = matched.id AND matched.needs_update
         RETURNING d.id, d.date
@@ -741,6 +799,7 @@ impl DateOverrideRepository for Database {
     )
     .bind(&ids)
     .bind(&statuses)
+    .bind(updated_by)
     .fetch_all(&self.0)
     .await?;
 

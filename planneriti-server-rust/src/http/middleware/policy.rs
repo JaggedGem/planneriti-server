@@ -7,6 +7,7 @@ use axum::{
   middleware::{Next, from_fn, from_fn_with_state},
   response::{IntoResponse, Response},
 };
+use tokio::sync::Semaphore;
 use tower_http::{
   compression::{
     CompressionLayer,
@@ -20,7 +21,7 @@ use tower_http::{
 use crate::{
   config::{Config, authority_host},
   error::AppError,
-  http::AppState,
+  http::{AppState, routing::query_method},
 };
 
 async fn trusted_host(State(config): State<Arc<Config>>, request: Request, next: Next) -> Response {
@@ -149,6 +150,17 @@ async fn normalize_rejections(request: Request, next: Next) -> Response {
   }
 }
 
+async fn limit_concurrency(
+  State(slots): State<Arc<Semaphore>>,
+  request: Request,
+  next: Next,
+) -> Response {
+  match slots.try_acquire() {
+    Ok(_permit) => next.run(request).await,
+    Err(_) => AppError::HttpBusy.into_response(),
+  }
+}
+
 pub fn apply_policy(router: Router<AppState>, config: Arc<Config>) -> Router<AppState> {
   // Cross-origin credentialed access is granted to the exact frontend origin
   // only; without one, CORS stays disabled.
@@ -165,15 +177,21 @@ pub fn apply_policy(router: Router<AppState>, config: Arc<Config>) -> Router<App
       Method::PATCH,
       Method::DELETE,
       Method::OPTIONS,
+      query_method(),
     ])
     .allow_headers([
       header::CONTENT_TYPE,
       header::AUTHORIZATION,
+      header::IF_NONE_MATCH,
       header::HeaderName::from_static("api-key"),
       header::HeaderName::from_static("x-csrf-token"),
       header::HeaderName::from_static("x-request-id"),
     ])
-    .expose_headers([header::HeaderName::from_static("x-request-id")]);
+    .expose_headers([
+      header::ETAG,
+      header::RETRY_AFTER,
+      header::HeaderName::from_static("x-request-id"),
+    ]);
   router
     // The global limit already covers buffered and streamed request bodies.
     .layer(DefaultBodyLimit::disable())
@@ -181,6 +199,10 @@ pub fn apply_policy(router: Router<AppState>, config: Arc<Config>) -> Router<App
     .layer(TimeoutLayer::with_status_code(
       StatusCode::REQUEST_TIMEOUT,
       Duration::from_secs(config.http.request_timeout_secs),
+    ))
+    .layer(from_fn_with_state(
+      Arc::new(Semaphore::new(64)),
+      limit_concurrency,
     ))
     .layer(from_fn(normalize_rejections))
     .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(SizeAbove::new(1024))))

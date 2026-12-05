@@ -3,12 +3,16 @@ use std::sync::Arc;
 use axum::{
   Router,
   extract::{Request, State},
-  http::{Uri, header},
+  http::{Uri, header, uri::Authority},
   middleware::{Next, from_fn_with_state},
   response::Response,
 };
 
-use crate::{config::Config, error::AppError, http::AppState};
+use crate::{
+  config::{Config, authority_host},
+  error::AppError,
+  http::AppState,
+};
 
 fn is_state_changing(method: &axum::http::Method) -> bool {
   matches!(
@@ -28,16 +32,18 @@ fn is_same_origin_with_host<B>(request: &Request<B>, origin: &header::HeaderValu
   let origin = origin
     .to_str()
     .ok()
+    .filter(|origin| !origin.ends_with('/') && !origin.contains('#'))
     .and_then(|value| value.parse::<Uri>().ok())
-    .filter(|uri| uri.scheme_str() == Some("http"))
-    .and_then(|uri| uri.authority().cloned());
+    .filter(|uri| uri.scheme_str() == Some("http") && uri.path() == "/" && uri.query().is_none())
+    .and_then(|uri| uri.authority().cloned())
+    .filter(|authority| authority_host(authority).is_some());
 
   let host = request
     .headers()
     .get(header::HOST)
     .and_then(|value| value.to_str().ok())
-    .and_then(|value| value.parse::<Uri>().ok())
-    .and_then(|uri| uri.authority().cloned());
+    .and_then(|value| value.parse::<Authority>().ok())
+    .or_else(|| request.uri().authority().cloned());
 
   match (origin, host) {
     (Some(origin), Some(host)) => origin.as_str().eq_ignore_ascii_case(host.as_str()),
@@ -47,7 +53,7 @@ fn is_same_origin_with_host<B>(request: &Request<B>, origin: &header::HeaderValu
 
 /// CSRF defense for cookie-authenticated routes: state-changing methods must
 /// carry exactly one `Origin` header that matches the trusted frontend origin
-/// byte-for-byte (or, in development without `FRONTEND_ORIGIN`, the server's
+/// (or, in development without `FRONTEND_ORIGIN`, the server's
 /// own host). Requests without an `Origin` are rejected, since browsers always
 /// send one with state-changing requests.
 async fn require_trusted_origin(
@@ -56,9 +62,9 @@ async fn require_trusted_origin(
   next: Next,
 ) -> Result<Response, AppError> {
   if is_state_changing(request.method()) {
-    let origins: Vec<_> = request.headers().get_all(header::ORIGIN).iter().collect();
-    let trusted = match origins.as_slice() {
-      [origin] => match config.http.frontend_origin.as_ref() {
+    let mut origins = request.headers().get_all(header::ORIGIN).iter();
+    let trusted = match (origins.next(), origins.next()) {
+      (Some(origin), None) => match config.http.frontend_origin.as_ref() {
         Some(frontend) => origin.as_bytes().eq_ignore_ascii_case(frontend.as_bytes()),
         None if !config.production => is_same_origin_with_host(&request, origin),
         None => false,

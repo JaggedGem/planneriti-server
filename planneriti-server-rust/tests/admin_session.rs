@@ -547,3 +547,33 @@ async fn scheduled_cleanup_retries_database_failure_then_removes_expired_session
   .await
   .unwrap();
 }
+
+#[tokio::test]
+async fn concurrent_session_creation_enforces_one_account_limit() {
+  let (database, _pg) = setup().await;
+  let now = Utc::now();
+  let start = std::sync::Arc::new(tokio::sync::Barrier::new(8));
+  let mut logins = tokio::task::JoinSet::new();
+  for index in 0..8 {
+    let database = database.clone();
+    let start = start.clone();
+    logins.spawn(async move {
+      let token = format!("concurrent-{index}");
+      start.wait().await;
+      database
+        .create(new_session("alice", &token, now, now), &policy())
+        .await
+        .unwrap();
+    });
+  }
+  while let Some(result) = logins.join_next().await {
+    result.unwrap();
+  }
+  let active: i64 = sqlx::query_scalar(
+    "SELECT COUNT(*) FROM admin_sessions WHERE username = 'alice' AND revoked_at IS NULL",
+  )
+  .fetch_one(&database.0)
+  .await
+  .unwrap();
+  assert_eq!(active, policy().max_active_sessions);
+}

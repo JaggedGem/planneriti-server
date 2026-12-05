@@ -5,7 +5,7 @@ use axum_governor::{GovernorConfigBuilder, GovernorLayer, Quota};
 
 use crate::config::RateLimit;
 use crate::http::middleware::rate_limit::key_extractor::{
-  AdminSessionRateLimitKey, AdminSessionRateLimitKeyExtractor, PeerIp,
+  AdminSessionRateLimitKey, AdminSessionRateLimitKeyExtractor, ClientIp,
 };
 
 fn build_quota(policy: &RateLimit) -> Quota {
@@ -23,11 +23,16 @@ fn build_quota(policy: &RateLimit) -> Quota {
   Quota::seconds_per_request(replenish).burst(policy.burst)
 }
 
-pub fn build_rate_limit_layer(policy: &RateLimit) -> GovernorLayer<IpAddr> {
+pub fn build_rate_limit_layer(
+  policy: &RateLimit,
+  trusted_proxies: &[IpAddr],
+) -> GovernorLayer<IpAddr> {
   let quota = build_quota(policy);
 
   let config = GovernorConfigBuilder::default()
-    .with_extractor(PeerIp::default())
+    .with_extractor(ClientIp {
+      trusted_proxies: trusted_proxies.to_vec(),
+    })
     .expect_connect_info()
     .quota_default(quota)
     .finish()

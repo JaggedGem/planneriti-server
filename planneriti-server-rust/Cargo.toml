@@ -10,26 +10,27 @@ argon2 = { version = "0.6.0", features = ["getrandom"] }
 axum = { version = "0.8.9", features = ["macros"] }
 getrandom = { version = "0.2", features = ["std"] }
 hex = "0.4"
+hyper = { version = "1.12.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 axum-extra = { version = "0.10", features = ["cookie", "typed-header"] }
 blake3 = "1.8.7"
 chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.7", features = ["derive"] }
 dotenvy = "0.15.7"
 duration-str = "0.21.0"
-moka = { version = "0.12.16", features = ["future"] }
-reqwest = { version = "0.13.5", features = ["json"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sqlx = { version = "0.9.0", default-features = false, features = [
   "postgres",
   "migrate",
+  "macros",
   "runtime-tokio",
   "tls-rustls-ring-webpki",
   "derive",
   "chrono",
 ] }
-sqlx-core = { version = "0.9.0", features = ["migrate"] }
 subtle = "2.6.1"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
@@ -55,7 +56,7 @@ futures-util = "0.3.34"
 pretty_assertions = "1.4.1"
 
 [lints.rust]
-unsafe_code = "warn"
+unsafe_code = "forbid"
 
 [lints.clippy]
 dbg_macro = "deny"

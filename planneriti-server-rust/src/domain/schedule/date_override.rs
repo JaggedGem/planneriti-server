@@ -54,8 +54,8 @@ pub enum UpdateResult<T> {
 pub struct UpdateDateOverride {
   pub mode: UpdateValue<OverrideMode>,
   pub reason: UpdateValue<String>,
-  pub replace_weekday: UpdateValue<String>,
-  pub recover_from_date: UpdateValue<NaiveDate>,
+  pub replace_weekday: UpdateValue<Option<String>>,
+  pub recover_from_date: UpdateValue<Option<NaiveDate>>,
   pub is_active: UpdateValue<bool>,
   pub source: UpdateValue<OverrideSource>,
 
@@ -66,8 +66,8 @@ pub struct UpdateDateOverride {
 pub enum UpdatedDateOverrideField<'a> {
   Mode(&'a OverrideMode),
   Reason(&'a String),
-  ReplaceWeekday(&'a String),
-  RecoverFromDate(&'a NaiveDate),
+  ReplaceWeekday(&'a Option<String>),
+  RecoverFromDate(&'a Option<NaiveDate>),
   IsActive(&'a bool),
   Source(&'a OverrideSource),
   Periods(&'a Vec<SchedulePeriod>),
@@ -232,7 +232,7 @@ mod tests {
     let update = UpdateDateOverride {
       mode: UpdateValue::Update(OverrideMode::Replace),
       reason: UpdateValue::Unchanged,
-      replace_weekday: UpdateValue::Update("monday".into()),
+      replace_weekday: UpdateValue::Update(Some("monday".into())),
       recover_from_date: UpdateValue::Unchanged,
       is_active: UpdateValue::Update(false),
       source: UpdateValue::Unchanged,
@@ -247,7 +247,7 @@ mod tests {
     ));
     assert!(matches!(
       fields.next(),
-      Some(UpdatedDateOverrideField::ReplaceWeekday(value)) if *value == "monday"
+      Some(UpdatedDateOverrideField::ReplaceWeekday(value)) if value.as_deref() == Some("monday")
     ));
     assert!(matches!(
       fields.next(),

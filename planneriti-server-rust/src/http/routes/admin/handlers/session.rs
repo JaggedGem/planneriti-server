@@ -13,7 +13,10 @@ use crate::{
     dto::admin::{GetSessionResponse, LoginPayload, LoginResponse},
     extractors::AppJson,
   },
-  services::admin::AdminAuthService,
+  services::admin::{
+    AdminAuthService,
+    credentials::{MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES},
+  },
 };
 
 pub async fn get_session(
@@ -41,13 +44,6 @@ pub async fn logout(
   AppResponse::empty(StatusCode::NO_CONTENT).with_cookie(reset_admin_session_cookie())
 }
 
-/// Username is compared in constant time by the verifier, so no length-based
-/// timing leak. A cap bounds memory and keeps verification cheap.
-const MAX_USERNAME_LEN: usize = 64;
-/// Argon2 can hash arbitrarily long passwords, but hashing multi-megabyte
-/// inputs on every login is a denial-of-service vector. Cap at 128 bytes.
-const MAX_PASSWORD_LEN: usize = 128;
-
 pub async fn login(
   State(admin): State<Arc<AdminAuthService>>,
   WithRejection(Json(payload), _): AppJson<LoginPayload>,
@@ -57,8 +53,8 @@ pub async fn login(
 
   if username.is_empty()
     || password.is_empty()
-    || username.len() > MAX_USERNAME_LEN
-    || password.len() > MAX_PASSWORD_LEN
+    || username.len() > MAX_USERNAME_BYTES
+    || password.len() > MAX_PASSWORD_BYTES
   {
     return Err(AppError::bad_request(
       "Expected a valid username and password",

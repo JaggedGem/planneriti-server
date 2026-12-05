@@ -15,6 +15,9 @@ pub enum DomainError {
   #[error("The time parsed is invalid")]
   InvalidTimeFormat,
 
+  #[error("The recovery date must be different from the override date")]
+  SelfReferentialRecovery,
+
   #[error("The override mode parsed is invalid")]
   InvalidOverrideMode,
 

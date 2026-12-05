@@ -29,17 +29,17 @@ pub struct RateLimitLayers {
 }
 
 impl RateLimitLayers {
-  pub fn new(policy: &RateLimitPolicy) -> Self {
+  pub fn new(policy: &RateLimitPolicy, trusted_proxies: &[IpAddr]) -> Self {
     let admin_session = AdminSessionRateLimitLayer {
-      ip: build_rate_limit_layer(&policy.admin_session.ip),
+      ip: build_rate_limit_layer(&policy.admin_session.ip, trusted_proxies),
       session_id: build_admin_session_rate_limit_layer(&policy.admin_session.session_id),
     };
 
     Self {
-      general: build_rate_limit_layer(&policy.general),
-      admin_auth: build_rate_limit_layer(&policy.admin_auth),
+      general: build_rate_limit_layer(&policy.general, trusted_proxies),
+      admin_auth: build_rate_limit_layer(&policy.admin_auth, trusted_proxies),
       admin_session,
-      expensive: build_rate_limit_layer(&policy.expensive),
+      expensive: build_rate_limit_layer(&policy.expensive, trusted_proxies),
     }
   }
 }

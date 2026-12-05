@@ -29,7 +29,7 @@ fn command(directory: &std::path::Path) -> Command {
     .env("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m")
     .env("ADMIN_SESSION_CLEANUP_RETRY_INTERVAL", "5m")
     .env("ADMIN_USERNAME", "admin")
-    .env("ADMIN_PASSWORD_HASH", "hash")
+    .env("ADMIN_PASSWORD_HASH", "$argon2id$v=19$m=19456,t=2,p=1$gLQ7X93jwuH9bL/SahbP1g$WOrobdWrRwM72wUN9VgkAq9/UVRMVoskBI8Q0av7T3I")
     .env("RATE_LIMIT_GENERAL_REPLENISH", "12s")
     .env("RATE_LIMIT_GENERAL_BURST", "60")
     .env("RATE_LIMIT_ADMIN_AUTH_REPLENISH", "12s")
@@ -99,10 +99,17 @@ fn hash_password_cli_prints_a_verifiable_argon2id_hash_without_environment() {
 
   let directory = tempfile::tempdir().unwrap();
   let password = "a disposable CLI test password";
-  let output = isolated_command(directory.path())
-    .args(["--hash-password", password])
-    .output()
+  use std::{io::Write, process::Stdio};
+
+  let mut child = isolated_command(directory.path())
+    .arg("--hash-password")
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
     .unwrap();
+  writeln!(child.stdin.take().unwrap(), "{password}").unwrap();
+  let output = child.wait_with_output().unwrap();
 
   assert!(output.status.success(), "{:?}", output.stderr);
   assert!(output.stderr.is_empty());

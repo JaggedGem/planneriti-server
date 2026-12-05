@@ -1,11 +1,8 @@
-use sqlx::QueryBuilder;
-
 use crate::db::{
   Database, DatabaseResult,
-  models::encrypted_data::{EncryptedDataLabelAndData, EncryptedDataRow},
+  models::encrypted_data::{EncryptedDataMetadata, EncryptedDataRow},
 };
 
-// todo: return the domain struct
 pub trait EncryptedDataRepository {
   fn get_encrypted_data_id_by_data_label(
     &self,
@@ -13,13 +10,15 @@ pub trait EncryptedDataRepository {
     data_label: &str,
   ) -> impl Future<Output = DatabaseResult<Option<i64>>> + Send;
 
+  fn get_encrypted_data_metadata(
+    &self,
+    user_id: i64,
+    id: i64,
+  ) -> impl Future<Output = DatabaseResult<Option<EncryptedDataMetadata>>> + Send;
+
   fn get_encrypted_data_by_id(
     &self,
-    id: i64,
-  ) -> impl Future<Output = DatabaseResult<Option<EncryptedDataLabelAndData>>> + Send;
-
-  fn get_encrypted_data_row_by_id(
-    &self,
+    user_id: i64,
     id: i64,
   ) -> impl Future<Output = DatabaseResult<Option<EncryptedDataRow>>> + Send;
 
@@ -32,7 +31,7 @@ pub trait EncryptedDataRepository {
   fn get_encrypted_data_for_user_id(
     &self,
     user_id: i64,
-  ) -> impl Future<Output = DatabaseResult<Vec<EncryptedDataLabelAndData>>> + Send;
+  ) -> impl Future<Output = DatabaseResult<Vec<EncryptedDataMetadata>>> + Send;
 
   fn insert_encrypted_data(
     &self,
@@ -76,28 +75,34 @@ impl EncryptedDataRepository for Database {
     )
   }
 
-  async fn get_encrypted_data_by_id(
+  async fn get_encrypted_data_metadata(
     &self,
+    user_id: i64,
     id: i64,
-  ) -> DatabaseResult<Option<EncryptedDataLabelAndData>> {
+  ) -> DatabaseResult<Option<EncryptedDataMetadata>> {
     Ok(
-      sqlx::query_as("SELECT id, data_label, created_at FROM user_encrypted_data WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&self.0)
-        .await?,
+      sqlx::query_as(
+        "SELECT id, data_label, created_at FROM user_encrypted_data WHERE id = $1 AND user_id = $2",
+      )
+      .bind(id)
+      .bind(user_id)
+      .fetch_optional(&self.0)
+      .await?,
     )
   }
 
-  async fn get_encrypted_data_row_by_id(
+  async fn get_encrypted_data_by_id(
     &self,
+    user_id: i64,
     id: i64,
   ) -> DatabaseResult<Option<EncryptedDataRow>> {
     Ok(
       sqlx::query_as(
         "SELECT id, user_id, data_label, encrypted_data, encryption_nonce, encryption_salt, created_at
-         FROM user_encrypted_data WHERE id = $1",
+         FROM user_encrypted_data WHERE id = $1 AND user_id = $2",
       )
       .bind(id)
+      .bind(user_id)
       .fetch_optional(&self.0)
       .await?,
     )
@@ -123,24 +128,16 @@ impl EncryptedDataRepository for Database {
   async fn get_encrypted_data_for_user_id(
     &self,
     user_id: i64,
-  ) -> DatabaseResult<Vec<EncryptedDataLabelAndData>> {
-    let mut query = QueryBuilder::new(
-      r#"
-        SELECT id, data_label, created_at
-            FROM user_encrypted_data
-            WHERE user_id =
-      "#,
-    );
-
-    query.push_bind(user_id);
-    query.push(" ORDER BY created_at DESC");
-
-    let data = query
-      .build_query_as::<EncryptedDataLabelAndData>()
+  ) -> DatabaseResult<Vec<EncryptedDataMetadata>> {
+    Ok(
+      sqlx::query_as(
+        "SELECT id, data_label, created_at FROM user_encrypted_data
+       WHERE user_id = $1 ORDER BY created_at DESC, id DESC",
+      )
+      .bind(user_id)
       .fetch_all(&self.0)
-      .await?;
-
-    Ok(data)
+      .await?,
+    )
   }
 
   async fn insert_encrypted_data(

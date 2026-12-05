@@ -1,6 +1,6 @@
 use chrono::NaiveDateTime;
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 pub struct EncryptedDataRow {
   pub id: i64,
   pub user_id: i64,
@@ -12,7 +12,7 @@ pub struct EncryptedDataRow {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-pub struct EncryptedDataLabelAndData {
+pub struct EncryptedDataMetadata {
   pub id: i64,
   pub data_label: String,
   pub created_at: NaiveDateTime,

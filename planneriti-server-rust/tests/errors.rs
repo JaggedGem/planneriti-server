@@ -211,9 +211,9 @@ async fn remaining_error_variants_map_to_the_public_contract() {
       AppError::ScheduleService(ScheduleServiceError::Database(DatabaseError::Query {
         source: sqlx::Error::RowNotFound,
       })),
-      StatusCode::BAD_GATEWAY,
-      "DATABASE_UNAVAILABLE",
-      "An error occurred while trying to get the default schedule from the database",
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "INTERNAL_ERROR",
+      "An unexpected error occurred",
     ),
     (
       AppError::ScheduleService(ScheduleServiceError::Ceiti(CeitiError::RequestFailed {
@@ -269,7 +269,7 @@ async fn date_override_errors_return_stable_codes_and_redact_internal_details() 
       AppError::from(DateOverrideServiceError::from(DatabaseError::from(
         sqlx::Error::Io(io_error()),
       ))),
-      StatusCode::BAD_GATEWAY,
+      StatusCode::SERVICE_UNAVAILABLE,
       "DATABASE_UNAVAILABLE",
     ),
     (
@@ -306,9 +306,9 @@ async fn admin_auth_errors_keep_database_failures_and_private_sources_out_of_res
       "INTERNAL_ERROR",
     ),
     (
-      AdminAuthServiceError::Cache(Box::new(io_error())),
-      StatusCode::INTERNAL_SERVER_ERROR,
-      "INTERNAL_ERROR",
+      AdminAuthServiceError::PasswordChecksBusy,
+      StatusCode::SERVICE_UNAVAILABLE,
+      "SERVICE_UNAVAILABLE",
     ),
   ] {
     let response = AppError::from(error).into_response();

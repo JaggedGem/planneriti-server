@@ -72,6 +72,8 @@ pub struct DateOverride {
   pub is_active: bool,
   pub source: OverrideSource,
 
+  pub replace_weekday: Option<String>,
+  pub recover_from_date: Option<NaiveDate>,
   pub periods: Vec<SchedulePeriod>,
   pub removals: Vec<PeriodId>,
 }
@@ -92,9 +94,17 @@ impl DateOverride {
       reason,
       is_active,
       source: source.try_into()?,
+      replace_weekday: None,
+      recover_from_date: None,
       periods: Vec::new(),
       removals: Vec::new(),
     })
+  }
+
+  pub fn with_recovery_source(mut self, weekday: Option<String>, date: Option<NaiveDate>) -> Self {
+    self.replace_weekday = weekday;
+    self.recover_from_date = date;
+    self
   }
 
   pub fn with_periods(mut self, periods: Vec<SchedulePeriod>, removals: Vec<PeriodId>) -> Self {

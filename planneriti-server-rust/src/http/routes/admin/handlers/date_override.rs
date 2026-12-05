@@ -1,20 +1,24 @@
+use std::collections::HashSet;
+
 use axum::{
   Extension, Json,
   extract::{Path, Query, State},
   http::StatusCode,
 };
 use axum_extra::extract::WithRejection;
+use chrono::{Datelike, NaiveDate};
 
 use crate::{
   db::{
     models::schedule::{NewDateOverride, UpdateDateOverride},
-    repositories::schedule::ActiveUpdate,
+    repositories::date_override::ActiveUpdate,
   },
   domain::{
     admin::session::AdminSession,
     schedule::{
-      OverrideId,
+      OverrideId, PeriodId,
       date_override::{DateOverrideFilters, DateOverrideSorting, Pagination},
+      period::SchedulePeriod,
     },
   },
   error::{AppError, AppResponse, AppResult, NotFoundKind},
@@ -30,6 +34,72 @@ use crate::{
     extractors::{AppJson, AppPath, AppQuery},
   },
 };
+
+const MAX_OVERRIDE_PERIODS: usize = 256;
+const MAX_BULK_OVERRIDES: usize = 1000;
+const MAX_REASON_BYTES: usize = 4096;
+const MAX_SEARCH_BYTES: usize = 256;
+
+fn validate_date(date: NaiveDate) -> Result<(), AppError> {
+  if !(1..=9999).contains(&date.year()) {
+    return Err(AppError::validation(
+      "Dates must have a year between 1 and 9999",
+    ));
+  }
+  Ok(())
+}
+
+fn normalize_weekday(weekday: Option<String>) -> Result<Option<String>, AppError> {
+  weekday
+    .map(|weekday| {
+      let weekday = weekday.trim().to_ascii_lowercase();
+      if !matches!(
+        weekday.as_str(),
+        "monday" | "tuesday" | "wednesday" | "thursday" | "friday"
+      ) {
+        return Err(AppError::validation(
+          "replace_weekday must be a weekday from Monday to Friday",
+        ));
+      }
+      Ok(weekday)
+    })
+    .transpose()
+}
+
+fn validate_override(
+  reason: Option<&str>,
+  recovery_date: Option<NaiveDate>,
+  periods: &[SchedulePeriod],
+  removals: &[PeriodId],
+) -> Result<(), AppError> {
+  if let Some(date) = recovery_date {
+    validate_date(date)?;
+  }
+  if reason.is_some_and(|reason| reason.len() > MAX_REASON_BYTES || reason.contains('\0')) {
+    return Err(AppError::validation(
+      "The reason must be at most 4096 bytes and cannot contain NUL",
+    ));
+  }
+  if periods.len() > MAX_OVERRIDE_PERIODS || removals.len() > MAX_OVERRIDE_PERIODS {
+    return Err(AppError::validation(
+      "An override can contain at most 256 periods and 256 removals",
+    ));
+  }
+  let mut period_ids = HashSet::with_capacity(periods.len());
+  if periods
+    .iter()
+    .any(|period| period.start_time >= period.end_time || !period_ids.insert(period.id))
+  {
+    return Err(AppError::validation(
+      "Override periods must have unique IDs and start before they end",
+    ));
+  }
+  let mut removed_ids = HashSet::with_capacity(removals.len());
+  if removals.iter().any(|id| !removed_ids.insert(*id)) {
+    return Err(AppError::validation("Removed period IDs must be unique"));
+  }
+  Ok(())
+}
 
 pub async fn query_list(
   State(schedule): State<ScheduleState>,
@@ -86,6 +156,19 @@ async fn list_overrides(
   pagination: Pagination,
   sorting: DateOverrideSorting,
 ) -> AppResult<Json<DateOverrideListResponse>> {
+  for date in [filters.start_date, filters.end_date].into_iter().flatten() {
+    validate_date(date)?;
+  }
+  if filters
+    .search
+    .as_ref()
+    .is_some_and(|search| search.len() > MAX_SEARCH_BYTES || search.contains('\0'))
+  {
+    return Err(AppError::validation(
+      "Search must be at most 256 bytes and cannot contain NUL",
+    ));
+  }
+
   let result = schedule
     .overrides
     .list(filters, pagination, sorting)
@@ -110,12 +193,19 @@ pub async fn create(
   Extension(session): Extension<AdminSession>,
   WithRejection(Json(body), _): AppJson<CreateDateOverrideRequest>,
 ) -> AppResult<Json<CreateDateOverrideResponse>> {
+  validate_date(body.date)?;
+  validate_override(
+    Some(&body.reason),
+    body.recover_from_date,
+    &body.periods,
+    &body.removals,
+  )?;
   let updated_by = Some(session.username);
   let new_override = NewDateOverride {
     date: body.date,
     mode: body.mode,
     reason: body.reason,
-    replace_weekday: body.replace_weekday,
+    replace_weekday: normalize_weekday(body.replace_weekday)?,
     recover_from_date: body.recover_from_date,
     is_active: body.is_active,
     source: body.source,
@@ -167,6 +257,14 @@ pub async fn update(
     removals,
   } = body;
 
+  validate_override(
+    reason.as_deref(),
+    recover_from_date.flatten(),
+    periods.as_deref().unwrap_or_default(),
+    removals.as_deref().unwrap_or_default(),
+  )?;
+  let replace_weekday = replace_weekday.map(normalize_weekday).transpose()?;
+
   let update = UpdateDateOverride {
     is_active: is_active.into(),
     mode: mode.into(),
@@ -203,6 +301,11 @@ pub async fn bulk_delete(
   State(schedule): State<ScheduleState>,
   WithRejection(Json(body), _): AppJson<BulkDeleteDateOverridesRequest>,
 ) -> AppResult<Json<BulkDeleteDateOverridesResponse>> {
+  if body.ids.len() > MAX_BULK_OVERRIDES {
+    return Err(AppError::validation(
+      "A bulk request can contain at most 1000 overrides",
+    ));
+  }
   let result = schedule.overrides.bulk_delete(&body.ids).await?;
   let response = BulkDeleteDateOverridesResponse {
     requested: result.requested,
@@ -215,8 +318,14 @@ pub async fn bulk_delete(
 
 pub async fn bulk_status(
   State(schedule): State<ScheduleState>,
+  Extension(session): Extension<AdminSession>,
   WithRejection(Json(body), _): AppJson<BulkSetDateOverrideStatusRequest>,
 ) -> AppResult<Json<BulkSetDateOverrideStatusResponse>> {
+  if body.overrides.len() > MAX_BULK_OVERRIDES {
+    return Err(AppError::validation(
+      "A bulk request can contain at most 1000 overrides",
+    ));
+  }
   let overrides: Vec<ActiveUpdate> = body
     .overrides
     .into_iter()
@@ -226,7 +335,10 @@ pub async fn bulk_status(
     })
     .collect();
 
-  let result = schedule.overrides.bulk_update_active(&overrides).await?;
+  let result = schedule
+    .overrides
+    .bulk_update_active(&overrides, Some(&session.username))
+    .await?;
   let response = BulkSetDateOverrideStatusResponse {
     requested: result.requested,
     affected: result.affected,

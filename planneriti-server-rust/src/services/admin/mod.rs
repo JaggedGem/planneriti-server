@@ -1,4 +1,3 @@
-mod cache;
 pub mod credentials;
 pub mod error;
 mod service;
