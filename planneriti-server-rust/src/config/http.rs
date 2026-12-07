@@ -1,16 +1,44 @@
-use std::net::IpAddr;
+use std::{net::IpAddr, num::NonZeroU32};
 
 use anyhow::{Result, ensure};
 use axum::http::{HeaderValue, uri::Authority};
+use chrono::Duration;
+
+use crate::config::common::required_duration;
 
 use super::env::Environment;
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
+pub struct RateLimit {
+  pub burst: NonZeroU32,
+  pub replenish: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdminSessionRateLimit {
+  pub ip: RateLimit,
+  pub session_id: RateLimit,
+}
+
+#[derive(Debug, Clone)]
+pub struct RateLimitPolicy {
+  pub general: RateLimit,
+  pub admin_auth: RateLimit,
+  pub admin_session: AdminSessionRateLimit,
+  pub expensive: RateLimit,
+}
+
+#[derive(Debug, Clone)]
 pub struct HttpConfig {
   pub allowed_hosts: Vec<String>,
-  pub allowed_origins: Vec<HeaderValue>,
+  pub trusted_proxy_ips: Vec<IpAddr>,
+  /// The exact, single frontend origin allowed to make credentialed (cookie)
+  /// cross-origin requests and required on browser-facing state-changing
+  /// requests. `None` in development falls back to same-origin-only checks.
+  pub frontend_origin: Option<HeaderValue>,
   pub request_timeout_secs: u64,
   pub max_body_bytes: usize,
+  pub rate_limits: RateLimitPolicy,
 }
 
 // Host patterns intentionally exclude ports, userinfo, paths and bare wildcards.
@@ -34,26 +62,54 @@ fn valid_host(host: &str) -> bool {
 }
 
 pub(crate) fn authority_host(authority: &Authority) -> Option<String> {
-  let host = authority.host().to_ascii_lowercase();
-  if !valid_host(&host)
+  let host = authority.host();
+  if !valid_host(host)
     || authority.as_str().contains('@')
-    || !authority
-      .as_str()
-      .to_ascii_lowercase()
-      .strip_prefix(&host)
-      .is_some_and(|tail| {
-        tail.is_empty()
-          || tail
-            .strip_prefix(':')
-            .is_some_and(|port| port.parse::<u16>().is_ok())
-      })
+    || !authority.as_str().strip_prefix(host).is_some_and(|tail| {
+      tail.is_empty()
+        || tail
+          .strip_prefix(':')
+          .is_some_and(|port| port.parse::<u16>().is_ok())
+    })
   {
     return None;
   }
-  Some(host)
+  Some(host.to_ascii_lowercase())
 }
 
 impl HttpConfig {
+  fn read_rate_limit(env: &Environment<'_>, tier: &str, default_burst: u32) -> Result<RateLimit> {
+    let burst_name = format!("RATE_LIMIT_{tier}_BURST");
+    let burst = NonZeroU32::new(env.parse_or(&burst_name, default_burst)?)
+      .ok_or_else(|| anyhow::anyhow!("{burst_name} must be positive"))?;
+    ensure!(burst.get() <= 100_000, "{burst_name} cannot exceed 100000");
+    let interval_name = format!("RATE_LIMIT_{tier}_REPLENISH");
+    let replenish = required_duration(env, &interval_name)?;
+    ensure!(
+      (1..=86_400).contains(&replenish.num_seconds()) && replenish.subsec_nanos() == 0,
+      "{interval_name} must be a positive whole number of seconds, up to one day"
+    );
+    Ok(RateLimit { burst, replenish })
+  }
+
+  fn read_rate_limit_policy(env: &Environment<'_>) -> Result<RateLimitPolicy> {
+    let general = Self::read_rate_limit(env, "GENERAL", 60)?;
+    let admin_auth = Self::read_rate_limit(env, "ADMIN_AUTH", 5)?;
+    let admin_session_ip = Self::read_rate_limit(env, "ADMIN_SESSION_IP", 30)?;
+    let admin_session_id = Self::read_rate_limit(env, "ADMIN_SESSION_ID", 15)?;
+    let expensive = Self::read_rate_limit(env, "EXPENSIVE", 5)?;
+
+    Ok(RateLimitPolicy {
+      general,
+      admin_auth,
+      admin_session: AdminSessionRateLimit {
+        ip: admin_session_ip,
+        session_id: admin_session_id,
+      },
+      expensive,
+    })
+  }
+
   pub(super) fn read(env: &Environment<'_>, production: bool) -> Result<Self> {
     let mut allowed_hosts = env.list("ALLOWED_HOSTS")?;
     ensure!(
@@ -73,25 +129,46 @@ impl HttpConfig {
         "ALLOWED_HOSTS must contain DNS names, IP addresses, or *.domain patterns without ports"
       );
     }
-    let mut allowed_origins = Vec::new();
-    for origin in env.list("CORS_ALLOW_ORIGINS")? {
-      let uri: axum::http::Uri = origin
-        .parse()
-        .map_err(|_| anyhow::anyhow!("Invalid CORS_ALLOW_ORIGINS"))?;
-      ensure!(
-        matches!(uri.scheme_str(), Some("http" | "https"))
-          && uri.authority().is_some()
-          && uri.authority().and_then(authority_host).is_some()
-          && uri.path() == "/"
-          && uri.query().is_none()
-          && !origin.ends_with('/'),
-        "CORS_ALLOW_ORIGINS must contain exact HTTP(S) origins without paths or trailing slashes"
-      );
-      allowed_origins.push(
-        HeaderValue::from_str(&origin)
-          .map_err(|_| anyhow::anyhow!("Invalid CORS_ALLOW_ORIGINS"))?,
-      );
-    }
+    let trusted_proxy_ips = env
+      .list("TRUSTED_PROXY_IPS")?
+      .into_iter()
+      .map(|ip| {
+        ip.parse::<IpAddr>()
+          .map(|ip| ip.to_canonical())
+          .map_err(|_| anyhow::anyhow!("TRUSTED_PROXY_IPS must contain IP addresses"))
+      })
+      .collect::<Result<Vec<_>>>()?;
+    let frontend_origin = match env
+      .optional("FRONTEND_ORIGIN")?
+      .filter(|origin| !origin.is_empty())
+    {
+      Some(origin) => {
+        let uri: axum::http::Uri = origin
+          .parse()
+          .map_err(|_| anyhow::anyhow!("Invalid FRONTEND_ORIGIN"))?;
+        ensure!(
+          matches!(uri.scheme_str(), Some("http" | "https"))
+            && uri.authority().is_some()
+            && uri.authority().and_then(authority_host).is_some()
+            && uri.path() == "/"
+            && uri.query().is_none()
+            && !origin.ends_with('/')
+            && !origin.contains('#'),
+          "FRONTEND_ORIGIN must be an exact HTTP(S) origin without paths or trailing slashes"
+        );
+        ensure!(
+          !production || uri.scheme_str() == Some("https"),
+          "FRONTEND_ORIGIN must use HTTPS in production"
+        );
+        Some(
+          HeaderValue::from_str(&origin).map_err(|_| anyhow::anyhow!("Invalid FRONTEND_ORIGIN"))?,
+        )
+      }
+      None => {
+        ensure!(!production, "FRONTEND_ORIGIN is required in production");
+        None
+      }
+    };
     let request_timeout_secs = env.parse_or("HTTP_REQUEST_TIMEOUT", 15)?;
     ensure!(
       (1..=25).contains(&request_timeout_secs),
@@ -102,11 +179,14 @@ impl HttpConfig {
       (1..=16 * 1024 * 1024).contains(&max_body_bytes),
       "HTTP_MAX_BODY_BYTES must be between 1 and 16777216 bytes"
     );
+    let rate_limits = Self::read_rate_limit_policy(env)?;
     Ok(Self {
       allowed_hosts,
-      allowed_origins,
+      trusted_proxy_ips,
+      frontend_origin,
       request_timeout_secs,
       max_body_bytes,
+      rate_limits,
     })
   }
 }

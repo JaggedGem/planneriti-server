@@ -3,9 +3,9 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc, Weekday};
 use super::{OverrideId, PeriodId};
 use crate::common::serde::time::minute_precision;
 use crate::domain::error::{DomainError, DomainResult};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SchedulePeriod {
   pub id: PeriodId,
 
@@ -30,7 +30,7 @@ impl SchedulePeriod {
   }
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverrideSource {
   Manual,
@@ -54,6 +54,16 @@ impl TryFrom<String> for OverrideSource {
   }
 }
 
+impl std::fmt::Display for OverrideSource {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::Import => "import",
+      Self::Manual => "manual",
+      Self::Ocr => "ocr",
+    })
+  }
+}
+
 pub struct DateOverride {
   pub id: OverrideId,
   pub date: NaiveDate,
@@ -61,6 +71,11 @@ pub struct DateOverride {
   pub reason: String,
   pub is_active: bool,
   pub source: OverrideSource,
+
+  pub replace_weekday: Option<String>,
+  pub recover_from_date: Option<NaiveDate>,
+  pub periods: Vec<SchedulePeriod>,
+  pub removals: Vec<PeriodId>,
 }
 
 impl DateOverride {
@@ -79,7 +94,23 @@ impl DateOverride {
       reason,
       is_active,
       source: source.try_into()?,
+      replace_weekday: None,
+      recover_from_date: None,
+      periods: Vec::new(),
+      removals: Vec::new(),
     })
+  }
+
+  pub fn with_recovery_source(mut self, weekday: Option<String>, date: Option<NaiveDate>) -> Self {
+    self.replace_weekday = weekday;
+    self.recover_from_date = date;
+    self
+  }
+
+  pub fn with_periods(mut self, periods: Vec<SchedulePeriod>, removals: Vec<PeriodId>) -> Self {
+    self.periods = periods;
+    self.removals = removals;
+    self
   }
 }
 
@@ -89,7 +120,7 @@ pub enum DayState {
   Normal,
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverrideMode {
   Replace,
@@ -110,6 +141,16 @@ impl TryFrom<String> for OverrideMode {
     } else {
       Err(DomainError::InvalidOverrideMode)
     }
+  }
+}
+
+impl std::fmt::Display for OverrideMode {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::Empty => "empty",
+      Self::Modify => "modify",
+      Self::Replace => "replace",
+    })
   }
 }
 
@@ -281,7 +322,7 @@ mod tests {
         "unknown".into(),
         String::new(),
         true,
-        "manual".into()
+        "manual".into(),
       ),
       Err(DomainError::InvalidOverrideMode)
     ));
@@ -292,7 +333,7 @@ mod tests {
         "modify".into(),
         String::new(),
         true,
-        "unknown".into()
+        "unknown".into(),
       ),
       Err(DomainError::InvalidOverrideSource)
     ));

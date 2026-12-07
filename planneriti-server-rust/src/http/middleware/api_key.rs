@@ -6,6 +6,7 @@ use axum::{
   middleware::{Next, from_fn_with_state},
   response::Response,
 };
+use secrecy::ExposeSecret;
 use subtle::ConstantTimeEq;
 
 use crate::{config::Config, error::AppError, http::AppState};
@@ -19,9 +20,9 @@ async fn require_api_key(
     .headers()
     .get("api-key")
     .and_then(|val| val.to_str().ok())
-    .ok_or(crate::error::AppError::Unauthorized)?;
+    .ok_or(AppError::Unauthorized)?;
 
-  let expected = config.security.api_key.as_bytes();
+  let expected = config.security.api_key.expose_secret().as_bytes();
 
   if request.headers().get_all("api-key").iter().count() == 1
     && provided.len() == expected.len()
@@ -29,7 +30,7 @@ async fn require_api_key(
   {
     Ok(next.run(request).await)
   } else {
-    Err(crate::error::AppError::Unauthorized)
+    Err(AppError::Unauthorized)
   }
 }
 

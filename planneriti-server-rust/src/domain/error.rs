@@ -1,3 +1,4 @@
+use std::num::TryFromIntError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -14,6 +15,9 @@ pub enum DomainError {
   #[error("The time parsed is invalid")]
   InvalidTimeFormat,
 
+  #[error("The recovery date must be different from the override date")]
+  SelfReferentialRecovery,
+
   #[error("The override mode parsed is invalid")]
   InvalidOverrideMode,
 
@@ -25,6 +29,18 @@ pub enum DomainError {
 
   #[error("The etag generated is invalid")]
   InvalidEtag,
+
+  #[error("The session id parsed is invalid")]
+  InvalidAdminSessionId,
+
+  #[error("The total rows number parsed is invalid")]
+  InvalidTotalNumber,
+
+  #[error("Failed to convert the number from a type to another")]
+  InvalidNumberConversion {
+    #[source]
+    source: TryFromIntError,
+  },
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

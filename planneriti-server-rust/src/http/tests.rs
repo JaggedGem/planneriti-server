@@ -50,15 +50,18 @@ fn request(method: &str, path: &str) -> axum::http::request::Builder {
 
 #[tokio::test]
 async fn declared_and_streamed_body_limits_return_json_with_cors_and_security_headers() {
-  let router = router(common::state().await);
+  // Exercise a configured limit above Axum's default 2 MiB extractor limit.
+  let limit = 3 * 1024 * 1024;
+  let (state, _pg) = common::state_with(|config| config.http.max_body_bytes = limit).await;
+  let router = router(state);
   let declared = request("POST", "/echo")
-    .header("content-length", "2048")
-    .body(Body::from(vec![b'x'; 2048]))
+    .header("content-length", limit + 1)
+    .body(Body::from(vec![b'x'; limit + 1]))
     .unwrap();
   let streamed = request("POST", "/echo")
     .body(Body::from_stream(futures_util::stream::iter([
-      Ok::<_, io::Error>(Bytes::from(vec![b'x'; 600])),
-      Ok(Bytes::from(vec![b'y'; 600])),
+      Ok::<_, io::Error>(Bytes::from(vec![b'x'; limit])),
+      Ok(Bytes::from_static(b"y")),
     ])))
     .unwrap();
   for req in [declared, streamed] {
@@ -78,21 +81,22 @@ async fn declared_and_streamed_body_limits_return_json_with_cors_and_security_he
   let response = router
     .oneshot(
       request("POST", "/echo")
-        .body(Body::from(vec![b'x'; 1024]))
+        .body(Body::from(vec![b'x'; limit]))
         .unwrap(),
     )
     .await
     .unwrap();
   assert_eq!(response.status(), StatusCode::OK);
   assert_eq!(
-    to_bytes(response.into_body(), 2048).await.unwrap().len(),
-    1024
+    to_bytes(response.into_body(), limit).await.unwrap().len(),
+    limit
   );
 }
 
 #[tokio::test]
 async fn stalled_body_reads_and_handlers_are_bounded() {
-  let router = router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = router(state);
   let stalled = request("POST", "/echo")
     .body(Body::from_stream(futures_util::stream::pending::<
       Result<Bytes, io::Error>,
@@ -120,7 +124,8 @@ async fn stalled_body_reads_and_handlers_are_bounded() {
 
 #[tokio::test]
 async fn gzip_negotiation_preserves_json_and_vary() {
-  let router = router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = router(state);
   let response = router
     .clone()
     .oneshot(
@@ -179,7 +184,8 @@ async fn logs_contain_request_context_without_query_credentials() {
   // A global subscriber avoids thread-local callsite-interest races with other
   // tests exercising these same middleware spans concurrently.
   tracing::subscriber::set_global_default(subscriber).unwrap();
-  let response = router(common::state().await)
+  let (state, _pg) = common::state().await;
+  let response = router(state)
     .oneshot(
       request("GET", "/large?token=secret-reset-token")
         .header("api-key", "secret-api-key")

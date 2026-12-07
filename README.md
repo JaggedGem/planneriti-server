@@ -1,6 +1,5 @@
-> Rust foundation hardening: see [configuration, tests and operations](docs/production-hardening.md)
-> and [migration progress](docs/migration-progress.md). The rewrite is still a foundation;
-> schedule/admin features return 501 until they are ported.
+> The Rust service is in `planneriti-server-rust/`. See the [Rust production guide](docs/production-hardening.md)
+> and [migration progress](docs/migration-progress.md). The sections below describe the Python service.
 
 # PlannerITI Server (FastAPI)
 

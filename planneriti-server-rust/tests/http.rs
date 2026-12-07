@@ -2,25 +2,30 @@ mod common;
 
 use axum::{
   body::{Body, to_bytes},
+  extract::ConnectInfo,
   http::{HeaderValue, Request, StatusCode},
   response::Response,
 };
 use chrono::{NaiveDate, Utc};
 use planneriti_server_rust::http::build_router;
 use planneriti_server_rust::{
-  db::Database, db::models::schedule::ScheduleSyncStateRow,
-  db::repositories::schedule_repository::ScheduleRepository,
-  domain::schedule::period::SchedulePeriod,
+  db::models::schedule::ScheduleSyncStateRow,
+  db::repositories::default_schedule::ScheduleRepository, domain::schedule::period::SchedulePeriod,
 };
 use pretty_assertions::assert_eq;
+use secrecy::ExposeSecret;
 use serde_json::{Value, json};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tower::ServiceExt;
+
+const TESTSERVER_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 3000);
 
 fn request(method: &str, path: &str) -> axum::http::request::Builder {
   Request::builder()
     .method(method)
     .uri(path)
     .header("host", "testserver")
+    .extension(ConnectInfo(TESTSERVER_ADDR))
 }
 
 async fn json_body(response: Response) -> Value {
@@ -37,7 +42,8 @@ fn assert_security(response: &Response) {
 
 #[tokio::test]
 async fn public_health_and_placeholder_contracts() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   let response = router
     .clone()
     .oneshot(request("GET", "/").body(Body::empty()).unwrap())
@@ -50,16 +56,6 @@ async fn public_health_and_placeholder_contracts() {
     json_body(response).await,
     json!({"message": "PlannerITI API v3.0.0"})
   );
-  for path in ["/admin"] {
-    let response = router
-      .clone()
-      .oneshot(request("GET", path).body(Body::empty()).unwrap())
-      .await
-      .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{path}");
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    assert_eq!(json_body(response).await["code"], "NOT_IMPLEMENTED");
-  }
   for path in ["/", "/api/keepalive"] {
     let response = router
       .clone()
@@ -90,7 +86,7 @@ async fn public_health_and_placeholder_contracts() {
 
 #[tokio::test]
 async fn api_key_cannot_be_omitted_forged_or_duplicated() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let key = state.config.security.api_key.clone();
   let router = build_router(state.clone());
   for value in [None, Some("wrong"), Some("")] {
@@ -111,7 +107,7 @@ async fn api_key_cannot_be_omitted_forged_or_duplicated() {
     assert_eq!(body["code"], "UNAUTHORIZED");
   }
   let mut req = request("GET", "/health")
-    .header("api-key", &key)
+    .header("api-key", key.expose_secret())
     .body(Body::empty())
     .unwrap();
   req
@@ -125,7 +121,7 @@ async fn api_key_cannot_be_omitted_forged_or_duplicated() {
     .clone()
     .oneshot(
       request("GET", "/health")
-        .header("api-key", &key)
+        .header("api-key", key.expose_secret())
         .body(Body::empty())
         .unwrap(),
     )
@@ -138,7 +134,7 @@ async fn api_key_cannot_be_omitted_forged_or_duplicated() {
   let response = router
     .oneshot(
       request("GET", "/health")
-        .header("api-key", key)
+        .header("api-key", key.expose_secret())
         .body(Body::empty())
         .unwrap(),
     )
@@ -150,7 +146,8 @@ async fn api_key_cannot_be_omitted_forged_or_duplicated() {
 
 #[tokio::test]
 async fn unknown_paths_and_methods_keep_http_semantics() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   for path in [
     "/missing",
     "/api/schedule/week-evil",
@@ -181,7 +178,8 @@ async fn unknown_paths_and_methods_keep_http_semantics() {
 
 #[tokio::test]
 async fn host_policy_checks_ports_wildcard_boundaries_and_ambiguous_headers() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   for host in [
     "TESTSERVER:8080",
     "localhost",
@@ -195,6 +193,7 @@ async fn host_policy_checks_ports_wildcard_boundaries_and_ambiguous_headers() {
         Request::builder()
           .uri("/")
           .header("host", host)
+          .extension(ConnectInfo(TESTSERVER_ADDR))
           .body(Body::empty())
           .unwrap(),
       )
@@ -213,7 +212,9 @@ async fn host_policy_checks_ports_wildcard_boundaries_and_ambiguous_headers() {
     Some("testserver:65536"),
     Some("testserver,evil.example"),
   ] {
-    let mut req = Request::builder().uri("/");
+    let mut req = Request::builder()
+      .uri("/")
+      .extension(ConnectInfo(TESTSERVER_ADDR));
     if let Some(host) = host {
       req = req.header("host", host);
     }
@@ -246,7 +247,8 @@ async fn host_policy_checks_ports_wildcard_boundaries_and_ambiguous_headers() {
 
 #[tokio::test]
 async fn cors_preflight_is_public_but_does_not_bypass_host_checks() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   for (origin, allowed) in [
     ("https://app.example.com", true),
     ("https://evil.example", false),
@@ -303,7 +305,8 @@ async fn cors_preflight_is_public_but_does_not_bypass_host_checks() {
 
 #[tokio::test]
 async fn request_ids_are_bounded_and_forwarded_proto_is_not_trusted() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   let response = router
     .clone()
     .oneshot(
@@ -330,7 +333,7 @@ async fn request_ids_are_bounded_and_forwarded_proto_is_not_trusted() {
       .unwrap();
     assert!(uuid::Uuid::parse_str(response.headers()["x-request-id"].to_str().unwrap()).is_ok());
   }
-  let mut state = common::state().await;
+  let (mut state, _pg) = common::state().await;
   std::sync::Arc::make_mut(&mut state.config).production = true;
   let response = build_router(state)
     .oneshot(request("GET", "/").body(Body::empty()).unwrap())
@@ -344,7 +347,7 @@ async fn request_ids_are_bounded_and_forwarded_proto_is_not_trusted() {
 
 #[tokio::test]
 async fn schedule_date_and_week_endpoints_apply_database_overrides() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   let now = Utc::now();
   state
     .database
@@ -372,9 +375,7 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
     .await
     .unwrap();
 
-  let planneriti_server_rust::db::Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   let override_id: i64 = sqlx::query_scalar(
     "INSERT INTO date_overrides (date, mode, reason, source, is_active)
      VALUES ('2026-03-18', 'modify', 'Exam period', 'manual', TRUE)
@@ -385,7 +386,7 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
   .unwrap();
   sqlx::query(
     "INSERT INTO date_override_periods (override_id, period_index, start_time, end_time)
-     VALUES (?, 0, '08:15', '09:35')",
+     VALUES ($1, 0, '08:15', '09:35')",
   )
   .bind(override_id)
   .execute(pool)
@@ -393,14 +394,14 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
   .unwrap();
   sqlx::query(
     "INSERT INTO date_override_removed_periods (override_id, period_index)
-     VALUES (?, 1)",
+     VALUES ($1, 1)",
   )
   .bind(override_id)
   .execute(pool)
   .await
   .unwrap();
 
-  let router = build_router(state);
+  let router = build_router(state.clone());
   let date_response = router
     .clone()
     .oneshot(
@@ -444,6 +445,13 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
     "public, max-age=120, stale-while-revalidate=300"
   );
 
+  // A write made outside the router must be visible after a previous read.
+  sqlx::query("UPDATE date_overrides SET mode = 'empty' WHERE id = $1")
+    .bind(override_id)
+    .execute(pool)
+    .await
+    .unwrap();
+
   let week_response = router
     .oneshot(
       request("GET", "/api/schedule?anchor_date=2026-03-18&week_offset=0")
@@ -465,6 +473,8 @@ async fn schedule_date_and_week_endpoints_apply_database_overrides() {
     NaiveDate::from_ymd_opt(2026, 3, 18).unwrap().to_string()
   );
   assert_eq!(week_body["days"][2]["override"]["reason"], "Exam period");
+  assert_eq!(week_body["days"][2]["override"]["mode"], "empty");
+  assert_eq!(week_body["days"][2]["periods"], serde_json::json!([]));
 }
 
 async fn seed_schedule(state: &planneriti_server_rust::http::AppState) {
@@ -498,7 +508,7 @@ async fn seed_schedule(state: &planneriti_server_rust::http::AppState) {
 
 #[tokio::test]
 async fn default_schedule_and_plain_dates_are_served_from_the_database() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   seed_schedule(&state).await;
   let router = build_router(state);
 
@@ -565,7 +575,7 @@ async fn default_schedule_and_plain_dates_are_served_from_the_database() {
 
 #[tokio::test]
 async fn default_schedule_conditional_get_returns_not_modified() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   seed_schedule(&state).await;
   let router = build_router(state);
 
@@ -584,7 +594,7 @@ async fn default_schedule_conditional_get_returns_not_modified() {
     "public, max-age=120, stale-while-revalidate=300"
   );
   let etag = initial.headers()["etag"].clone();
-  assert!(etag.to_str().unwrap().starts_with('"'));
+  assert!(etag.to_str().unwrap().starts_with("W/\""));
 
   let conditional = router
     .oneshot(
@@ -610,7 +620,7 @@ async fn default_schedule_conditional_get_returns_not_modified() {
 
 #[tokio::test]
 async fn week_offsets_move_from_the_containing_monday_and_reject_overflow() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   seed_schedule(&state).await;
   let router = build_router(state);
 
@@ -684,7 +694,8 @@ async fn week_offsets_move_from_the_containing_monday_and_reject_overflow() {
 
 #[tokio::test]
 async fn invalid_schedule_query_values_are_rejected() {
-  let router = build_router(common::state().await);
+  let (state, _pg) = common::state().await;
+  let router = build_router(state);
   for path in [
     "/api/schedule?date=not-a-date",
     "/api/schedule?anchor_date=not-a-date",
@@ -697,16 +708,15 @@ async fn invalid_schedule_query_values_are_rejected() {
       .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
     assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
+    assert_eq!(json_body(response).await["code"], "BAD_REQUEST", "{path}");
   }
 }
 
 #[tokio::test]
 async fn week_defaults_to_today_and_inactive_overrides_are_ignored() {
-  let state = common::state().await;
+  let (state, _pg) = common::state().await;
   seed_schedule(&state).await;
-  let Database::SQLite(pool) = &state.database else {
-    unreachable!()
-  };
+  let pool = &state.database.0;
   sqlx::query(
     "INSERT INTO date_overrides (date, mode, reason, source, is_active)
      VALUES ('2026-03-19', 'empty', 'Disabled', 'manual', FALSE)",
@@ -742,4 +752,87 @@ async fn week_defaults_to_today_and_inactive_overrides_are_ignored() {
   let body = json_body(inactive).await;
   assert!(body["override"].is_null());
   assert_eq!(body["periods"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn public_and_protected_routes_use_independent_per_ip_quotas() {
+  let (state, _pg) = common::state_with(|config| {
+    for policy in [
+      &mut config.http.rate_limits.general,
+      &mut config.http.rate_limits.expensive,
+    ] {
+      policy.burst = 1.try_into().unwrap();
+      policy.replenish = chrono::Duration::minutes(5);
+    }
+  })
+  .await;
+  let key = state.config.security.api_key.clone();
+  let router = build_router(state);
+
+  for (path, accepted) in [("/", StatusCode::OK), ("/health", StatusCode::OK)] {
+    for (peer, forwarded, status) in [
+      ("127.0.0.1:3000", "198.51.100.1", accepted),
+      (
+        "127.0.0.1:3001",
+        "198.51.100.2",
+        StatusCode::TOO_MANY_REQUESTS,
+      ),
+      ("127.0.0.2:3000", "198.51.100.1", accepted),
+    ] {
+      let peer = peer.parse::<SocketAddr>().unwrap();
+      let response = router
+        .clone()
+        .oneshot(
+          request("GET", path)
+            .extension(ConnectInfo(peer))
+            .header("x-forwarded-for", forwarded)
+            .header("api-key", key.expose_secret())
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+      assert_eq!(response.status(), status, "{path} from {peer}");
+      if status == StatusCode::TOO_MANY_REQUESTS {
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let retry_after = response.headers()["retry-after"]
+          .to_str()
+          .unwrap()
+          .parse::<u64>()
+          .unwrap();
+        assert!((1..=300).contains(&retry_after));
+      }
+    }
+  }
+}
+
+#[tokio::test]
+async fn closed_database_returns_unavailable_only_from_readiness_route() {
+  let (state, _pg) = common::state().await;
+  let key = state.config.security.api_key.clone();
+  state.database.close().await;
+  let router = build_router(state);
+  let health = router
+    .clone()
+    .oneshot(
+      request("GET", "/health")
+        .header("api-key", key.expose_secret())
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(health.status(), StatusCode::SERVICE_UNAVAILABLE);
+  assert_eq!(health.headers()["cache-control"], "no-store");
+  assert_eq!(json_body(health).await["code"], "DATABASE_UNAVAILABLE");
+
+  let keepalive = router
+    .oneshot(
+      request("HEAD", "/api/keepalive")
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(keepalive.status(), StatusCode::OK);
 }

@@ -51,6 +51,9 @@ pub enum DatabaseError {
 
   #[error("Failed to convert database rows into domain representations")]
   Domain(#[from] DomainError),
+
+  #[error("Failed to create a override because an override for that date already exists")]
+  DateOverrideAlreadyExists,
 }
 
 impl From<SqlxError> for DatabaseError {
@@ -65,9 +68,9 @@ impl From<SqlxError> for DatabaseError {
       }
 
       SqlxError::Database(db_error) => {
-        // PostgreSQL query cancellation (including statement_timeout), and
-        // SQLite busy/locked errors, are temporary resource failures.
-        if matches!(db_error.code().as_deref(), Some("57014" | "5" | "6")) {
+        // PostgreSQL query cancellation (including statement_timeout) is a
+        // temporary resource failure.
+        if matches!(db_error.code().as_deref(), Some("57014")) {
           return Self::Timeout { source: error };
         }
 
@@ -193,13 +196,11 @@ mod tests {
   }
 
   #[test]
-  fn treats_temporary_database_codes_as_timeouts() {
-    for code in ["57014", "5", "6"] {
-      assert!(
-        matches!(database_error(code), DatabaseError::Timeout { .. }),
-        "{code}"
-      );
-    }
+  fn treats_query_cancellation_as_timeout() {
+    assert!(matches!(
+      database_error("57014"),
+      DatabaseError::Timeout { .. }
+    ));
   }
 
   #[test]

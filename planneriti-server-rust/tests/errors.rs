@@ -211,9 +211,9 @@ async fn remaining_error_variants_map_to_the_public_contract() {
       AppError::ScheduleService(ScheduleServiceError::Database(DatabaseError::Query {
         source: sqlx::Error::RowNotFound,
       })),
-      StatusCode::BAD_GATEWAY,
-      "DATABASE_UNAVAILABLE",
-      "An error occurred while trying to get the default schedule from the database",
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "INTERNAL_ERROR",
+      "An unexpected error occurred",
     ),
     (
       AppError::ScheduleService(ScheduleServiceError::Ceiti(CeitiError::RequestFailed {
@@ -245,5 +245,79 @@ async fn remaining_error_variants_map_to_the_public_contract() {
     assert_eq!(body["code"], code);
     assert_eq!(body["detail"], detail);
     assert_eq!(body["message"], detail);
+  }
+}
+
+#[tokio::test]
+async fn date_override_errors_return_stable_codes_and_redact_internal_details() {
+  use planneriti_server_rust::services::schedule::error::DateOverrideServiceError;
+
+  for (error, status, code) in [
+    (
+      AppError::from(DatabaseError::DateOverrideAlreadyExists),
+      StatusCode::CONFLICT,
+      "DATE_OVERRIDE_ALREADY_EXISTS",
+    ),
+    (
+      AppError::from(DateOverrideServiceError::from(
+        DatabaseError::DateOverrideAlreadyExists,
+      )),
+      StatusCode::CONFLICT,
+      "DATE_OVERRIDE_ALREADY_EXISTS",
+    ),
+    (
+      AppError::from(DateOverrideServiceError::from(DatabaseError::from(
+        sqlx::Error::Io(io_error()),
+      ))),
+      StatusCode::SERVICE_UNAVAILABLE,
+      "DATABASE_UNAVAILABLE",
+    ),
+    (
+      AppError::from(DateOverrideServiceError::from(DatabaseError::Domain(
+        DomainError::InvalidPeriodNumber,
+      ))),
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "INTERNAL_ERROR",
+    ),
+  ] {
+    let response = error.into_response();
+    assert_eq!(response.status(), status);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("secret-password"));
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["code"], code);
+    assert_eq!(body["detail"], body["message"]);
+  }
+}
+
+#[tokio::test]
+async fn admin_auth_errors_keep_database_failures_and_private_sources_out_of_responses() {
+  use planneriti_server_rust::services::admin::error::AdminAuthServiceError;
+
+  for (error, status, code) in [
+    (
+      AdminAuthServiceError::from(DatabaseError::from(sqlx::Error::Io(io_error()))),
+      StatusCode::SERVICE_UNAVAILABLE,
+      "DATABASE_UNAVAILABLE",
+    ),
+    (
+      AdminAuthServiceError::from(DomainError::InvalidPeriodNumber),
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "INTERNAL_ERROR",
+    ),
+    (
+      AdminAuthServiceError::PasswordChecksBusy,
+      StatusCode::SERVICE_UNAVAILABLE,
+      "SERVICE_UNAVAILABLE",
+    ),
+  ] {
+    let response = AppError::from(error).into_response();
+    assert_eq!(response.status(), status);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("secret-password"));
+    assert_eq!(
+      serde_json::from_slice::<Value>(&bytes).unwrap()["code"],
+      code
+    );
   }
 }

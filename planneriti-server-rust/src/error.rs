@@ -4,14 +4,17 @@ use crate::{
   db::{ConstraintKind, DatabaseError},
   domain::error::DomainError,
   integrations::ceiti::error::CeitiError,
-  services::schedule::ScheduleServiceError,
+  services::{
+    admin::error::AdminAuthServiceError,
+    schedule::{ScheduleServiceError, error::DateOverrideServiceError},
+  },
 };
 use axum::{
   Json,
-  http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
+  http::{HeaderMap, HeaderValue, StatusCode, header::SET_COOKIE},
   response::{IntoResponse, Response},
 };
-use axum_extra::headers::HeaderMapExt;
+use axum_extra::{extract::cookie::Cookie, headers::HeaderMapExt};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -35,6 +38,7 @@ fn format_error_chain(error: &dyn StdError) -> String {
 pub enum ErrorCode {
   MethodNotAllowed,
   InvalidHost,
+  InvalidOrigin,
   PayloadTooLarge,
   RequestTimeout,
   NotImplemented,
@@ -48,7 +52,16 @@ pub enum ErrorCode {
   Forbidden,
   Conflict,
   InternalError,
+  ServiceUnavailable,
   UpstreamError,
+  DateOverrideAlreadyExists,
+  EmptyUpdate,
+
+  // Body related
+  InvalidStructure,
+  InvalidJson,
+  UnsupportedMediaType,
+  Unreadable,
 
   // Database
   DatabaseUnavailable,
@@ -78,6 +91,8 @@ pub enum AppError {
   MethodNotAllowed,
   #[error("Invalid host header")]
   InvalidHost,
+  #[error("Cross-origin request blocked")]
+  InvalidOrigin,
   #[error("Request body too large")]
   PayloadTooLarge,
   #[error("Request timed out")]
@@ -103,6 +118,15 @@ pub enum AppError {
   #[error("Unauthorized")]
   Unauthorized,
 
+  #[error("HTTP request limit reached")]
+  HttpBusy,
+
+  #[error("Password verification is busy")]
+  AdminLoginBusy,
+
+  #[error("Admin authentication required")]
+  AdminSessionRequired,
+
   #[error("Forbidden")]
   Forbidden,
 
@@ -126,6 +150,46 @@ pub enum AppError {
 
   #[error("Failed to retrieve the default schedule")]
   ScheduleService(#[from] ScheduleServiceError),
+
+  #[error("Failed to retrieve the overrides")]
+  DateOverrideService(#[from] DateOverrideServiceError),
+
+  #[error(transparent)]
+  RequestBody(#[from] RequestBodyError),
+}
+
+#[derive(Debug, Error)]
+pub enum RequestBodyError {
+  #[error("The request body does not match the expected structure")]
+  InvalidStructure,
+
+  #[error("The request body contains invalid JSON")]
+  InvalidJson,
+
+  #[error("The request content type is not supported")]
+  UnsupportedMediaType,
+
+  #[error("The request body could not be read")]
+  Unreadable,
+}
+
+impl RequestBodyError {
+  fn response_parts(self) -> (StatusCode, ErrorCode, String) {
+    let (status, code) = match self {
+      Self::InvalidStructure => (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorCode::InvalidStructure,
+      ),
+      Self::InvalidJson => (StatusCode::BAD_REQUEST, ErrorCode::InvalidJson),
+      Self::UnsupportedMediaType => (
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ErrorCode::UnsupportedMediaType,
+      ),
+      Self::Unreadable => (StatusCode::BAD_REQUEST, ErrorCode::Unreadable),
+    };
+
+    (status, code, self.to_string())
+  }
 }
 
 impl AppError {
@@ -177,10 +241,25 @@ impl AppError {
         ErrorCode::InvalidHost,
         "Invalid host header".into(),
       ),
+      Self::InvalidOrigin => (
+        StatusCode::FORBIDDEN,
+        ErrorCode::InvalidOrigin,
+        "Cross-origin request blocked".into(),
+      ),
       Self::PayloadTooLarge => (
         StatusCode::PAYLOAD_TOO_LARGE,
         ErrorCode::PayloadTooLarge,
         "Request body too large".into(),
+      ),
+      Self::HttpBusy => (
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::ServiceUnavailable,
+        "The server is busy. Try again shortly.".to_owned(),
+      ),
+      Self::AdminLoginBusy => (
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::ServiceUnavailable,
+        "Password verification is busy. Try again shortly.".to_owned(),
       ),
       Self::RequestTimeout => (
         StatusCode::REQUEST_TIMEOUT,
@@ -229,6 +308,12 @@ impl AppError {
         "Invalid or missing API key".to_owned(),
       ),
 
+      Self::AdminSessionRequired => (
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::Unauthorized,
+        "Admin authentication required".to_owned(),
+      ),
+
       Self::Forbidden => (
         StatusCode::FORBIDDEN,
         ErrorCode::Forbidden,
@@ -240,8 +325,7 @@ impl AppError {
       Self::Internal { context, source } => {
         tracing::error!(
           error.context = context,
-          error.source = %source,
-          error.source_debug = ?source,
+          error.chain = %format_error_chain(source.as_ref()),
           "Internal application error"
         );
 
@@ -253,12 +337,14 @@ impl AppError {
       }
 
       Self::Database(error) => {
-        tracing::error!(
-          error.kind = %error,
-          error.debug = ?error,
-          error.chain = %format_error_chain(&error),
-          "Database operation failed",
-        );
+        use std::error::Error;
+        let sqlstate = error
+          .source()
+          .and_then(|source| source.downcast_ref::<sqlx::Error>())
+          .and_then(sqlx::Error::as_database_error)
+          .and_then(sqlx::error::DatabaseError::code);
+        // PostgreSQL diagnostics can contain values from failed statements.
+        tracing::warn!(error.kind = %error, error.sqlstate = sqlstate.as_deref(), "Database operation failed");
 
         match error {
           DatabaseError::Timeout { .. } => (
@@ -284,6 +370,7 @@ impl AppError {
 
           DatabaseError::Constraint { .. }
           | DatabaseError::Query { .. }
+          | DatabaseError::Domain(_)
           | DatabaseError::InvalidConfiguration => (
             StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::InternalError,
@@ -296,10 +383,10 @@ impl AppError {
             "An upstream dependency didn't return the expected data".to_owned(),
           ),
 
-          DatabaseError::Domain(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ErrorCode::InternalError,
-            "An unexpected error occurred".to_owned(),
+          DatabaseError::DateOverrideAlreadyExists => (
+            StatusCode::CONFLICT,
+            ErrorCode::DateOverrideAlreadyExists,
+            "A date override already exists for the specified date.".to_string(),
           ),
         }
       }
@@ -307,19 +394,20 @@ impl AppError {
       Self::CeitiApi(error) => {
         tracing::error!(
           error.kind = %error,
-          error.debug = ?error,
-          error.chain = %format_error_chain(&error),
           "CEITI API operation failed"
         );
 
         match error {
-          CeitiError::InvalidJson { .. } => (
+          CeitiError::InvalidJson { .. }
+          | CeitiError::EmptySchedule
+          | CeitiError::BodyTooLarge
+          | CeitiError::UnexpectedStatus(_) => (
             StatusCode::BAD_GATEWAY,
             ErrorCode::UpstreamError,
             "Received an invalid or unreadable response from an upstream dependency".to_owned(),
           ),
 
-          CeitiError::RequestFailed { .. } => (
+          CeitiError::RequestFailed { .. } | CeitiError::RefreshDeferred => (
             StatusCode::BAD_GATEWAY,
             ErrorCode::UpstreamError,
             "Failed to connect to an upstream dependency".to_owned(),
@@ -327,35 +415,31 @@ impl AppError {
         }
       }
 
-      Self::ScheduleService(error) => {
-        tracing::error!(
-          error.kind = %error,
-          error.debug = ?error,
-          error.chain = %format_error_chain(&error),
-          "Schedule service operation failed"
-        );
+      Self::ScheduleService(error) => match error {
+        ScheduleServiceError::Database(source) => Self::Database(source).response_parts(),
+        ScheduleServiceError::Ceiti(source) => Self::CeitiApi(source).response_parts(),
+        ScheduleServiceError::Domain(source) => Self::from(source).response_parts(),
+      },
 
-        match error {
-          ScheduleServiceError::Database { .. } => (
-            StatusCode::BAD_GATEWAY,
-            ErrorCode::DatabaseUnavailable,
-            "An error occurred while trying to get the default schedule from the database"
-              .to_owned(),
-          ),
-
-          ScheduleServiceError::Ceiti { .. } => (
-            StatusCode::BAD_GATEWAY,
-            ErrorCode::UpstreamError,
-            "Failed to connect to an upstream dependency".to_owned(),
-          ),
-
-          ScheduleServiceError::Domain { .. } => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ErrorCode::InternalError,
-            "An unexpected error occurred".to_owned(),
-          ),
+      Self::DateOverrideService(error) => match error {
+        DateOverrideServiceError::Database(source) => Self::Database(source).response_parts(),
+        DateOverrideServiceError::Domain(DomainError::SelfReferentialRecovery) => {
+          Self::validation(DomainError::SelfReferentialRecovery.to_string()).response_parts()
         }
-      }
+        DateOverrideServiceError::Domain(source) => Self::from(source).response_parts(),
+        DateOverrideServiceError::NotFound(..) => (
+          StatusCode::NOT_FOUND,
+          ErrorCode::ResourceNotFound,
+          error.to_string(),
+        ),
+        DateOverrideServiceError::EmptyUpdate => (
+          StatusCode::BAD_REQUEST,
+          ErrorCode::EmptyUpdate,
+          error.to_string(),
+        ),
+      },
+
+      Self::RequestBody(error) => error.response_parts(),
     }
   }
 }
@@ -382,6 +466,25 @@ impl From<DomainError> for AppError {
   }
 }
 
+impl From<AdminAuthServiceError> for AppError {
+  fn from(value: AdminAuthServiceError) -> Self {
+    match value {
+      AdminAuthServiceError::Database(source) => source.into(),
+      AdminAuthServiceError::Domain(source) => source.into(),
+      AdminAuthServiceError::InvalidCredentials => Self::InvalidCredentials,
+      AdminAuthServiceError::InvalidToken => Self::AdminSessionRequired,
+      AdminAuthServiceError::PasswordChecksBusy => Self::AdminLoginBusy,
+      AdminAuthServiceError::PasswordCheckFailed(source) => {
+        Self::internal("Password verification task failed", source)
+      }
+      AdminAuthServiceError::TokenGeneration(source) => Self::Internal {
+        context: "Failed to generate an admin session token",
+        source: source.into(),
+      },
+    }
+  }
+}
+
 pub struct AppResponse<T> {
   pub status: StatusCode,
   pub headers: HeaderMap,
@@ -405,11 +508,6 @@ impl<T> AppResponse<T> {
     }
   }
 
-  pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-    self.headers.insert(name, value);
-    self
-  }
-
   pub fn with_headers(mut self, headers: HeaderMap) -> Self {
     self.headers = headers;
     self
@@ -427,19 +525,28 @@ impl<T> AppResponse<T> {
     self.headers.typed_insert(header);
     self
   }
+
+  pub fn with_cookie(mut self, cookie: Cookie<'static>) -> Result<Self, AppError> {
+    let cookie =
+      HeaderValue::from_str(&cookie.to_string()).map_err(|source| AppError::Internal {
+        context: "Failed to serialize the cookie into a valid header",
+        source: source.into(),
+      })?;
+
+    self.headers.append(SET_COOKIE, cookie);
+
+    Ok(self)
+  }
 }
 
 impl<T: IntoResponse> IntoResponse for AppResponse<T> {
   fn into_response(self) -> Response {
-    let mut response = match self.body {
-      Some(body) => (self.status, self.headers.clone(), body).into_response(),
-      None => (self.status, self.headers.clone()).into_response(),
-    };
-
-    *response.status_mut() = self.status;
-    response.headers_mut().extend(self.headers);
-
-    response
+    // The tuple form inserts the headers once; appending them again would
+    // duplicate multi-valued headers such as Set-Cookie.
+    match self.body {
+      Some(body) => (self.status, self.headers, body).into_response(),
+      None => (self.status, self.headers).into_response(),
+    }
   }
 }
 
@@ -451,6 +558,7 @@ mod tests {
   use pretty_assertions::assert_eq;
 
   use super::*;
+  use axum::http::HeaderName;
 
   #[test]
   fn not_found_maps_to_404() {
@@ -483,12 +591,12 @@ mod tests {
       HeaderName::from_static("x-existing"),
       HeaderValue::from_static("present"),
     );
+    headers.insert(
+      HeaderName::from_static("x-custom"),
+      HeaderValue::from_static("value"),
+    );
     let response = AppResponse::new(StatusCode::CREATED, "hello")
       .with_headers(headers)
-      .with_header(
-        HeaderName::from_static("x-custom"),
-        HeaderValue::from_static("value"),
-      )
       .map(|body| format!("{body}!"))
       .into_response();
 

@@ -1,7 +1,9 @@
 use thiserror::Error;
 
 use crate::{
-  db::DatabaseError, domain::error::DomainError, integrations::ceiti::error::CeitiError,
+  db::DatabaseError,
+  domain::{error::DomainError, schedule::OverrideId},
+  integrations::ceiti::error::CeitiError,
 };
 
 #[derive(Debug, Error)]
@@ -17,6 +19,32 @@ pub enum ScheduleServiceError {
 }
 
 impl From<DatabaseError> for ScheduleServiceError {
+  fn from(error: DatabaseError) -> Self {
+    match error {
+      DatabaseError::Domain(error) => Self::Domain(error),
+      error => Self::Database(error),
+    }
+  }
+}
+
+pub type DateOverrideServiceResult<T> = Result<T, DateOverrideServiceError>;
+
+#[derive(Debug, Error)]
+pub enum DateOverrideServiceError {
+  #[error("Database operation failed")]
+  Database(DatabaseError),
+
+  #[error("Response to domain conversion failed")]
+  Domain(#[from] DomainError),
+
+  #[error("The requested override id was not found")]
+  NotFound(OverrideId),
+
+  #[error("At least one field must be provided for updating.")]
+  EmptyUpdate,
+}
+
+impl From<DatabaseError> for DateOverrideServiceError {
   fn from(error: DatabaseError) -> Self {
     match error {
       DatabaseError::Domain(error) => Self::Domain(error),

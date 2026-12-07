@@ -1,0 +1,3 @@
+allowBuilds:
+  # Tesseract ships prebuilt assets. Its postinstall script prints a funding message.
+  tesseract.js: false
