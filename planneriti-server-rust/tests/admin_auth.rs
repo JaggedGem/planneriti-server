@@ -129,7 +129,7 @@ async fn logout_revokes_the_session_everywhere() {
   let revoked: i64 = sqlx::query_scalar(
     "SELECT count(*) FROM admin_sessions WHERE id = $1 AND revoked_at IS NOT NULL",
   )
-  .bind(login.session.id.to_string())
+  .bind(login.session.id.0.to_string())
   .fetch_one(pool)
   .await
   .unwrap();

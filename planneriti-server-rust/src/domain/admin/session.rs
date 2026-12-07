@@ -3,9 +3,12 @@ use secrecy::SecretString;
 use serde::Serialize;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub struct AdminId(pub Uuid);
+
 #[derive(Serialize, Clone, Debug)]
 pub struct AdminSession {
-  pub id: Uuid,
+  pub id: AdminId,
   pub username: String,
 
   #[serde(skip_serializing)]
@@ -15,7 +18,7 @@ pub struct AdminSession {
 }
 
 pub struct NewAdminSession {
-  pub id: Uuid,
+  pub id: AdminId,
   pub username: String,
   pub token_hash: SecretString,
   pub created_at: DateTime<Utc>,
@@ -35,7 +38,7 @@ mod tests {
 
   fn session() -> AdminSession {
     AdminSession {
-      id: Uuid::nil(),
+      id: AdminId(Uuid::nil()),
       username: "admin".into(),
       token_hash: "super-secret-token-hash".into(),
       created_at: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),

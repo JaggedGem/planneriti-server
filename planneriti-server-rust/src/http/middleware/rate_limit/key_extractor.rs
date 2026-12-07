@@ -67,7 +67,7 @@ impl KeyExtractor for AdminSessionRateLimitKeyExtractor {
       .get::<AdminSession>()
       .ok_or_else(|| ExtractionError::Other(Box::new(RateLimitError::MissingAdminSession)))?;
 
-    Ok(KeyOutcome::new(AdminSessionRateLimitKey(session.id)))
+    Ok(KeyOutcome::new(AdminSessionRateLimitKey(session.id.0)))
   }
 }
 
@@ -75,6 +75,8 @@ impl KeyExtractor for AdminSessionRateLimitKeyExtractor {
 mod tests {
   use axum::http::Request;
   use chrono::Utc;
+
+  use crate::domain::admin::session::AdminId;
 
   use super::*;
 
@@ -126,7 +128,7 @@ mod tests {
     let id = Uuid::new_v4();
     let now = Utc::now();
     parts.extensions.insert(AdminSession {
-      id,
+      id: AdminId(id),
       username: "admin".into(),
       token_hash: "test-token-hash".into(),
       created_at: now,

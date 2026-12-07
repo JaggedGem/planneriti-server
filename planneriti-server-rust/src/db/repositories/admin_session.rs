@@ -9,7 +9,7 @@ use crate::{
     models::admin_session::{AdminSessionRow, AdminSessionTruncatedRow, ExpiredAdminSessionRow},
   },
   domain::{
-    admin::session::{AdminSession, NewAdminSession},
+    admin::session::{AdminId, AdminSession, NewAdminSession},
     error::DomainError,
   },
 };
@@ -143,7 +143,7 @@ impl AdminSessionRepository for Database {
 
     insert_query
       .separated(", ")
-      .push_bind(session.id.to_string())
+      .push_bind(session.id.0.to_string())
       .push_bind(session.username)
       .push_bind(session.token_hash.expose_secret())
       .push_bind(session.created_at)
@@ -312,7 +312,7 @@ impl AdminSessionRepository for Database {
     }
 
     Ok(Some(AdminSession {
-      id,
+      id: AdminId(id),
       username: row.username,
       token_hash: row.token_hash.into(),
       created_at: row.created_at,

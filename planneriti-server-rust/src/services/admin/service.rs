@@ -14,7 +14,7 @@ use crate::{
   },
   domain::admin::{
     credentials::AdminCredentials,
-    session::{AdminLoginResult, AdminSession, NewAdminSession},
+    session::{AdminId, AdminLoginResult, AdminSession, NewAdminSession},
   },
   services::admin::{
     credentials::{AdminCredentialsVerifier, MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES},
@@ -104,7 +104,7 @@ impl AdminAuthService {
     let token_hash: SecretString = Self::hash_token(&token).into();
     let now = Utc::now();
     let session = AdminSession {
-      id: Uuid::new_v4(),
+      id: AdminId(Uuid::new_v4()),
       username,
       token_hash: token_hash.clone(),
       created_at: now,

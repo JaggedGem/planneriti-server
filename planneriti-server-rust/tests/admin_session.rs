@@ -7,7 +7,7 @@ use planneriti_server_rust::{
     Database,
     repositories::admin_session::{AdminSessionRepository, SessionPolicy},
   },
-  domain::admin::session::NewAdminSession,
+  domain::admin::session::{AdminId, NewAdminSession},
 };
 use pretty_assertions::assert_eq;
 use secrecy::{ExposeSecret, SecretString};
@@ -37,7 +37,7 @@ fn new_session(
   last_used_at: DateTime<Utc>,
 ) -> NewAdminSession {
   NewAdminSession {
-    id: Uuid::new_v4(),
+    id: AdminId(Uuid::new_v4()),
     username: username.into(),
     token_hash: token_hash.into(),
     created_at,
@@ -59,7 +59,7 @@ async fn create_persists_the_provided_session_id() {
     .unwrap()
     .unwrap();
   assert_eq!(found.id, id);
-  assert_ne!(found.id, Uuid::nil());
+  assert_ne!(found.id, AdminId(Uuid::nil()));
   assert_eq!(found.username, "alice");
   assert_eq!(found.token_hash.expose_secret(), "token-a");
   assert_eq!(found.created_at, now);
@@ -93,7 +93,7 @@ async fn revoked_session_is_not_valid() {
     .unwrap()
     .id;
 
-  database.revoke(id).await.unwrap();
+  database.revoke(id.0).await.unwrap();
 
   let found = database
     .find_valid(&SecretString::from("token-a".to_string()), &policy())
@@ -118,8 +118,8 @@ async fn revoke_only_marks_non_revoked_sessions() {
     .unwrap()
     .id;
 
-  database.revoke(id).await.unwrap();
-  database.revoke(id).await.unwrap();
+  database.revoke(id.0).await.unwrap();
+  database.revoke(id.0).await.unwrap();
 
   let found = database
     .find_valid(&SecretString::from("token-a".to_string()), &policy())
@@ -287,14 +287,14 @@ async fn delete_expired_removes_only_revoked_sessions_past_retention() {
       .unwrap()
       .id;
     ids.push(id);
-    database.revoke(id).await.unwrap();
+    database.revoke(id.0).await.unwrap();
   }
 
   let pool = &database.0;
   for id in &ids[..2] {
     sqlx::query("UPDATE admin_sessions SET revoked_at = $1 WHERE id = $2")
       .bind(old_revoked)
-      .bind(id.to_string())
+      .bind(id.0.to_string())
       .execute(pool)
       .await
       .unwrap();
