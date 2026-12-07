@@ -22,22 +22,6 @@ jobs:
     defaults:
       run:
         working-directory: planneriti-server-rust
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: planneriti_test
-          POSTGRES_PASSWORD: disposable-test-password
-          POSTGRES_DB: planneriti_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U planneriti_test -d planneriti_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      TEST_POSTGRES_PORT: '5432'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,6 +34,15 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Install PostgreSQL binaries for pgtemp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+          pg_bin=$(find /usr/lib/postgresql -mindepth 3 -maxdepth 3 -type f -name initdb -printf '%h\n' | sort -V | tail -n 1)
+          test -x "$pg_bin/initdb"
+          test -x "$pg_bin/postgres"
+          test -x "$pg_bin/createdb"
+          printf '%s\n' "$pg_bin" >> "$GITHUB_PATH"
       - name: Unit, HTTP, SQLite, PostgreSQL, startup and shutdown tests
         run: cargo test --locked -- --include-ignored
       - name: Release build
