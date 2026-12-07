@@ -9,6 +9,10 @@
       "path": "planneriti-server-rust",
     },
     {
+      "name": "Admin Frontend",
+      "path": "planneriti-admin",
+    },
+    {
       "name": "Root folder",
       "path": ".",
     },
