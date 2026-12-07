@@ -1,0 +1,95 @@
+[database.pool]
+min_connections = 0
+max_connections = 5
+acquire_timeout_secs = 5
+idle_timeout_secs = 300
+max_lifetime_secs = 1800
+statement_timeout_secs = 10
+
+[http]
+request_timeout_secs = 15
+max_body_bytes = 1048576
+# Set allowed_hosts and frontend_origin for production.
+allowed_hosts = []
+trusted_proxy_ips = []
+# frontend_origin = "https://admin.example.com"
+
+[http.rate_limits.general]
+burst = 60
+replenish = "12s"
+
+[http.rate_limits.admin_auth]
+burst = 5
+replenish = "12s"
+
+[http.rate_limits.admin_session.ip]
+burst = 30
+replenish = "2s"
+
+[http.rate_limits.admin_session.session_id]
+burst = 15
+replenish = "4s"
+
+[http.rate_limits.expensive]
+burst = 5
+replenish = "12s"
+
+[admin]
+session_cleanup_retry_interval = "5m"
+
+[admin.session]
+idle_timeout = "7d"
+max_lifetime = "30d"
+retention = "7d"
+last_used_update_interval = "3m"
+max_active_sessions = 3
+
+[schedule]
+cache_expiry_ms = 300000
+
+[quorum]
+enabled = true
+automatic_publication = false
+evaluation_interval = "5m"
+
+[quorum.consensus]
+min_duration = "30m"
+max_duration = "24h"
+min_contributors = 5
+min_winning_votes = 5
+min_established_supporters = 2
+min_agreement_bps = 7500
+retry_delay = "1h"
+
+[quorum.publication]
+revalidation_interval = "24h"
+stale_after = "7d"
+
+[quorum.contributors]
+initial_reputation = 10
+max_reputation = 100
+established_min_reputation = 20
+established_min_age = "7d"
+established_min_accepted_rounds = 3
+
+[quorum.reputation]
+agreement_reward = 2
+disagreement_penalty = 0
+malicious_submission_penalty = 30
+reward_cooldown = "24h"
+
+[quorum.reputation.voting_weights]
+restricted = 0
+new = 1
+established = 2
+trusted = 3
+highly_trusted = 4
+
+[quorum.challenges]
+ttl = "2m"
+capacity = 10000
+
+[quorum.security]
+request_clock_tolerance = "5m"
+max_observation_bytes = 262144
+attestation_required_for_established = true

@@ -22,6 +22,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+serde_path_to_error = "0.1"
 sqlx = { version = "0.9.0", default-features = false, features = [
   "postgres",
   "migrate",
@@ -46,6 +47,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 axum-governor = "2.1.2"
+toml = "1.2.3"
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }

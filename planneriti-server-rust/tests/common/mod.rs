@@ -191,6 +191,7 @@ pub fn config() -> Config {
       },
     },
     schedule_expiry_ms: 5 * 60 * 1000,
+    quorum: Default::default(),
     admin: AdminConfig {
       auth: AdminAuthConfig {
         username: "admin".into(),

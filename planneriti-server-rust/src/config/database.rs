@@ -2,9 +2,10 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail, ensure};
 
-use super::env::Environment;
+use super::{env::Environment, file::FileConfig};
 
 use secrecy::SecretString;
+use serde::Deserialize;
 
 #[derive(Debug, Clone)]
 pub struct DatabaseConfig {
@@ -24,7 +25,8 @@ pub enum PostgresTls {
   Disable,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PoolConfig {
   pub min_connections: u32,
   pub max_connections: u32,
@@ -36,14 +38,7 @@ pub struct PoolConfig {
 
 impl Default for PoolConfig {
   fn default() -> Self {
-    Self {
-      min_connections: 0,
-      max_connections: 5,
-      acquire_timeout_secs: 5,
-      idle_timeout_secs: 300,
-      max_lifetime_secs: 1800,
-      statement_timeout_secs: 10,
-    }
+    FileConfig::defaults().database.pool
   }
 }
 
@@ -51,41 +46,39 @@ impl PoolConfig {
   pub fn validate(&self) -> Result<()> {
     ensure!(
       (1..=1000).contains(&self.max_connections),
-      "DB_MAX_CONNECTIONS must be between 1 and 1000"
+      "database.pool.max_connections (DB_MAX_CONNECTIONS) must be between 1 and 1000"
     );
     ensure!(
       self.min_connections <= self.max_connections,
-      "DB_MIN_CONNECTIONS exceeds DB_MAX_CONNECTIONS"
+      "database.pool.min_connections (DB_MIN_CONNECTIONS) exceeds max_connections (DB_MAX_CONNECTIONS)"
     );
     ensure!(
       (1..=300).contains(&self.acquire_timeout_secs),
-      "DB_ACQUIRE_TIMEOUT must be between 1 and 300 seconds"
+      "database.pool.acquire_timeout_secs (DB_ACQUIRE_TIMEOUT) must be between 1 and 300 seconds"
     );
     ensure!(
       (1..=86400).contains(&self.idle_timeout_secs),
-      "DB_IDLE_TIMEOUT must be between 1 and 86400 seconds"
+      "database.pool.idle_timeout_secs (DB_IDLE_TIMEOUT) must be between 1 and 86400 seconds"
     );
     ensure!(
       (1..=604800).contains(&self.max_lifetime_secs),
-      "DB_MAX_LIFETIME must be between 1 and 604800 seconds"
+      "database.pool.max_lifetime_secs (DB_MAX_LIFETIME) must be between 1 and 604800 seconds"
     );
     ensure!(
       (1..=300).contains(&self.statement_timeout_secs),
-      "DB_STATEMENT_TIMEOUT must be between 1 and 300 seconds"
+      "database.pool.statement_timeout_secs (DB_STATEMENT_TIMEOUT) must be between 1 and 300 seconds"
     );
     Ok(())
   }
 
-  fn read(env: &Environment<'_>) -> Result<Self> {
-    let defaults = Self::default();
+  fn with_environment(self, env: &Environment<'_>) -> Result<Self> {
     let pool = Self {
-      min_connections: env.parse_or("DB_MIN_CONNECTIONS", defaults.min_connections)?,
-      max_connections: env.parse_or("DB_MAX_CONNECTIONS", defaults.max_connections)?,
-      acquire_timeout_secs: env.parse_or("DB_ACQUIRE_TIMEOUT", defaults.acquire_timeout_secs)?,
-      idle_timeout_secs: env.parse_or("DB_IDLE_TIMEOUT", defaults.idle_timeout_secs)?,
-      max_lifetime_secs: env.parse_or("DB_MAX_LIFETIME", defaults.max_lifetime_secs)?,
-      statement_timeout_secs: env
-        .parse_or("DB_STATEMENT_TIMEOUT", defaults.statement_timeout_secs)?,
+      min_connections: env.parse_or("DB_MIN_CONNECTIONS", self.min_connections)?,
+      max_connections: env.parse_or("DB_MAX_CONNECTIONS", self.max_connections)?,
+      acquire_timeout_secs: env.parse_or("DB_ACQUIRE_TIMEOUT", self.acquire_timeout_secs)?,
+      idle_timeout_secs: env.parse_or("DB_IDLE_TIMEOUT", self.idle_timeout_secs)?,
+      max_lifetime_secs: env.parse_or("DB_MAX_LIFETIME", self.max_lifetime_secs)?,
+      statement_timeout_secs: env.parse_or("DB_STATEMENT_TIMEOUT", self.statement_timeout_secs)?,
     };
     pool.validate()?;
     Ok(pool)
@@ -93,8 +86,8 @@ impl PoolConfig {
 }
 
 impl DatabaseConfig {
-  pub(super) fn read(env: &Environment<'_>, production: bool) -> Result<Self> {
-    let pool = PoolConfig::read(env)?;
+  pub(super) fn read(env: &Environment<'_>, production: bool, pool: PoolConfig) -> Result<Self> {
+    let pool = pool.with_environment(env)?;
     let port = env.parse_or("DB_PORT", 5432)?;
     ensure!(port > 0, "DB_PORT cannot be zero");
     let tls = match env

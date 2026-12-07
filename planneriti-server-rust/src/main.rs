@@ -31,6 +31,9 @@ use tokio::net::TcpListener;
 struct Arguments {
   #[arg(long = "env-path")]
   env_path: Option<PathBuf>,
+  /// Load TOML settings from this file. Defaults to config/default.toml if present.
+  #[arg(long, value_name = "FILE")]
+  config_path: Option<PathBuf>,
   /// Read a password from stdin, print its Argon2id hash for
   /// `ADMIN_PASSWORD_HASH`, and exit.
   #[arg(long)]
@@ -84,7 +87,7 @@ fn main() -> Result<()> {
 
   // dotenv mutates the process environment. Load it before Tokio starts worker
   // threads, rather than doing so inside a #[tokio::main] function.
-  let config = Config::load(args.env_path.as_deref())?;
+  let config = Config::load_with_config(args.env_path.as_deref(), args.config_path.as_deref())?;
   logging::init()?;
   tokio::runtime::Builder::new_multi_thread()
     .enable_all()
@@ -168,10 +171,19 @@ mod tests {
   fn parses_default_and_explicit_arguments() {
     let defaults = Arguments::try_parse_from(["server"]).unwrap();
     assert_eq!(defaults.env_path, None);
+    assert_eq!(defaults.config_path, None);
     assert!(!defaults.hash_password);
 
-    let explicit = Arguments::try_parse_from(["server", "--env-path", "/tmp/test.env"]).unwrap();
+    let explicit = Arguments::try_parse_from([
+      "server",
+      "--env-path",
+      "/tmp/test.env",
+      "--config-path",
+      "/tmp/test.toml",
+    ])
+    .unwrap();
     assert_eq!(explicit.env_path, Some(PathBuf::from("/tmp/test.env")));
+    assert_eq!(explicit.config_path, Some(PathBuf::from("/tmp/test.toml")));
     assert!(!explicit.hash_password);
 
     let hashing = Arguments::try_parse_from(["server", "--hash-password"]).unwrap();

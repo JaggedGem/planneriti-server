@@ -35,17 +35,18 @@ impl Environment<'_> {
     }
   }
 
-  pub fn list(&self, name: &str) -> Result<Vec<String>> {
-    Ok(
-      self
-        .optional(name)?
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .collect(),
-    )
+  pub fn list_or(&self, name: &str, default: Vec<String>) -> Result<Vec<String>> {
+    match self.optional(name)? {
+      Some(value) => Ok(
+        value
+          .split(',')
+          .map(str::trim)
+          .filter(|value| !value.is_empty())
+          .map(str::to_owned)
+          .collect(),
+      ),
+      None => Ok(default),
+    }
   }
 }
 
@@ -93,10 +94,18 @@ mod tests {
   fn list_trims_and_drops_empty_entries() {
     let env = environment(&[("ITEMS", " first , second ,, , third "), ("BLANK", " , ")]);
     assert_eq!(
-      env.list("ITEMS").unwrap(),
+      env.list_or("ITEMS", Vec::new()).unwrap(),
       ["first".to_owned(), "second".to_owned(), "third".to_owned()]
     );
-    assert!(env.list("BLANK").unwrap().is_empty());
-    assert!(env.list("ABSENT").unwrap().is_empty());
+    assert!(
+      env
+        .list_or("BLANK", vec!["fallback".into()])
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(
+      env.list_or("ABSENT", vec!["fallback".into()]).unwrap(),
+      ["fallback"]
+    );
   }
 }

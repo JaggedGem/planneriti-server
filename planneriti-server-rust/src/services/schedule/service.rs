@@ -362,6 +362,7 @@ mod tests {
         },
       },
       schedule_expiry_ms: expiry_ms,
+      quorum: Default::default(),
       admin: AdminConfig {
         auth: AdminAuthConfig {
           username: "admin".into(),

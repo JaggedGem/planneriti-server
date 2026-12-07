@@ -4,35 +4,27 @@ use pretty_assertions::assert_eq;
 use super::*;
 
 fn config(values: &[(&str, &str)]) -> Result<Config> {
+  config_with_file(values, FileConfig::defaults())
+}
+
+fn config_with_file(values: &[(&str, &str)], file: FileConfig) -> Result<Config> {
   let mut source = std::collections::BTreeMap::from([
     ("DB_HOST", "localhost"),
     ("DB_NAME", "test"),
     ("DB_USER", "test"),
     ("DB_PASSWORD", "secret-password"),
     ("API_KEY", "a-reproducible-test-key-with-32-characters"),
-    ("ADMIN_SESSION_IDLE_TIMEOUT", "30m"),
-    ("ADMIN_SESSION_MAX_LIFETIME", "8h"),
-    ("ADMIN_SESSION_RETENTION", "30d"),
-    ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m"),
-    ("ADMIN_SESSION_CLEANUP_RETRY_INTERVAL", "5m"),
     ("ADMIN_USERNAME", "admin"),
     (
       "ADMIN_PASSWORD_HASH",
       "$argon2id$v=19$m=19456,t=2,p=1$gLQ7X93jwuH9bL/SahbP1g$WOrobdWrRwM72wUN9VgkAq9/UVRMVoskBI8Q0av7T3I",
     ),
-    ("RATE_LIMIT_GENERAL_BURST", "60"),
-    ("RATE_LIMIT_GENERAL_REPLENISH", "12s"),
-    ("RATE_LIMIT_ADMIN_AUTH_BURST", "60"),
-    ("RATE_LIMIT_ADMIN_AUTH_REPLENISH", "12s"),
-    ("RATE_LIMIT_ADMIN_SESSION_IP_BURST", "30"),
-    ("RATE_LIMIT_ADMIN_SESSION_IP_REPLENISH", "2s"),
-    ("RATE_LIMIT_ADMIN_SESSION_ID_BURST", "15"),
-    ("RATE_LIMIT_ADMIN_SESSION_ID_REPLENISH", "4s"),
-    ("RATE_LIMIT_EXPENSIVE_BURST", "5"),
-    ("RATE_LIMIT_EXPENSIVE_REPLENISH", "12s"),
   ]);
   source.extend(values.iter().copied());
-  Config::from_source(|name| Ok(source.get(name).map(|value| (*value).to_owned())))
+  Config::from_source(
+    |name| Ok(source.get(name).map(|value| (*value).to_owned())),
+    file,
+  )
 }
 
 #[test]
@@ -46,13 +38,17 @@ fn development_applies_defaults_and_parses_admin_settings() {
   assert_eq!(value.database.tls, PostgresTls::VerifyFull);
   assert_eq!(value.http.max_body_bytes, 1024 * 1024);
   assert_eq!(value.admin.auth.username, "admin");
-  assert_eq!(value.admin.session.idle_timeout, Duration::minutes(30));
-  assert_eq!(value.admin.session.max_lifetime, Duration::hours(8));
-  assert_eq!(value.admin.session.retention, Duration::days(30));
+  assert_eq!(value.admin.session.idle_timeout, Duration::days(7));
+  assert_eq!(value.admin.session.max_lifetime, Duration::days(30));
+  assert_eq!(value.admin.session.retention, Duration::days(7));
   assert_eq!(
     value.admin.session.last_used_update_interval,
-    Duration::minutes(5)
+    Duration::minutes(3)
   );
+  assert!(value.quorum.enabled);
+  assert!(!value.quorum.automatic_publication);
+  assert_eq!(value.quorum.consensus.max_duration, Duration::hours(24));
+  assert_eq!(value.quorum.consensus.min_agreement_bps, 7500);
 }
 
 #[test]
@@ -92,11 +88,9 @@ fn rejects_invalid_settings_without_echoing_values() {
     ("ADMIN_SESSION_MAX_LIFETIME", "-1h"),
     ("ADMIN_SESSION_RETENTION", "0d"),
     ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "0s"),
-    // idle_timeout (10h) exceeds max_lifetime (8h).
-    ("ADMIN_SESSION_IDLE_TIMEOUT", "10h"),
-    // last_used_update_interval (1h) exceeds idle_timeout (30m).
-    ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "1h"),
-    ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "30m"),
+    ("ADMIN_SESSION_IDLE_TIMEOUT", "31d"),
+    ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "8d"),
+    ("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "7d"),
     ("ADMIN_USERNAME", ""),
     ("ADMIN_PASSWORD_HASH", ""),
     ("ALLOWED_HOSTS", "*"),
@@ -295,5 +289,114 @@ fn rate_limit_configuration_maps_each_scope_to_its_own_policy() {
   ] {
     assert_eq!(limit.burst.get(), burst);
     assert_eq!(limit.replenish, Duration::seconds(seconds));
+  }
+}
+
+#[test]
+fn partial_toml_merges_nested_settings_and_environment_can_override_them() {
+  let directory = tempfile::tempdir().unwrap();
+  let path = directory.path().join("site.toml");
+  std::fs::write(
+    &path,
+    r#"
+[quorum]
+enabled = false
+evaluation_interval = "10m"
+
+[quorum.reputation.voting_weights]
+trusted = 8
+
+[database.pool]
+max_connections = 12
+
+[http]
+allowed_hosts = ["API.example.com", "*.school.example"]
+trusted_proxy_ips = ["::ffff:192.0.2.1"]
+frontend_origin = "https://admin.example.com"
+
+[http.rate_limits.admin_session.ip]
+burst = 6
+
+[admin.session]
+idle_timeout = "2d"
+
+[schedule]
+cache_expiry_ms = 2000
+"#,
+  )
+  .unwrap();
+  let file = FileConfig::load(Some(&path)).unwrap();
+  let config = config_with_file(
+    &[("APP_ENV", "production"), ("DB_MAX_CONNECTIONS", "8")],
+    file,
+  )
+  .unwrap();
+
+  assert!(!config.quorum.enabled);
+  assert_eq!(config.quorum.evaluation_interval, Duration::minutes(10));
+  assert_eq!(config.quorum.consensus.min_duration, Duration::minutes(30));
+  assert_eq!(config.quorum.reputation.voting_weights.trusted, 8);
+  assert_eq!(config.quorum.reputation.voting_weights.established, 2);
+  assert_eq!(config.database.pool.max_connections, 8);
+  assert_eq!(config.database.pool.statement_timeout_secs, 10);
+  assert_eq!(
+    config.http.allowed_hosts,
+    ["api.example.com", "*.school.example"]
+  );
+  assert_eq!(
+    config.http.trusted_proxy_ips,
+    [IpAddr::from([192, 0, 2, 1])]
+  );
+  assert_eq!(
+    config.http.frontend_origin.unwrap(),
+    "https://admin.example.com"
+  );
+  assert_eq!(config.http.rate_limits.admin_session.ip.burst.get(), 6);
+  assert_eq!(
+    config.http.rate_limits.admin_session.ip.replenish,
+    Duration::seconds(2)
+  );
+  assert_eq!(
+    config.http.rate_limits.admin_session.session_id.burst.get(),
+    15
+  );
+  assert_eq!(config.admin.session.idle_timeout, Duration::days(2));
+  assert_eq!(config.schedule_expiry_ms, 2000);
+}
+
+#[test]
+fn quorum_rejects_invalid_policy_values() {
+  let directory = tempfile::tempdir().unwrap();
+  let path = directory.path().join("invalid.toml");
+  for (input, field) in [
+    (
+      "[quorum]\nevaluation_interval = '0s'",
+      "quorum.evaluation_interval",
+    ),
+    (
+      "[quorum.consensus]\nmin_duration = '25h'",
+      "quorum.consensus.min_duration",
+    ),
+    (
+      "[quorum.consensus]\nmin_agreement_bps = 10001",
+      "quorum.consensus.min_agreement_bps",
+    ),
+    (
+      "[quorum.publication]\nstale_after = '12h'",
+      "quorum.publication.stale_after",
+    ),
+    (
+      "[quorum.contributors]\nmax_reputation = 15",
+      "quorum.contributors.established_min_reputation",
+    ),
+    (
+      "[quorum.challenges]\ncapacity = 0",
+      "quorum.challenges.capacity",
+    ),
+  ] {
+    std::fs::write(&path, input).unwrap();
+    let file = FileConfig::load(Some(&path)).unwrap();
+    let error = config_with_file(&[], file).unwrap_err();
+    assert!(error.to_string().contains(field), "{error}");
   }
 }

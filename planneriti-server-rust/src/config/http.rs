@@ -3,24 +3,31 @@ use std::{net::IpAddr, num::NonZeroU32};
 use anyhow::{Result, ensure};
 use axum::http::{HeaderValue, uri::Authority};
 use chrono::Duration;
+use serde::Deserialize;
 
-use crate::config::common::required_duration;
+use super::{
+  common::{deserialize_duration, duration_or},
+  env::Environment,
+  file::HttpSettings,
+};
 
-use super::env::Environment;
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RateLimit {
   pub burst: NonZeroU32,
+  #[serde(deserialize_with = "deserialize_duration")]
   pub replenish: Duration,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AdminSessionRateLimit {
   pub ip: RateLimit,
   pub session_id: RateLimit,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RateLimitPolicy {
   pub general: RateLimit,
   pub admin_auth: RateLimit,
@@ -77,44 +84,60 @@ pub(crate) fn authority_host(authority: &Authority) -> Option<String> {
   Some(host.to_ascii_lowercase())
 }
 
-impl HttpConfig {
-  fn read_rate_limit(env: &Environment<'_>, tier: &str, default_burst: u32) -> Result<RateLimit> {
+impl RateLimit {
+  fn with_environment(self, env: &Environment<'_>, tier: &str, key: &str) -> Result<Self> {
     let burst_name = format!("RATE_LIMIT_{tier}_BURST");
-    let burst = NonZeroU32::new(env.parse_or(&burst_name, default_burst)?)
+    let burst = NonZeroU32::new(env.parse_or(&burst_name, self.burst.get())?)
       .ok_or_else(|| anyhow::anyhow!("{burst_name} must be positive"))?;
-    ensure!(burst.get() <= 100_000, "{burst_name} cannot exceed 100000");
+    ensure!(
+      burst.get() <= 100_000,
+      "http.rate_limits.{key}.burst ({burst_name}) cannot exceed 100000"
+    );
     let interval_name = format!("RATE_LIMIT_{tier}_REPLENISH");
-    let replenish = required_duration(env, &interval_name)?;
+    let replenish = duration_or(env, &interval_name, self.replenish)?;
     ensure!(
       (1..=86_400).contains(&replenish.num_seconds()) && replenish.subsec_nanos() == 0,
-      "{interval_name} must be a positive whole number of seconds, up to one day"
+      "http.rate_limits.{key}.replenish ({interval_name}) must be a positive whole number of seconds, up to one day"
     );
-    Ok(RateLimit { burst, replenish })
+    Ok(Self { burst, replenish })
   }
+}
 
-  fn read_rate_limit_policy(env: &Environment<'_>) -> Result<RateLimitPolicy> {
-    let general = Self::read_rate_limit(env, "GENERAL", 60)?;
-    let admin_auth = Self::read_rate_limit(env, "ADMIN_AUTH", 5)?;
-    let admin_session_ip = Self::read_rate_limit(env, "ADMIN_SESSION_IP", 30)?;
-    let admin_session_id = Self::read_rate_limit(env, "ADMIN_SESSION_ID", 15)?;
-    let expensive = Self::read_rate_limit(env, "EXPENSIVE", 5)?;
-
-    Ok(RateLimitPolicy {
-      general,
-      admin_auth,
+impl RateLimitPolicy {
+  fn with_environment(self, env: &Environment<'_>) -> Result<Self> {
+    Ok(Self {
+      general: self.general.with_environment(env, "GENERAL", "general")?,
+      admin_auth: self
+        .admin_auth
+        .with_environment(env, "ADMIN_AUTH", "admin_auth")?,
       admin_session: AdminSessionRateLimit {
-        ip: admin_session_ip,
-        session_id: admin_session_id,
+        ip: self
+          .admin_session
+          .ip
+          .with_environment(env, "ADMIN_SESSION_IP", "admin_session.ip")?,
+        session_id: self.admin_session.session_id.with_environment(
+          env,
+          "ADMIN_SESSION_ID",
+          "admin_session.session_id",
+        )?,
       },
-      expensive,
+      expensive: self
+        .expensive
+        .with_environment(env, "EXPENSIVE", "expensive")?,
     })
   }
+}
 
-  pub(super) fn read(env: &Environment<'_>, production: bool) -> Result<Self> {
-    let mut allowed_hosts = env.list("ALLOWED_HOSTS")?;
+impl HttpConfig {
+  pub(super) fn read(
+    env: &Environment<'_>,
+    production: bool,
+    settings: HttpSettings,
+  ) -> Result<Self> {
+    let mut allowed_hosts = env.list_or("ALLOWED_HOSTS", settings.allowed_hosts)?;
     ensure!(
       !production || !allowed_hosts.is_empty(),
-      "ALLOWED_HOSTS is required in production"
+      "http.allowed_hosts (ALLOWED_HOSTS) is required in production"
     );
     if allowed_hosts.is_empty() {
       allowed_hosts = vec!["localhost".into(), "127.0.0.1".into(), "[::1]".into()];
@@ -126,26 +149,29 @@ impl HttpConfig {
         valid_host(suffix)
           && (!host.starts_with("*.")
             || suffix.parse::<IpAddr>().is_err() && !suffix.starts_with('[')),
-        "ALLOWED_HOSTS must contain DNS names, IP addresses, or *.domain patterns without ports"
+        "http.allowed_hosts (ALLOWED_HOSTS) must contain DNS names, IP addresses, or *.domain patterns without ports"
       );
     }
     let trusted_proxy_ips = env
-      .list("TRUSTED_PROXY_IPS")?
+      .list_or("TRUSTED_PROXY_IPS", settings.trusted_proxy_ips)?
       .into_iter()
       .map(|ip| {
         ip.parse::<IpAddr>()
           .map(|ip| ip.to_canonical())
-          .map_err(|_| anyhow::anyhow!("TRUSTED_PROXY_IPS must contain IP addresses"))
+          .map_err(|_| {
+            anyhow::anyhow!("http.trusted_proxy_ips (TRUSTED_PROXY_IPS) must contain IP addresses")
+          })
       })
       .collect::<Result<Vec<_>>>()?;
     let frontend_origin = match env
       .optional("FRONTEND_ORIGIN")?
+      .or(settings.frontend_origin)
       .filter(|origin| !origin.is_empty())
     {
       Some(origin) => {
         let uri: axum::http::Uri = origin
           .parse()
-          .map_err(|_| anyhow::anyhow!("Invalid FRONTEND_ORIGIN"))?;
+          .map_err(|_| anyhow::anyhow!("Invalid http.frontend_origin (FRONTEND_ORIGIN)"))?;
         ensure!(
           matches!(uri.scheme_str(), Some("http" | "https"))
             && uri.authority().is_some()
@@ -154,32 +180,37 @@ impl HttpConfig {
             && uri.query().is_none()
             && !origin.ends_with('/')
             && !origin.contains('#'),
-          "FRONTEND_ORIGIN must be an exact HTTP(S) origin without paths or trailing slashes"
+          "http.frontend_origin (FRONTEND_ORIGIN) must be an exact HTTP(S) origin without paths or trailing slashes"
         );
         ensure!(
           !production || uri.scheme_str() == Some("https"),
-          "FRONTEND_ORIGIN must use HTTPS in production"
+          "http.frontend_origin (FRONTEND_ORIGIN) must use HTTPS in production"
         );
         Some(
-          HeaderValue::from_str(&origin).map_err(|_| anyhow::anyhow!("Invalid FRONTEND_ORIGIN"))?,
+          HeaderValue::from_str(&origin)
+            .map_err(|_| anyhow::anyhow!("Invalid http.frontend_origin (FRONTEND_ORIGIN)"))?,
         )
       }
       None => {
-        ensure!(!production, "FRONTEND_ORIGIN is required in production");
+        ensure!(
+          !production,
+          "http.frontend_origin (FRONTEND_ORIGIN) is required in production"
+        );
         None
       }
     };
-    let request_timeout_secs = env.parse_or("HTTP_REQUEST_TIMEOUT", 15)?;
+    let request_timeout_secs =
+      env.parse_or("HTTP_REQUEST_TIMEOUT", settings.request_timeout_secs)?;
     ensure!(
       (1..=25).contains(&request_timeout_secs),
-      "HTTP_REQUEST_TIMEOUT must be between 1 and 25 seconds (below the 30-second shutdown deadline)"
+      "http.request_timeout_secs (HTTP_REQUEST_TIMEOUT) must be between 1 and 25 seconds (below the 30-second shutdown deadline)"
     );
-    let max_body_bytes = env.parse_or("HTTP_MAX_BODY_BYTES", 1024 * 1024)?;
+    let max_body_bytes = env.parse_or("HTTP_MAX_BODY_BYTES", settings.max_body_bytes)?;
     ensure!(
       (1..=16 * 1024 * 1024).contains(&max_body_bytes),
-      "HTTP_MAX_BODY_BYTES must be between 1 and 16777216 bytes"
+      "http.max_body_bytes (HTTP_MAX_BODY_BYTES) must be between 1 and 16777216 bytes"
     );
-    let rate_limits = Self::read_rate_limit_policy(env)?;
+    let rate_limits = settings.rate_limits.with_environment(env)?;
     Ok(Self {
       allowed_hosts,
       trusted_proxy_ips,

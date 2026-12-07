@@ -1,23 +1,38 @@
 use anyhow::{Result, ensure};
 use chrono::Duration;
 use duration_str::parse_chrono;
+use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::config::Environment;
 
-/// Reads a required variable and parses it as a human-readable duration such as
-/// `30m`, `8h` or `30d`. The offending value is never echoed in the error.
-pub fn required_duration(env: &Environment<'_>, name: &str) -> Result<Duration> {
-  let value = env.required(name)?;
+const EXPECTED_DURATION: &str = "expected a duration such as 30m, 8h or 30d";
 
-  parse_chrono(&value)
-    .map_err(|_| anyhow::anyhow!("Invalid {name}: expected a duration such as 30m, 8h or 30d"))
+pub fn deserialize_duration<'de, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<Duration, D::Error> {
+  let value = String::deserialize(deserializer)?;
+  parse_chrono(value).map_err(|_| D::Error::custom(EXPECTED_DURATION))
 }
 
-pub fn bounded_duration(env: &Environment<'_>, name: &str) -> Result<Duration> {
-  let duration = required_duration(env, name)?;
+pub fn duration_or(env: &Environment<'_>, name: &str, default: Duration) -> Result<Duration> {
+  match env.optional(name)? {
+    Some(value) => {
+      parse_chrono(value).map_err(|_| anyhow::anyhow!("Invalid {name}: {EXPECTED_DURATION}"))
+    }
+    None => Ok(default),
+  }
+}
+
+pub fn bounded_duration_or(
+  env: &Environment<'_>,
+  name: &str,
+  key: &str,
+  default: Duration,
+) -> Result<Duration> {
+  let duration = duration_or(env, name, default)?;
   ensure!(
     (Duration::seconds(1)..=Duration::days(3650)).contains(&duration),
-    "{name} must be between 1 second and 3650 days"
+    "{key} ({name}) must be between 1 second and 3650 days"
   );
   Ok(duration)
 }

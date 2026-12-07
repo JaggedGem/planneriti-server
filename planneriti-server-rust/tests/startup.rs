@@ -23,23 +23,8 @@ fn command(directory: &std::path::Path) -> Command {
     .env("DB_SSL_MODE", "disable")
     .env("DB_ACQUIRE_TIMEOUT", "1")
     .env("API_KEY", "local-test-api-key-with-32-characters")
-    .env("ADMIN_SESSION_IDLE_TIMEOUT", "30m")
-    .env("ADMIN_SESSION_MAX_LIFETIME", "8h")
-    .env("ADMIN_SESSION_RETENTION", "30d")
-    .env("ADMIN_SESSION_LAST_USED_UPDATE_INTERVAL", "5m")
-    .env("ADMIN_SESSION_CLEANUP_RETRY_INTERVAL", "5m")
     .env("ADMIN_USERNAME", "admin")
-    .env("ADMIN_PASSWORD_HASH", "$argon2id$v=19$m=19456,t=2,p=1$gLQ7X93jwuH9bL/SahbP1g$WOrobdWrRwM72wUN9VgkAq9/UVRMVoskBI8Q0av7T3I")
-    .env("RATE_LIMIT_GENERAL_REPLENISH", "12s")
-    .env("RATE_LIMIT_GENERAL_BURST", "60")
-    .env("RATE_LIMIT_ADMIN_AUTH_REPLENISH", "12s")
-    .env("RATE_LIMIT_ADMIN_AUTH_BURST", "60")
-    .env("RATE_LIMIT_ADMIN_SESSION_IP_REPLENISH", "2s")
-    .env("RATE_LIMIT_ADMIN_SESSION_IP_BURST", "30")
-    .env("RATE_LIMIT_ADMIN_SESSION_ID_REPLENISH", "4s")
-    .env("RATE_LIMIT_ADMIN_SESSION_ID_BURST", "15")
-    .env("RATE_LIMIT_EXPENSIVE_REPLENISH", "12s")
-    .env("RATE_LIMIT_EXPENSIVE_BURST", "5");
+    .env("ADMIN_PASSWORD_HASH", "$argon2id$v=19$m=19456,t=2,p=1$gLQ7X93jwuH9bL/SahbP1g$WOrobdWrRwM72wUN9VgkAq9/UVRMVoskBI8Q0av7T3I");
   command
 }
 
@@ -134,6 +119,59 @@ fn explicit_dotenv_file_supplies_configuration() {
     .output()
     .unwrap();
   assert_redacted_failure(output, "Invalid SERVER_PORT");
+}
+
+#[test]
+fn startup_loads_toml_from_working_directory_or_explicit_path() {
+  let directory = tempfile::tempdir().unwrap();
+  let config_directory = directory.path().join("config");
+  std::fs::create_dir(&config_directory).unwrap();
+  std::fs::write(
+    config_directory.join("default.toml"),
+    "[quorum.consensus]\nmin_agreement_bps = 10001",
+  )
+  .unwrap();
+  let output = command(directory.path()).output().unwrap();
+  assert_redacted_failure(output, "quorum.consensus.min_agreement_bps");
+
+  let path = directory.path().join("explicit.toml");
+  let output = command(directory.path())
+    .arg("--config-path")
+    .arg(&path)
+    .output()
+    .unwrap();
+  assert_redacted_failure(output, "Failed to read TOML configuration");
+
+  for (input, expected) in [
+    (
+      "[quorum]\nevaluation_interval = 'super-secret-value",
+      "Invalid TOML syntax at line 2",
+    ),
+    (
+      "[quorum]\nevaluation_interval = 'super-secret-value'",
+      "quorum.evaluation_interval",
+    ),
+    (
+      "[quorum]\nevalution_interval = 'super-secret-value'",
+      "quorum.evalution_interval",
+    ),
+  ] {
+    std::fs::write(&path, input).unwrap();
+    let output = command(directory.path())
+      .arg("--config-path")
+      .arg(&path)
+      .output()
+      .unwrap();
+    assert_redacted_failure(output, expected);
+  }
+
+  std::fs::write(&path, "[quorum]\nenabled = false").unwrap();
+  let output = command(directory.path())
+    .arg("--config-path")
+    .arg(&path)
+    .output()
+    .unwrap();
+  assert_redacted_failure(output, "Failed to initialize database");
 }
 
 #[cfg(unix)]
