@@ -118,6 +118,7 @@
       "editor.tabSize": 2,
       "editor.insertSpaces": true,
     },
+    "js/ts.tsdk.path": "planneriti-admin/node_modules/typescript",
   },
   "extensions": {
     "recommendations": [
