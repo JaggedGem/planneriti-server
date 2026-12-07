@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 
 import { chromium, defineConfig, devices } from "@playwright/test";
-import { process } from "zod/v4/core";
+import process from "node:process";
 
 const origin = "http://localhost:4174";
 const outputDir = "node_modules/.tmp/playwright-dist";
