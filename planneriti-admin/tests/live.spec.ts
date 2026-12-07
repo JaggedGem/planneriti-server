@@ -3,8 +3,9 @@ import { expect, test } from "@playwright/test";
 const username = process.env.PLAYWRIGHT_LIVE_USERNAME;
 const password = process.env.PLAYWRIGHT_LIVE_PASSWORD;
 
+test.skip(!username || !password, "Set live test credentials for a disposable Rust database.");
+
 test("persists overrides through the Rust API and its real session cookie", async ({ page, context }) => {
-  test.skip(!username || !password, "Set live test credentials for a disposable Rust database.");
   const date = "2040-02-29";
   const reason = "Integration test schedule";
   const dateButton = page.getByRole("button", { name: "Feb 29, 2040", exact: true });

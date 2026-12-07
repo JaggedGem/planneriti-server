@@ -49,13 +49,13 @@ If the API uses a different same-origin prefix, build with `VITE_API_BASE_URL` s
 ## Tests
 
 ```sh
-pnpm exec playwright install chromium
 pnpm lint
-pnpm build
 pnpm test
 ```
 
-The browser suite serves the production build and covers sign-in, loading and error states, search, filters, pagination, calendar selection, validation, override edits, bulk actions, dark mode, on-device OCR, and a narrow viewport.
+The tests build and serve their own production bundle. They use Playwright Chromium when installed and can fall back to Google Chrome for local runs. If neither browser is present, run `pnpm exec playwright install chromium`. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to use a different Chromium executable.
+
+The browser suite covers sign-in, loading and error states, search, filters, pagination, calendar selection, validation, override edits, bulk actions, dark mode, on-device OCR, and a narrow viewport.
 
 The live test uses a disposable Rust/PostgreSQL instance and creates, updates, and deletes an override on February 29, 2040. Set the test backend’s `FRONTEND_ORIGIN=http://localhost:4174` and run the following using that instance’s credentials.
 
