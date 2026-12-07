@@ -35,7 +35,7 @@ pub struct Contributor {
   pub status: ContributorStatus,
   pub reputation: ContributorReputation,
   pub attestation_status: AttestationStatus,
-  pub attested_at: DateTime<Utc>,
+  pub attested_at: Option<DateTime<Utc>>,
   pub created_at: DateTime<Utc>,
   pub last_seen_at: DateTime<Utc>,
 }
