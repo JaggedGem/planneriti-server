@@ -47,7 +47,7 @@ impl ScheduleCandidateRepository for Database {
       WHERE id = $1
       "#,
     )
-    .bind(id.0.to_string())
+    .bind(id.0)
     .fetch_optional(&self.0)
     .await?;
 
