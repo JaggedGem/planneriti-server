@@ -44,6 +44,12 @@ pub enum DomainError {
 
   #[error("Failed to convert the content hash to its domain representation")]
   InvalidContentHash,
+
+  #[error("Failed to convert the request hash to its domain representation")]
+  InvalidRequestHash,
+
+  #[error("Failed to map the invalidation reason to its domain representation")]
+  InvalidInvalidationReason,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

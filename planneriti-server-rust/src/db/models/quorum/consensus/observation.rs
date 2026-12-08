@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use uuid::Uuid;
 
 use crate::domain::{
   quorum::contributor::{
@@ -55,4 +56,35 @@ pub enum ObservationSortField {
   #[default]
   SubmittedAt,
   ObservedAt,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct ScheduleObservationRow {
+  pub id: Uuid,
+  pub round_id: Uuid,
+  pub candidate_id: Uuid,
+  pub contributor_id: Uuid,
+  pub request_id: Uuid,
+  pub request_hash: Vec<u8>,
+  pub voting_weight: i16,
+  pub is_established: bool,
+  pub observed_at: DateTime<Utc>,
+  pub submitted_at: DateTime<Utc>,
+  pub invalidated_at: Option<DateTime<Utc>>,
+  pub invalidated_reason: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct ScheduleObservationListRow {
+  #[sqlx(flatten)]
+  pub observation: ScheduleObservationRow,
+  pub total: i64,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct CandidateVoteSummaryRow {
+  pub candidate_id: Uuid,
+  pub contributor_count: i64,
+  pub established_count: i64,
+  pub total_weight: i64,
 }

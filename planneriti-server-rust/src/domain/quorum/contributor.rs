@@ -3,7 +3,15 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::domain::admin::session::AdminId;
+use crate::{
+  db::models::quorum::consensus::{
+    candidate::ScheduleCandidateRow, observation::ScheduleObservationRow,
+  },
+  domain::{
+    admin::session::AdminId,
+    error::{DomainError, DomainResult},
+  },
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContributorPublicKey([u8; 32]);
@@ -130,6 +138,31 @@ pub struct ScheduleCandidate {
   pub created_at: DateTime<Utc>,
 }
 
+impl TryFrom<ScheduleCandidateRow> for ScheduleCandidate {
+  type Error = DomainError;
+
+  fn try_from(row: ScheduleCandidateRow) -> DomainResult<Self> {
+    let hash: [u8; 32] = row
+      .content_hash
+      .try_into()
+      .map_err(|_| DomainError::InvalidContentHash)?;
+
+    let normalization_version: u16 = row
+      .normalization_version
+      .try_into()
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+
+    Ok(ScheduleCandidate {
+      id: CandidateId(row.id),
+      round_id: ConsensusRoundId(row.round_id),
+      content_hash: ScheduleContentHash(hash),
+      created_at: row.created_at,
+      normalization_version: NormalizationVersion(normalization_version),
+      payload: row.payload.0,
+    })
+  }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObservationId(pub Uuid);
 
@@ -139,6 +172,31 @@ pub enum InvalidationReason {
   MaliciousSubmission,
   ValidationFailure,
   AdministrativeAction,
+}
+
+impl TryFrom<&str> for InvalidationReason {
+  type Error = DomainError;
+
+  fn try_from(value: &str) -> DomainResult<Self> {
+    match value {
+      "contributor_revoked" => Ok(Self::ContributorRevoked),
+      "malicious_submission" => Ok(Self::MaliciousSubmission),
+      "validation_failure" => Ok(Self::ValidationFailure),
+      "administrative_action" => Ok(Self::AdministrativeAction),
+      _ => Err(DomainError::InvalidInvalidationReason),
+    }
+  }
+}
+
+impl InvalidationReason {
+  pub const fn as_str(&self) -> &'static str {
+    match self {
+      Self::ContributorRevoked => "contributor_revoked",
+      Self::MaliciousSubmission => "malicious_submission",
+      Self::ValidationFailure => "validation_failure",
+      Self::AdministrativeAction => "administrative_action",
+    }
+  }
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +238,48 @@ pub struct ScheduleObservation {
   pub observed_at: DateTime<Utc>,
   pub submitted_at: DateTime<Utc>,
   pub invalidation: Option<ObservationInvalidation>,
+}
+
+impl TryFrom<ScheduleObservationRow> for ScheduleObservation {
+  type Error = DomainError;
+
+  fn try_from(row: ScheduleObservationRow) -> DomainResult<Self> {
+    let hash: [u8; 32] = row
+      .request_hash
+      .try_into()
+      .map_err(|_| DomainError::InvalidRequestHash)?;
+
+    let invalidation = match row.invalidated_at {
+      Some(val) => Some(ObservationInvalidation {
+        invalidated_at: val,
+        reason: row.invalidated_reason.unwrap().as_str().try_into()?,
+      }),
+      None => None,
+    };
+
+    let voting_weight: u16 = row
+      .voting_weight
+      .try_into()
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+
+    let voting_power = VotingPowerSnapshot {
+      weight: VotingWeight(voting_weight),
+      is_established: row.is_established,
+    };
+
+    Ok(ScheduleObservation {
+      id: ObservationId(row.id),
+      round_id: ConsensusRoundId(row.round_id),
+      candidate_id: CandidateId(row.candidate_id),
+      contributor_id: ContributorId(row.contributor_id),
+      request_id: ObservationRequestId(row.request_id),
+      request_hash: ObservationRequestHash(hash),
+      invalidation,
+      voting_power,
+      observed_at: row.observed_at,
+      submitted_at: row.submitted_at,
+    })
+  }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

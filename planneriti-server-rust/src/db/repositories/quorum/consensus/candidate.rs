@@ -6,10 +6,8 @@ use crate::{
     models::quorum::consensus::candidate::{NewScheduleCandidate, ScheduleCandidateRow},
   },
   domain::{
-    error::DomainError,
-    quorum::contributor::{
-      CandidateId, ConsensusRoundId, NormalizationVersion, ScheduleCandidate, ScheduleContentHash,
-    },
+    error::{DomainError, DomainResult},
+    quorum::contributor::{CandidateId, ConsensusRoundId, ScheduleCandidate, ScheduleContentHash},
   },
 };
 
@@ -51,31 +49,7 @@ impl ScheduleCandidateRepository for Database {
     .fetch_optional(&self.0)
     .await?;
 
-    match row {
-      None => Ok(None),
-      Some(val) => {
-        let hash: [u8; 32] = val
-          .content_hash
-          .try_into()
-          .map_err(|_| DomainError::InvalidContentHash)?;
-
-        let normalization_version: u16 = val
-          .normalization_version
-          .try_into()
-          .map_err(|source| DomainError::InvalidNumberConversion { source })?;
-
-        let candidate = ScheduleCandidate {
-          id: CandidateId(val.id),
-          round_id: ConsensusRoundId(val.round_id),
-          content_hash: ScheduleContentHash(hash),
-          created_at: val.created_at,
-          normalization_version: NormalizationVersion(normalization_version),
-          payload: val.payload.0,
-        };
-
-        Ok(Some(candidate))
-      }
-    }
+    Ok(row.map(TryInto::try_into).transpose()?)
   }
 
   async fn find_candidate_by_hash(
@@ -95,26 +69,7 @@ impl ScheduleCandidateRepository for Database {
     .fetch_optional(&self.0)
     .await?;
 
-    match row {
-      None => Ok(None),
-      Some(val) => {
-        let normalization_version: u16 = val
-          .normalization_version
-          .try_into()
-          .map_err(|source| DomainError::InvalidNumberConversion { source })?;
-
-        let candidate = ScheduleCandidate {
-          id: CandidateId(val.id),
-          round_id: ConsensusRoundId(val.round_id),
-          content_hash: *content_hash,
-          created_at: val.created_at,
-          normalization_version: NormalizationVersion(normalization_version),
-          payload: val.payload.0,
-        };
-
-        Ok(Some(candidate))
-      }
-    }
+    Ok(row.map(TryInto::try_into).transpose()?)
   }
 
   async fn list_candidates(
@@ -132,51 +87,33 @@ impl ScheduleCandidateRepository for Database {
     .fetch_all(&self.0)
     .await?;
 
-    let candidates = rows
-      .into_iter()
-      .map(|row| -> Result<ScheduleCandidate, DatabaseError> {
-        let hash: [u8; 32] = row
-          .content_hash
-          .try_into()
-          .map_err(|_| DomainError::InvalidContentHash)?;
-
-        let normalization_version: u16 = row
-          .normalization_version
-          .try_into()
-          .map_err(|source| DomainError::InvalidNumberConversion { source })?;
-
-        let candidate = ScheduleCandidate {
-          id: CandidateId(row.id),
-          round_id: ConsensusRoundId(row.round_id),
-          content_hash: ScheduleContentHash(hash),
-          created_at: row.created_at,
-          normalization_version: NormalizationVersion(normalization_version),
-          payload: row.payload.0,
-        };
-
-        Ok::<ScheduleCandidate, DatabaseError>(candidate)
-      })
-      .collect::<DatabaseResult<Vec<_>>>()?;
-
-    Ok(candidates)
+    Ok(
+      rows
+        .into_iter()
+        .map(TryInto::try_into)
+        .collect::<DomainResult<Vec<ScheduleCandidate>>>()?,
+    )
   }
 
   async fn find_or_create_candidate(
     &self,
     candidate: NewScheduleCandidate,
   ) -> DatabaseResult<ScheduleCandidate> {
-    if let Some(existing) = self.find_candidate(candidate.id).await? {
+    if let Some(existing) = self
+      .find_candidate_by_hash(candidate.round_id, &candidate.content_hash)
+      .await?
+    {
       return Ok(existing);
     }
 
-    query(
+    let result = query(
       r#"
     INSERT INTO schedule_candidates (
       id, round_id, content_hash, normalization_version, 
       payload, entry_count, created_at
     ) VALUES (
       $1, $2, $3, $4, $5, $6, $7
-    )
+    ) ON CONFLICT (round_id, content_hash) DO NOTHING
     "#,
     )
     .bind(candidate.id.0)
@@ -191,6 +128,13 @@ impl ScheduleCandidateRepository for Database {
     .bind(candidate.created_at)
     .execute(&self.0)
     .await?;
+
+    if result.rows_affected() == 0 {
+      return self
+        .find_candidate_by_hash(candidate.round_id, &candidate.content_hash)
+        .await?
+        .ok_or(DatabaseError::ScheduleCandidateNotFound);
+    }
 
     Ok(ScheduleCandidate {
       id: candidate.id,

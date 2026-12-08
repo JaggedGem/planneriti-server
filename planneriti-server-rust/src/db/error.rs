@@ -54,6 +54,9 @@ pub enum DatabaseError {
 
   #[error("Failed to create a override because an override for that date already exists")]
   DateOverrideAlreadyExists,
+
+  #[error("Schedule Candidate not found")]
+  ScheduleCandidateNotFound,
 }
 
 impl From<SqlxError> for DatabaseError {

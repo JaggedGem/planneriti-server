@@ -388,6 +388,13 @@ impl AppError {
             ErrorCode::DateOverrideAlreadyExists,
             "A date override already exists for the specified date.".to_string(),
           ),
+
+          // todo: revisit this
+          DatabaseError::ScheduleCandidateNotFound => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::ServiceUnavailable,
+            "A schedule candidate could not be loaded".to_string(),
+          ),
         }
       }
 
