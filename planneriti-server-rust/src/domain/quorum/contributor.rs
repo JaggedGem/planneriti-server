@@ -1,4 +1,5 @@
 use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -114,7 +115,7 @@ impl ConsensusRound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScheduleContentHash(pub [u8; 32]);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SchedulePayload {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -41,6 +41,9 @@ pub enum DomainError {
     #[source]
     source: TryFromIntError,
   },
+
+  #[error("Failed to convert the content hash to its domain representation")]
+  InvalidContentHash,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

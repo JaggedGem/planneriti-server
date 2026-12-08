@@ -1,4 +1,6 @@
 use chrono::{DateTime, Utc};
+use sqlx::types::Json;
+use uuid::Uuid;
 
 use crate::domain::quorum::contributor::{
   CandidateId, ConsensusRoundId, NormalizationVersion, ScheduleContentHash, SchedulePayload,
@@ -12,5 +14,16 @@ pub struct NewScheduleCandidate {
   pub normalization_version: NormalizationVersion,
   pub payload: SchedulePayload,
   pub entry_count: u32,
+  pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct ScheduleCandidateRow {
+  pub id: Uuid,
+  pub round_id: Uuid,
+  pub content_hash: Vec<u8>,
+  pub normalization_version: i32,
+  pub payload: Json<SchedulePayload>,
+  pub entry_count: i32,
   pub created_at: DateTime<Utc>,
 }
