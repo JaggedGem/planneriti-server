@@ -101,6 +101,12 @@ async fn domain_errors_have_stable_status_codes_and_fastapi_details() {
       "INTERNAL_ERROR",
       "An unexpected error occurred",
     ),
+    (
+      DatabaseError::ScheduleCandidateNotFound.into(),
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "INTERNAL_ERROR",
+      "An unexpected error occurred",
+    ),
   ] {
     let response = error.into_response();
     assert_eq!(response.status(), status);

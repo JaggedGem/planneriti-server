@@ -371,6 +371,7 @@ impl AppError {
           DatabaseError::Constraint { .. }
           | DatabaseError::Query { .. }
           | DatabaseError::Domain(_)
+          | DatabaseError::ScheduleCandidateNotFound
           | DatabaseError::InvalidConfiguration => (
             StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::InternalError,
@@ -387,13 +388,6 @@ impl AppError {
             StatusCode::CONFLICT,
             ErrorCode::DateOverrideAlreadyExists,
             "A date override already exists for the specified date.".to_string(),
-          ),
-
-          // todo: revisit this
-          DatabaseError::ScheduleCandidateNotFound => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::ServiceUnavailable,
-            "A schedule candidate could not be loaded".to_string(),
           ),
         }
       }
