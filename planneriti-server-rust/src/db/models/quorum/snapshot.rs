@@ -1,0 +1,34 @@
+use chrono::{DateTime, Utc};
+
+use crate::domain::{
+  quorum::contributor::{
+    NormalizationVersion, ScheduleContentHash, ScheduleKind, SchedulePayload, ScheduleSnapshotId,
+    ScheduleSnapshotSource,
+  },
+  schedule::date_override::{Pagination, SortDirection},
+};
+
+#[derive(Debug, Clone)]
+pub struct NewScheduleSnapshot {
+  pub id: ScheduleSnapshotId,
+  pub schedule_kind: ScheduleKind,
+  pub content_hash: ScheduleContentHash,
+  pub normalization_version: NormalizationVersion,
+  pub payload: SchedulePayload,
+  pub source: ScheduleSnapshotSource,
+  pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotListQuery {
+  pub filters: SnapshotFilters,
+  pub pagination: Pagination,
+  /// Direction for ordering by creation time.
+  pub sort_direction: SortDirection,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotFilters {
+  pub schedule_kind: Option<ScheduleKind>,
+  pub normalization_version: Option<NormalizationVersion>,
+}
