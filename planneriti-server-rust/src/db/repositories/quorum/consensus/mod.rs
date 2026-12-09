@@ -1,17 +1,25 @@
 mod candidate;
 mod observation;
+mod policy;
 mod round;
 
 pub use candidate::ScheduleCandidateRepository;
 pub use observation::ScheduleObservationRepository;
+pub use policy::ConsensusPolicyRepository;
 pub use round::ConsensusRoundRepository;
 
 pub trait ConsensusRepository:
-  ConsensusRoundRepository + ScheduleCandidateRepository + ScheduleObservationRepository
+  ConsensusPolicyRepository
+  + ConsensusRoundRepository
+  + ScheduleCandidateRepository
+  + ScheduleObservationRepository
 {
 }
 
 impl<T> ConsensusRepository for T where
-  T: ConsensusRoundRepository + ScheduleCandidateRepository + ScheduleObservationRepository
+  T: ConsensusPolicyRepository
+    + ConsensusRoundRepository
+    + ScheduleCandidateRepository
+    + ScheduleObservationRepository
 {
 }

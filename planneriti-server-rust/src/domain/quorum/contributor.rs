@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::{
   db::models::quorum::consensus::{
     candidate::ScheduleCandidateRow, observation::ScheduleObservationRow,
+    policy::ConsensusPolicyRow, round::ConsensusRoundRow,
   },
   domain::{
     admin::session::AdminId,
@@ -91,6 +92,30 @@ pub enum ScheduleKind {
   Thesis,
 }
 
+impl TryFrom<&str> for ScheduleKind {
+  type Error = DomainError;
+
+  fn try_from(value: &str) -> DomainResult<Self> {
+    match value {
+      "exam" => Ok(Self::Exam),
+      "thesis" => Ok(Self::Thesis),
+      _ => Err(DomainError::InvalidScheduleKind),
+    }
+  }
+}
+
+impl std::fmt::Display for ScheduleKind {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::Exam => "exam",
+      Self::Thesis => "thesis",
+    })
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConsensusPolicyId(pub i64);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsensusPolicy {
   pub min_duration: Duration,
@@ -99,6 +124,23 @@ pub struct ConsensusPolicy {
   pub min_contributors: u32,
   pub min_winning_votes: u32,
   pub min_agreement_bps: u16,
+}
+
+impl TryFrom<ConsensusPolicyRow> for ConsensusPolicy {
+  type Error = DomainError;
+
+  fn try_from(row: ConsensusPolicyRow) -> DomainResult<Self> {
+    Ok(Self {
+      min_duration: Duration::microseconds(row.min_duration_micros),
+      max_duration: Duration::microseconds(row.max_duration_micros),
+      min_contributors: u32::try_from(row.min_contributors)
+        .map_err(|source| DomainError::InvalidNumberConversion { source })?,
+      min_winning_votes: u32::try_from(row.min_winning_votes)
+        .map_err(|source| DomainError::InvalidNumberConversion { source })?,
+      min_agreement_bps: u16::try_from(row.min_agreement_bps)
+        .map_err(|source| DomainError::InvalidNumberConversion { source })?,
+    })
+  }
 }
 
 pub struct ConsensusRound {
@@ -117,6 +159,54 @@ impl ConsensusRound {
 
   pub fn expires_at(&self) -> DateTime<Utc> {
     self.opened_at + self.policy.max_duration
+  }
+}
+
+impl TryFrom<ConsensusRoundRow> for ConsensusRound {
+  type Error = DomainError;
+
+  fn try_from(row: ConsensusRoundRow) -> DomainResult<Self> {
+    let schedule_kind: ScheduleKind = row.schedule_kind.as_str().try_into()?;
+    let normalization_version: u16 = row
+      .normalization_version
+      .try_into()
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+    let policy: ConsensusPolicy = row.policy.try_into()?;
+    let status = match row.status.as_str() {
+      "open" => ConsensusRoundStatus::Open,
+      "closed" => {
+        let resolution = row.resolution.ok_or(DomainError::RequiredClosedMetadata)?;
+
+        let resolution: ConsensusResolution = match resolution.as_str() {
+          "no_quorum" => ConsensusResolution::NoQuorum,
+          "rejected" => ConsensusResolution::Rejected,
+          "cancelled" => ConsensusResolution::Cancelled,
+          "accepted" => ConsensusResolution::Accepted {
+            winning_candidate_id: CandidateId(
+              row
+                .winning_candidate_id
+                .ok_or(DomainError::RequiredWinningCandidateId)?,
+            ),
+          },
+          _ => Err(DomainError::InvalidRoundResolution)?,
+        };
+
+        ConsensusRoundStatus::Closed {
+          closed_at: row.closed_at.ok_or(DomainError::RequiredClosedMetadata)?,
+          resolution,
+        }
+      }
+      _ => Err(DomainError::InvalidRoundStatus)?,
+    };
+
+    Ok(Self {
+      id: ConsensusRoundId(row.id),
+      schedule_kind,
+      normalization_version: NormalizationVersion(normalization_version),
+      opened_at: row.opened_at,
+      policy,
+      status,
+    })
   }
 }
 

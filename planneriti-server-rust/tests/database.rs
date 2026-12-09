@@ -49,6 +49,7 @@ async fn postgres_migrations_create_all_application_tables() {
     tables,
     vec![
       "admin_sessions",
+      "consensus_policies",
       "consensus_rounds",
       "contributors",
       "date_override_periods",

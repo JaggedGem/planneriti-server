@@ -50,6 +50,21 @@ pub enum DomainError {
 
   #[error("Failed to map the invalidation reason to its domain representation")]
   InvalidInvalidationReason,
+
+  #[error("Failed to map the schedule kind to its domain representation")]
+  InvalidScheduleKind,
+
+  #[error("The closed_at and reason fields are required when the state of the round is closed")]
+  RequiredClosedMetadata,
+
+  #[error("The winning candidate id is required when the status of the round is accepted")]
+  RequiredWinningCandidateId,
+
+  #[error("Failed to map the consensus round status to its domain representation")]
+  InvalidRoundStatus,
+
+  #[error("Failed to map the consensus round resolution to its domain representation")]
+  InvalidRoundResolution,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;
