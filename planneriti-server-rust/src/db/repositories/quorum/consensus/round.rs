@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use sqlx::{Postgres, QueryBuilder, query_as};
+use sqlx::{Postgres, QueryBuilder, Transaction, query_as};
 
 use crate::{
   common::PaginatedResult,
@@ -12,7 +12,9 @@ use crate::{
   },
   domain::{
     error::{DomainError, DomainResult},
-    quorum::contributor::{ConsensusResolution, ConsensusRound, ConsensusRoundId, ScheduleKind},
+    quorum::contributor::{
+      ConsensusResolution, ConsensusRound, ConsensusRoundId, ConsensusRoundStatus, ScheduleKind,
+    },
     schedule::date_override::SortDirection,
   },
 };
@@ -51,6 +53,7 @@ pub trait ConsensusRoundRepository: Send + Sync {
 
   fn find_round_for_update(
     &self,
+    tx: &mut Transaction<'_, Postgres>,
     id: ConsensusRoundId,
   ) -> impl Future<Output = DatabaseResult<Option<ConsensusRound>>> + Send;
 
@@ -198,5 +201,119 @@ impl ConsensusRoundRepository for Database {
       page: pagination.page,
       per_page: pagination.per_page,
     })
+  }
+
+  async fn find_active_round(&self, kind: ScheduleKind) -> DatabaseResult<Option<ConsensusRound>> {
+    let row = query_as::<_, ConsensusRoundRow>(
+      r#"
+      SELECT
+        cr.id AS round_id,
+        cr.schedule_kind::text AS schedule_kind,
+        cr.status::text AS status,
+        cr.opened_at,
+        cr.min_close_at,
+        cr.expires_at,
+        cr.closed_at,
+        cr.winning_candidate_id,
+        cr.resolution::text AS resolution,
+        cr.normalization_version,
+        cr.result,
+        cp.id,
+        cp.min_duration_micros,
+        cp.max_duration_micros,
+        cp.min_contributors,
+        cp.min_winning_votes,
+        cp.min_agreement_bps
+      FROM consensus_rounds AS cr
+      JOIN consensus_policies AS cp 
+        ON cp.id = cr.policy_id
+      WHERE cr.schedule_kind = $1
+        AND cr.status = $2
+      "#,
+    )
+    .bind(kind.to_string())
+    .bind(ConsensusRoundStatus::Open.to_string())
+    .fetch_optional(&self.0)
+    .await?;
+
+    row.map(|row| Ok(row.try_into()?)).transpose()
+  }
+
+  async fn find_latest_round(&self, kind: ScheduleKind) -> DatabaseResult<Option<ConsensusRound>> {
+    let row = query_as::<_, ConsensusRoundRow>(
+      r#"
+      SELECT
+        cr.id AS round_id,
+        cr.schedule_kind::text AS schedule_kind,
+        CASE WHEN cr.closed_at IS NULL THEN 'open' ELSE 'closed' END AS status,
+        cr.opened_at,
+        cr.min_close_at,
+        cr.expires_at,
+        cr.closed_at,
+        cr.winning_candidate_id,
+        CASE
+          WHEN cr.status = 'expired' AND cr.resolution IS NULL THEN 'no_quorum'
+          ELSE cr.resolution::text
+        END AS resolution,
+        cr.normalization_version,
+        cr.result,
+        cp.id,
+        cp.min_duration_micros,
+        cp.max_duration_micros,
+        cp.min_contributors,
+        cp.min_winning_votes,
+        cp.min_agreement_bps
+      FROM consensus_rounds AS cr
+      JOIN consensus_policies AS cp
+        ON cp.id = cr.policy_id
+      WHERE cr.schedule_kind = $1::text::schedule_kind
+      ORDER BY cr.opened_at DESC, cr.id DESC
+      LIMIT 1
+      "#,
+    )
+    .bind(kind.to_string())
+    .fetch_optional(&self.0)
+    .await?;
+
+    row.map(|row| Ok(row.try_into()?)).transpose()
+  }
+
+  async fn find_round_for_update(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    id: ConsensusRoundId,
+  ) -> DatabaseResult<Option<ConsensusRound>> {
+    let row = query_as::<_, ConsensusRoundRow>(
+      r#"
+      SELECT
+        cr.id AS round_id,
+        cr.schedule_kind::text AS schedule_kind,
+        cr.status::text AS status,
+        cr.opened_at,
+        cr.min_close_at,
+        cr.expires_at,
+        cr.closed_at,
+        cr.winning_candidate_id,
+        cr.resolution::text AS resolution,
+        cr.normalization_version,
+        cr.result,
+        cp.id,
+        cp.min_duration_micros,
+        cp.max_duration_micros,
+        cp.min_contributors,
+        cp.min_winning_votes,
+        cp.min_agreement_bps
+      FROM consensus_rounds AS cr
+      JOIN consensus_policies AS cp 
+        ON cp.id = cr.policy_id
+      WHERE cr.id = $1
+      FOR UPDATE
+      "#,
+    )
+    .bind(id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    row.map(|row| Ok(row.try_into()?)).transpose()
   }
 }

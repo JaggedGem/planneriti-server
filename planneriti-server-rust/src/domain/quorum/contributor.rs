@@ -83,6 +83,18 @@ pub enum ConsensusRoundStatus {
   },
 }
 
+impl std::fmt::Display for ConsensusRoundStatus {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::Open => "open",
+      Self::Closed {
+        closed_at: _,
+        resolution: _,
+      } => "closed",
+    })
+  }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConsensusRoundId(pub Uuid);
 
