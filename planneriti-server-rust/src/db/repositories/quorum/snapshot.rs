@@ -59,4 +59,29 @@ impl ScheduleSnapshotRepository for Database {
 
     Ok(row.map(TryInto::try_into).transpose()?)
   }
+
+  async fn find_by_hash(
+    &self,
+    kind: ScheduleKind,
+    normalization_version: NormalizationVersion,
+    content_hash: &ScheduleContentHash,
+  ) -> DatabaseResult<Option<ScheduleSnapshot>> {
+    let row = query_as::<_, ScheduleSnapshotRow>(
+      r#"
+      SELECT id, schedule_kind, round_id, candidate_id, content_hash, 
+        normalization_version, payload, source, created_at, verified_by
+      FROM schedule_snapshots
+      WHERE schedule_kind = $1
+        AND normalization_version = $2
+        AND content_hash = $3
+      "#,
+    )
+    .bind(kind)
+    .bind(i32::from(normalization_version.0))
+    .bind(content_hash.0)
+    .fetch_optional(&self.0)
+    .await?;
+
+    Ok(row.map(TryInto::try_into).transpose()?)
+  }
 }
