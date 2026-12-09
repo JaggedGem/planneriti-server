@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use sqlx::{Postgres, QueryBuilder, Transaction, query_as};
+use sqlx::{Postgres, QueryBuilder, Transaction, query, query_as};
 
 use crate::{
   common::PaginatedResult,
@@ -9,6 +9,7 @@ use crate::{
       ConsensusRoundFilters, ConsensusRoundListQuery, ConsensusRoundListRow, ConsensusRoundRow,
       ConsensusRoundSortField, ConsensusRoundSorting, NewConsensusRound,
     },
+    repositories::quorum::ConsensusPolicyRepository,
   },
   domain::{
     error::{DomainError, DomainResult},
@@ -315,5 +316,95 @@ impl ConsensusRoundRepository for Database {
     .await?;
 
     row.map(|row| Ok(row.try_into()?)).transpose()
+  }
+
+  async fn list_evaluable_rounds(&self, now: DateTime<Utc>) -> DatabaseResult<Vec<ConsensusRound>> {
+    let rows = query_as::<_, ConsensusRoundRow>(
+      r#"
+      SELECT
+        cr.id AS round_id,
+        cr.schedule_kind::text AS schedule_kind,
+        'open'::text AS status,
+        cr.opened_at,
+        cr.min_close_at,
+        cr.expires_at,
+        cr.closed_at,
+        cr.winning_candidate_id,
+        cr.resolution::text AS resolution,
+        cr.normalization_version,
+        cr.result,
+        cp.id,
+        cp.min_duration_micros,
+        cp.max_duration_micros,
+        cp.min_contributors,
+        cp.min_winning_votes,
+        cp.min_agreement_bps
+      FROM consensus_rounds AS cr
+      JOIN consensus_policies AS cp
+        ON cp.id = cr.policy_id
+      WHERE cr.status = 'collecting'
+        AND cr.min_close_at <= $1
+      ORDER BY cr.expires_at, cr.id
+      "#,
+    )
+    .bind(now)
+    .fetch_all(&self.0)
+    .await?;
+
+    let rounds = rows
+      .into_iter()
+      .map(TryInto::try_into)
+      .collect::<DomainResult<Vec<ConsensusRound>>>()?;
+
+    Ok(rounds)
+  }
+
+  async fn create_round(&self, round: NewConsensusRound) -> DatabaseResult<ConsensusRound> {
+    let normalization_version: i16 = round
+      .normalization_version
+      .0
+      .try_into()
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+
+    let policy = self
+      .find_policy(round.policy_id)
+      .await?
+      .ok_or(DomainError::InexistentConsensusPolicy)?;
+
+    let min_close_at = round.opened_at + policy.min_duration;
+    let expires_at = round.opened_at + policy.max_duration;
+
+    query(
+      r#"
+      INSERT INTO consensus_rounds (
+        id, schedule_kind, opened_at, policy_id, normalization_version,
+        status, min_close_at, expires_at
+      ) VALUES (
+        $1, $2::text::schedule_kind, $3, $4, $5, 
+        $6::text::consensus_round_status, $7, $8
+      )
+      "#,
+    )
+    .bind(round.id.0)
+    .bind(round.schedule_kind.to_string())
+    .bind(round.opened_at)
+    .bind(round.policy_id.0)
+    .bind(normalization_version)
+    .bind(ConsensusRoundStatus::Open.to_string())
+    .bind(min_close_at)
+    .bind(expires_at)
+    .execute(&self.0)
+    .await?;
+
+    Ok(ConsensusRound {
+      id: round.id,
+      schedule_kind: round.schedule_kind,
+      opened_at: round.opened_at,
+      policy,
+      status: ConsensusRoundStatus::Open,
+      normalization_version: round.normalization_version,
+      min_close_at,
+      expires_at,
+    })
   }
 }

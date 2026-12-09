@@ -54,6 +54,9 @@ pub enum DomainError {
   #[error("Failed to map the schedule kind to its domain representation")]
   InvalidScheduleKind,
 
+  #[error("Consensus policy duration is out of range for storage in microseconds")]
+  InvalidConsensusPolicyDuration,
+
   #[error("The closed_at and reason fields are required when the state of the round is closed")]
   RequiredClosedMetadata,
 
@@ -65,6 +68,9 @@ pub enum DomainError {
 
   #[error("Failed to map the consensus round resolution to its domain representation")]
   InvalidRoundResolution,
+
+  #[error("The referenced consensus policy does not exist")]
+  InexistentConsensusPolicy,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

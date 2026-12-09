@@ -162,6 +162,8 @@ pub struct ConsensusRound {
   pub policy: ConsensusPolicy,
   pub status: ConsensusRoundStatus,
   pub normalization_version: NormalizationVersion,
+  pub min_close_at: DateTime<Utc>,
+  pub expires_at: DateTime<Utc>,
 }
 
 impl ConsensusRound {
@@ -218,6 +220,8 @@ impl TryFrom<ConsensusRoundRow> for ConsensusRound {
       opened_at: row.opened_at,
       policy,
       status,
+      min_close_at: row.min_close_at,
+      expires_at: row.expires_at,
     })
   }
 }
