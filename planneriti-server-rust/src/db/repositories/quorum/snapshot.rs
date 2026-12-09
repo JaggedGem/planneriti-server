@@ -1,18 +1,19 @@
-use sqlx::{Postgres, QueryBuilder, query_as};
+use sqlx::{Postgres, QueryBuilder, query_as, types::Json};
 
 use crate::{
   common::PaginatedResult,
   db::{
     Database, DatabaseResult,
     models::quorum::snapshot::{
-      NewScheduleSnapshot, ScheduleSnapshotListRow, ScheduleSnapshotRow, SnapshotFilters,
-      SnapshotListQuery,
+      NewScheduleSnapshot, ScheduleSnapshotListRow, ScheduleSnapshotRow, ScheduleSnapshotSourceRow,
+      SnapshotFilters, SnapshotListQuery,
     },
   },
   domain::{
     error::{DomainError, DomainResult},
     quorum::contributor::{
-      NormalizationVersion, ScheduleContentHash, ScheduleKind, ScheduleSnapshot, ScheduleSnapshotId,
+      NormalizationVersion, ScheduleContentHash, ScheduleKind, ScheduleSnapshot,
+      ScheduleSnapshotId, ScheduleSnapshotSource,
     },
     schedule::date_override::SortDirection,
   },
@@ -188,5 +189,52 @@ impl ScheduleSnapshotRepository for Database {
       page: pagination.page,
       per_page: pagination.per_page,
     })
+  }
+
+  async fn create(&self, snapshot: NewScheduleSnapshot) -> DatabaseResult<ScheduleSnapshot> {
+    let (source, round_id, candidate_id, verified_by) = match snapshot.source {
+      ScheduleSnapshotSource::Consensus {
+        round_id,
+        candidate_id,
+      } => (
+        ScheduleSnapshotSourceRow::Consensus,
+        Some(round_id.0),
+        Some(candidate_id.0),
+        None,
+      ),
+      ScheduleSnapshotSource::AdminVerified { verified_by } => (
+        ScheduleSnapshotSourceRow::AdminVerified,
+        None,
+        None,
+        Some(verified_by.0),
+      ),
+    };
+
+    let row = query_as::<_, ScheduleSnapshotRow>(
+      r#"
+      INSERT INTO schedule_snapshots (
+        id, schedule_kind, content_hash, normalization_version, 
+        payload, source, created_at, round_id, candidate_id, verified_by
+      ) VALUES (
+        $1, $2, $3, $4, 
+        $5, $6, $7, $8. $9, $10
+      ) RETURNING id, schedule_kind, round_id, candidate_id, content_hash, 
+        normalization_version, payload, source, created_at, verified_by
+      "#,
+    )
+    .bind(snapshot.id.0)
+    .bind(snapshot.schedule_kind)
+    .bind(snapshot.content_hash.0)
+    .bind(i32::from(snapshot.normalization_version.0))
+    .bind(Json(snapshot.payload))
+    .bind(source)
+    .bind(snapshot.created_at)
+    .bind(round_id)
+    .bind(candidate_id)
+    .bind(verified_by)
+    .fetch_one(&self.0)
+    .await?;
+
+    Ok(row.try_into()?)
   }
 }
