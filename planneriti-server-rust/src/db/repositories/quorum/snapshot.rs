@@ -1,8 +1,10 @@
+use sqlx::query_as;
+
 use crate::{
   common::PaginatedResult,
   db::{
-    DatabaseResult,
-    models::quorum::snapshot::{NewScheduleSnapshot, SnapshotListQuery},
+    Database, DatabaseResult,
+    models::quorum::snapshot::{NewScheduleSnapshot, ScheduleSnapshotRow, SnapshotListQuery},
   },
   domain::quorum::contributor::{
     NormalizationVersion, ScheduleContentHash, ScheduleKind, ScheduleSnapshot, ScheduleSnapshotId,
@@ -39,4 +41,22 @@ pub trait ScheduleSnapshotRepository: Send + Sync {
     &self,
     query: SnapshotListQuery,
   ) -> impl Future<Output = DatabaseResult<PaginatedResult<ScheduleSnapshot>>> + Send;
+}
+
+impl ScheduleSnapshotRepository for Database {
+  async fn find_by_id(&self, id: ScheduleSnapshotId) -> DatabaseResult<Option<ScheduleSnapshot>> {
+    let row = query_as::<_, ScheduleSnapshotRow>(
+      r#"
+      SELECT id, schedule_kind, round_id, candidate_id, content_hash, 
+        normalization_version, payload, source, created_at, verified_by
+      FROM schedule_snapshots
+      WHERE id = $1
+      "#,
+    )
+    .bind(id.0)
+    .fetch_optional(&self.0)
+    .await?;
+
+    Ok(row.map(TryInto::try_into).transpose()?)
+  }
 }

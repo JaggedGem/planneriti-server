@@ -6,7 +6,8 @@ use planneriti_server_rust::{
   db::{
     DatabaseError,
     models::quorum::consensus::round::{
-      ConsensusRoundFilters, ConsensusRoundListQuery, ConsensusRoundStatusFilter, NewConsensusRound,
+      ConsensusResolutionRow, ConsensusRoundFilters, ConsensusRoundListQuery,
+      ConsensusRoundStatusFilter, NewConsensusRound,
     },
     repositories::quorum::{ConsensusPolicyRepository, ConsensusRoundRepository},
   },
@@ -92,6 +93,13 @@ async fn accepted_round_copies_its_winning_payload_and_can_only_close_once() {
     .unwrap();
   assert_eq!(active.id, round_id);
   assert!(matches!(active.status, ConsensusRoundStatus::Open));
+  let latest = database
+    .find_latest_round(ScheduleKind::Thesis)
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(latest.id, other_round_id);
+  assert_eq!(latest.schedule_kind, ScheduleKind::Thesis);
 
   let (first, second) = tokio::join!(
     database.finalize_round(round_id, acceptance(winner)),
@@ -161,9 +169,21 @@ async fn finalized_rounds_use_schema_statuses_and_remain_readable() {
     .unwrap();
 
   for (resolution, expected_status, expected_resolution) in [
-    (ConsensusResolution::NoQuorum, "expired", "no_quorum"),
-    (ConsensusResolution::Rejected, "rejected", "rejected"),
-    (ConsensusResolution::Cancelled, "cancelled", "cancelled"),
+    (
+      ConsensusResolution::NoQuorum,
+      ConsensusRoundStatusFilter::NoQuorum,
+      ConsensusResolutionRow::NoQuorum,
+    ),
+    (
+      ConsensusResolution::Rejected,
+      ConsensusRoundStatusFilter::Rejected,
+      ConsensusResolutionRow::Rejected,
+    ),
+    (
+      ConsensusResolution::Cancelled,
+      ConsensusRoundStatusFilter::Cancelled,
+      ConsensusResolutionRow::Cancelled,
+    ),
   ] {
     let id = ConsensusRoundId(Uuid::new_v4());
     database
@@ -185,17 +205,14 @@ async fn finalized_rounds_use_schema_statuses_and_remain_readable() {
         .is_some()
     );
 
-    let stored: (String, String, bool) = sqlx::query_as(
-      "SELECT status::text, resolution::text, result IS NULL FROM consensus_rounds WHERE id = $1",
+    let stored: (ConsensusRoundStatusFilter, ConsensusResolutionRow, bool) = sqlx::query_as(
+      "SELECT status, resolution, result IS NULL FROM consensus_rounds WHERE id = $1",
     )
     .bind(id.0)
     .fetch_one(&database.0)
     .await
     .unwrap();
-    assert_eq!(
-      stored,
-      (expected_status.into(), expected_resolution.into(), true)
-    );
+    assert_eq!(stored, (expected_status, expected_resolution, true));
 
     // Older rows with these statuses may lack an explicit resolution.
     sqlx::query("UPDATE consensus_rounds SET resolution = NULL WHERE id = $1")
@@ -204,10 +221,27 @@ async fn finalized_rounds_use_schema_statuses_and_remain_readable() {
       .await
       .unwrap();
     let round = database.find_round(id).await.unwrap().unwrap();
-    let ConsensusRoundStatus::Closed { resolution, .. } = round.status else {
+    let ConsensusRoundStatus::Closed {
+      resolution: stored_resolution,
+      ..
+    } = round.status
+    else {
       panic!("expected a closed round");
     };
-    assert_eq!(resolution.to_string(), expected_resolution);
+    assert_eq!(stored_resolution, resolution);
+
+    let rounds = database
+      .list_rounds(ConsensusRoundListQuery {
+        filters: ConsensusRoundFilters {
+          schedule_kind: Some(ScheduleKind::Exam),
+          status: Some(expected_status),
+        },
+        ..Default::default()
+      })
+      .await
+      .unwrap();
+    assert_eq!(rounds.total, 1);
+    assert_eq!(rounds.items[0].id, id);
   }
 
   let rounds = database

@@ -4,9 +4,14 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::{
-  db::models::quorum::consensus::{
-    candidate::ScheduleCandidateRow, observation::ScheduleObservationRow,
-    policy::ConsensusPolicyRow, round::ConsensusRoundRow,
+  db::models::quorum::{
+    consensus::{
+      candidate::ScheduleCandidateRow,
+      observation::ScheduleObservationRow,
+      policy::ConsensusPolicyRow,
+      round::{ConsensusResolutionRow, ConsensusRoundRow},
+    },
+    snapshot::{ScheduleSnapshotRow, ScheduleSnapshotSourceRow},
   },
   domain::{
     admin::session::AdminId,
@@ -68,22 +73,12 @@ pub struct ContributorChallenge {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CandidateId(pub Uuid);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsensusResolution {
   Accepted { winning_candidate_id: CandidateId },
   NoQuorum,
   Rejected,
   Cancelled,
-}
-
-impl std::fmt::Display for ConsensusResolution {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str(match self {
-      Self::Accepted { .. } => "accepted",
-      Self::NoQuorum => "no_quorum",
-      Self::Cancelled => "cancelled",
-      Self::Rejected => "rejected",
-    })
-  }
 }
 
 pub enum ConsensusRoundStatus {
@@ -94,46 +89,14 @@ pub enum ConsensusRoundStatus {
   },
 }
 
-impl std::fmt::Display for ConsensusRoundStatus {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str(match self {
-      Self::Open => "open",
-      Self::Closed {
-        closed_at: _,
-        resolution: _,
-      } => "closed",
-    })
-  }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConsensusRoundId(pub Uuid);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
+#[sqlx(type_name = "schedule_kind", rename_all = "snake_case")]
 pub enum ScheduleKind {
   Exam,
   Thesis,
-}
-
-impl TryFrom<&str> for ScheduleKind {
-  type Error = DomainError;
-
-  fn try_from(value: &str) -> DomainResult<Self> {
-    match value {
-      "exam" => Ok(Self::Exam),
-      "thesis" => Ok(Self::Thesis),
-      _ => Err(DomainError::InvalidScheduleKind),
-    }
-  }
-}
-
-impl std::fmt::Display for ScheduleKind {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str(match self {
-      Self::Exam => "exam",
-      Self::Thesis => "thesis",
-    })
-  }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -191,28 +154,26 @@ impl TryFrom<ConsensusRoundRow> for ConsensusRound {
   type Error = DomainError;
 
   fn try_from(row: ConsensusRoundRow) -> DomainResult<Self> {
-    let schedule_kind: ScheduleKind = row.schedule_kind.as_str().try_into()?;
     let normalization_version: u16 = row
       .normalization_version
       .try_into()
       .map_err(|source| DomainError::InvalidNumberConversion { source })?;
     let policy: ConsensusPolicy = row.policy.try_into()?;
-    let status = match row.status.as_str() {
-      "collecting" => ConsensusRoundStatus::Open,
-      status @ ("accepted" | "expired" | "rejected" | "cancelled") => {
-        // Older rounds can lack an explicit resolution.
-        let resolution = match row.resolution.as_deref().unwrap_or(status) {
-          "expired" | "no_quorum" => ConsensusResolution::NoQuorum,
-          "rejected" => ConsensusResolution::Rejected,
-          "cancelled" => ConsensusResolution::Cancelled,
-          "accepted" => ConsensusResolution::Accepted {
+    let status = match row.status.resolution() {
+      None => ConsensusRoundStatus::Open,
+      Some(default_resolution) => {
+        // Older closed rounds can lack an explicit resolution.
+        let resolution = match row.resolution.unwrap_or(default_resolution) {
+          ConsensusResolutionRow::NoQuorum => ConsensusResolution::NoQuorum,
+          ConsensusResolutionRow::Rejected => ConsensusResolution::Rejected,
+          ConsensusResolutionRow::Cancelled => ConsensusResolution::Cancelled,
+          ConsensusResolutionRow::Accepted => ConsensusResolution::Accepted {
             winning_candidate_id: CandidateId(
               row
                 .winning_candidate_id
                 .ok_or(DomainError::RequiredWinningCandidateId)?,
             ),
           },
-          _ => Err(DomainError::InvalidRoundResolution)?,
         };
 
         ConsensusRoundStatus::Closed {
@@ -220,12 +181,11 @@ impl TryFrom<ConsensusRoundRow> for ConsensusRound {
           resolution,
         }
       }
-      _ => Err(DomainError::InvalidRoundStatus)?,
     };
 
     Ok(Self {
       id: ConsensusRoundId(row.id),
-      schedule_kind,
+      schedule_kind: row.schedule_kind,
       normalization_version: NormalizationVersion(normalization_version),
       opened_at: row.opened_at,
       policy,
@@ -422,6 +382,46 @@ pub struct ScheduleSnapshot {
   pub payload: SchedulePayload,
   pub source: ScheduleSnapshotSource,
   pub created_at: DateTime<Utc>,
+}
+
+impl TryFrom<ScheduleSnapshotRow> for ScheduleSnapshot {
+  type Error = DomainError;
+
+  fn try_from(row: ScheduleSnapshotRow) -> DomainResult<Self> {
+    let content_hash = row
+      .content_hash
+      .try_into()
+      .map_err(|_| DomainError::InvalidContentHash)?;
+    let normalization_version = u16::try_from(row.normalization_version)
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+    let source = match row.source {
+      ScheduleSnapshotSourceRow::Consensus => ScheduleSnapshotSource::Consensus {
+        round_id: ConsensusRoundId(row.round_id.ok_or(DomainError::InvalidSnapshotProvenance)?),
+        candidate_id: CandidateId(
+          row
+            .candidate_id
+            .ok_or(DomainError::InvalidSnapshotProvenance)?,
+        ),
+      },
+      ScheduleSnapshotSourceRow::AdminVerified => ScheduleSnapshotSource::AdminVerified {
+        verified_by: AdminId(
+          row
+            .verified_by
+            .ok_or(DomainError::InvalidSnapshotProvenance)?,
+        ),
+      },
+    };
+
+    Ok(Self {
+      id: ScheduleSnapshotId(row.id),
+      schedule_kind: row.schedule_kind,
+      content_hash: ScheduleContentHash(content_hash),
+      normalization_version: NormalizationVersion(normalization_version),
+      payload: row.payload,
+      source,
+      created_at: row.created_at,
+    })
+  }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

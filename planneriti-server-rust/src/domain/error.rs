@@ -51,8 +51,8 @@ pub enum DomainError {
   #[error("Failed to map the invalidation reason to its domain representation")]
   InvalidInvalidationReason,
 
-  #[error("Failed to map the schedule kind to its domain representation")]
-  InvalidScheduleKind,
+  #[error("The snapshot is missing required provenance")]
+  InvalidSnapshotProvenance,
 
   #[error("Consensus policy duration is out of range for storage in microseconds")]
   InvalidConsensusPolicyDuration,
@@ -62,12 +62,6 @@ pub enum DomainError {
 
   #[error("The winning candidate id is required when the status of the round is accepted")]
   RequiredWinningCandidateId,
-
-  #[error("Failed to map the consensus round status to its domain representation")]
-  InvalidRoundStatus,
-
-  #[error("Failed to map the consensus round resolution to its domain representation")]
-  InvalidRoundResolution,
 
   #[error("The referenced consensus policy does not exist")]
   InexistentConsensusPolicy,
