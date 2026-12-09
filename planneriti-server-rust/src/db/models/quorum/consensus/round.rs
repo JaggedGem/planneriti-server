@@ -1,11 +1,8 @@
 use chrono::{DateTime, Utc};
-use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::domain::{
-  quorum::contributor::{
-    ConsensusPolicyId, ConsensusRoundId, NormalizationVersion, ScheduleKind, SchedulePayload,
-  },
+  quorum::contributor::{ConsensusPolicyId, ConsensusRoundId, NormalizationVersion, ScheduleKind},
   schedule::date_override::{Pagination, SortDirection},
 };
 
@@ -83,7 +80,6 @@ pub struct ConsensusRoundRow {
   pub closed_at: Option<DateTime<Utc>>,
   pub winning_candidate_id: Option<Uuid>,
   pub resolution: Option<String>,
-  pub result: Option<Json<SchedulePayload>>,
 }
 
 #[derive(Debug, sqlx::FromRow)]

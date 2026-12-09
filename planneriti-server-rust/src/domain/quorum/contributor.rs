@@ -75,6 +75,17 @@ pub enum ConsensusResolution {
   Cancelled,
 }
 
+impl std::fmt::Display for ConsensusResolution {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::Accepted { .. } => "accepted",
+      Self::NoQuorum => "no_quorum",
+      Self::Cancelled => "cancelled",
+      Self::Rejected => "rejected",
+    })
+  }
+}
+
 pub enum ConsensusRoundStatus {
   Open,
   Closed {
@@ -187,12 +198,11 @@ impl TryFrom<ConsensusRoundRow> for ConsensusRound {
       .map_err(|source| DomainError::InvalidNumberConversion { source })?;
     let policy: ConsensusPolicy = row.policy.try_into()?;
     let status = match row.status.as_str() {
-      "open" => ConsensusRoundStatus::Open,
-      "closed" => {
-        let resolution = row.resolution.ok_or(DomainError::RequiredClosedMetadata)?;
-
-        let resolution: ConsensusResolution = match resolution.as_str() {
-          "no_quorum" => ConsensusResolution::NoQuorum,
+      "collecting" => ConsensusRoundStatus::Open,
+      status @ ("accepted" | "expired" | "rejected" | "cancelled") => {
+        // Older rounds can lack an explicit resolution.
+        let resolution = match row.resolution.as_deref().unwrap_or(status) {
+          "expired" | "no_quorum" => ConsensusResolution::NoQuorum,
           "rejected" => ConsensusResolution::Rejected,
           "cancelled" => ConsensusResolution::Cancelled,
           "accepted" => ConsensusResolution::Accepted {
@@ -229,6 +239,7 @@ impl TryFrom<ConsensusRoundRow> for ConsensusRound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScheduleContentHash(pub [u8; 32]);
 
+// todo: implement data structure
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SchedulePayload {}
 

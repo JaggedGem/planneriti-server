@@ -4,10 +4,11 @@ use sqlx::{Postgres, QueryBuilder, Transaction, query, query_as};
 use crate::{
   common::PaginatedResult,
   db::{
-    Database, DatabaseResult,
+    Database, DatabaseError, DatabaseResult,
     models::quorum::consensus::round::{
       ConsensusRoundFilters, ConsensusRoundListQuery, ConsensusRoundListRow, ConsensusRoundRow,
-      ConsensusRoundSortField, ConsensusRoundSorting, NewConsensusRound,
+      ConsensusRoundSortField, ConsensusRoundSorting, ConsensusRoundStatusFilter,
+      NewConsensusRound,
     },
     repositories::quorum::ConsensusPolicyRepository,
   },
@@ -58,6 +59,7 @@ pub trait ConsensusRoundRepository: Send + Sync {
     id: ConsensusRoundId,
   ) -> impl Future<Output = DatabaseResult<Option<ConsensusRound>>> + Send;
 
+  /// Closes a collecting round. Returns `None` if the round is missing or already closed.
   fn finalize_round(
     &self,
     id: ConsensusRoundId,
@@ -69,11 +71,22 @@ fn apply_filters(query: &mut QueryBuilder<Postgres>, filters: &ConsensusRoundFil
   if let Some(schedule_kind) = filters.schedule_kind {
     query
       .push(" AND schedule_kind = ")
-      .push_bind(schedule_kind.to_string());
+      .push_bind(schedule_kind.to_string())
+      .push("::text::schedule_kind");
   }
 
   if let Some(status) = filters.status {
-    query.push(" AND status = ").push_bind(status.to_string());
+    let status = match status {
+      ConsensusRoundStatusFilter::Open => "collecting",
+      ConsensusRoundStatusFilter::Accepted => "accepted",
+      ConsensusRoundStatusFilter::NoQuorum => "expired",
+      ConsensusRoundStatusFilter::Rejected => "rejected",
+      ConsensusRoundStatusFilter::Cancelled => "cancelled",
+    };
+    query
+      .push(" AND status = ")
+      .push_bind(status)
+      .push("::text::consensus_round_status");
   }
 }
 
@@ -92,7 +105,6 @@ impl ConsensusRoundRepository for Database {
         cr.winning_candidate_id,
         cr.resolution::text AS resolution,
         cr.normalization_version,
-        cr.result,
         cp.id,
         cp.min_duration_micros,
         cp.max_duration_micros,
@@ -135,7 +147,6 @@ impl ConsensusRoundRepository for Database {
         cr.winning_candidate_id,
         cr.resolution::text AS resolution,
         cr.normalization_version,
-        cr.result,
         cp.id,
         cp.min_duration_micros,
         cp.max_duration_micros,
@@ -179,7 +190,7 @@ impl ConsensusRoundRepository for Database {
       Some(row) => u64::try_from(row.total).map_err(|_| DomainError::InvalidTotalNumber)?,
       None => {
         let mut query =
-          QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM schedule_observations WHERE TRUE");
+          QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM consensus_rounds WHERE TRUE");
 
         apply_filters(&mut query, &filters);
 
@@ -218,7 +229,6 @@ impl ConsensusRoundRepository for Database {
         cr.winning_candidate_id,
         cr.resolution::text AS resolution,
         cr.normalization_version,
-        cr.result,
         cp.id,
         cp.min_duration_micros,
         cp.max_duration_micros,
@@ -228,12 +238,11 @@ impl ConsensusRoundRepository for Database {
       FROM consensus_rounds AS cr
       JOIN consensus_policies AS cp 
         ON cp.id = cr.policy_id
-      WHERE cr.schedule_kind = $1
-        AND cr.status = $2
+      WHERE cr.schedule_kind = $1::text::schedule_kind
+        AND cr.status = 'collecting'
       "#,
     )
     .bind(kind.to_string())
-    .bind(ConsensusRoundStatus::Open.to_string())
     .fetch_optional(&self.0)
     .await?;
 
@@ -246,18 +255,14 @@ impl ConsensusRoundRepository for Database {
       SELECT
         cr.id AS round_id,
         cr.schedule_kind::text AS schedule_kind,
-        CASE WHEN cr.closed_at IS NULL THEN 'open' ELSE 'closed' END AS status,
+        cr.status::text AS status,
         cr.opened_at,
         cr.min_close_at,
         cr.expires_at,
         cr.closed_at,
         cr.winning_candidate_id,
-        CASE
-          WHEN cr.status = 'expired' AND cr.resolution IS NULL THEN 'no_quorum'
-          ELSE cr.resolution::text
-        END AS resolution,
+        cr.resolution::text AS resolution,
         cr.normalization_version,
-        cr.result,
         cp.id,
         cp.min_duration_micros,
         cp.max_duration_micros,
@@ -297,7 +302,6 @@ impl ConsensusRoundRepository for Database {
         cr.winning_candidate_id,
         cr.resolution::text AS resolution,
         cr.normalization_version,
-        cr.result,
         cp.id,
         cp.min_duration_micros,
         cp.max_duration_micros,
@@ -324,7 +328,7 @@ impl ConsensusRoundRepository for Database {
       SELECT
         cr.id AS round_id,
         cr.schedule_kind::text AS schedule_kind,
-        'open'::text AS status,
+        cr.status::text AS status,
         cr.opened_at,
         cr.min_close_at,
         cr.expires_at,
@@ -332,7 +336,6 @@ impl ConsensusRoundRepository for Database {
         cr.winning_candidate_id,
         cr.resolution::text AS resolution,
         cr.normalization_version,
-        cr.result,
         cp.id,
         cp.min_duration_micros,
         cp.max_duration_micros,
@@ -360,12 +363,6 @@ impl ConsensusRoundRepository for Database {
   }
 
   async fn create_round(&self, round: NewConsensusRound) -> DatabaseResult<ConsensusRound> {
-    let normalization_version: i16 = round
-      .normalization_version
-      .0
-      .try_into()
-      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
-
     let policy = self
       .find_policy(round.policy_id)
       .await?
@@ -380,8 +377,7 @@ impl ConsensusRoundRepository for Database {
         id, schedule_kind, opened_at, policy_id, normalization_version,
         status, min_close_at, expires_at
       ) VALUES (
-        $1, $2::text::schedule_kind, $3, $4, $5, 
-        $6::text::consensus_round_status, $7, $8
+        $1, $2::text::schedule_kind, $3, $4, $5, 'collecting', $6, $7
       )
       "#,
     )
@@ -389,8 +385,7 @@ impl ConsensusRoundRepository for Database {
     .bind(round.schedule_kind.to_string())
     .bind(round.opened_at)
     .bind(round.policy_id.0)
-    .bind(normalization_version)
-    .bind(ConsensusRoundStatus::Open.to_string())
+    .bind(i32::from(round.normalization_version.0))
     .bind(min_close_at)
     .bind(expires_at)
     .execute(&self.0)
@@ -406,5 +401,76 @@ impl ConsensusRoundRepository for Database {
       min_close_at,
       expires_at,
     })
+  }
+
+  async fn finalize_round(
+    &self,
+    id: ConsensusRoundId,
+    finalization: ConsensusResolution,
+  ) -> DatabaseResult<Option<ConsensusRound>> {
+    let winning_candidate_id = match &finalization {
+      ConsensusResolution::Accepted {
+        winning_candidate_id,
+      } => Some(winning_candidate_id.0),
+      ConsensusResolution::NoQuorum
+      | ConsensusResolution::Rejected
+      | ConsensusResolution::Cancelled => None,
+    };
+
+    // Roll back if the updated row cannot be converted to a domain round.
+    let mut tx = self.0.begin().await?;
+    let row = query_as::<_, ConsensusRoundRow>(
+      r#"
+      UPDATE consensus_rounds AS cr
+      SET closed_at = statement_timestamp(),
+        status = (
+          CASE $2::text WHEN 'no_quorum' THEN 'expired' ELSE $2 END
+        )::consensus_round_status,
+        resolution = $2::text::round_resolution,
+        winning_candidate_id = sc.id,
+        result = sc.payload
+      FROM consensus_policies AS cp
+      LEFT JOIN schedule_candidates AS sc ON sc.round_id = $1 AND sc.id = $3
+      WHERE cr.id = $1 AND cr.status = 'collecting' AND cp.id = cr.policy_id
+      RETURNING
+        cr.id AS round_id,
+        cr.schedule_kind::text AS schedule_kind,
+        cr.status::text AS status,
+        cr.opened_at,
+        cr.min_close_at,
+        cr.expires_at,
+        cr.closed_at,
+        cr.winning_candidate_id,
+        cr.resolution::text AS resolution,
+        cr.normalization_version,
+        cp.id,
+        cp.min_duration_micros,
+        cp.max_duration_micros,
+        cp.min_contributors,
+        cp.min_winning_votes,
+        cp.min_agreement_bps
+      "#,
+    )
+    .bind(id.0)
+    .bind(finalization.to_string())
+    .bind(winning_candidate_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| {
+      match error
+        .as_database_error()
+        .and_then(|error| error.constraint())
+      {
+        Some("consensus_rounds_winning_candidate" | "consensus_rounds_winning_candidate_fk") => {
+          DatabaseError::ScheduleCandidateNotFound
+        }
+        _ => error.into(),
+      }
+    })?;
+
+    let round = row.map(ConsensusRound::try_from).transpose()?;
+    tx.commit().await?;
+
+    Ok(round)
   }
 }
