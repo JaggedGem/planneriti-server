@@ -57,3 +57,10 @@ pub enum ScheduleSnapshotSourceRow {
   Consensus,
   AdminVerified,
 }
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct ScheduleSnapshotListRow {
+  #[sqlx(flatten)]
+  pub snapshot: ScheduleSnapshotRow,
+  pub total: i64,
+}

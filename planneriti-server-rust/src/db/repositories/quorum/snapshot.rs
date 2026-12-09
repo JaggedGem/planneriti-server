@@ -1,13 +1,20 @@
-use sqlx::query_as;
+use sqlx::{Postgres, QueryBuilder, query_as};
 
 use crate::{
   common::PaginatedResult,
   db::{
     Database, DatabaseResult,
-    models::quorum::snapshot::{NewScheduleSnapshot, ScheduleSnapshotRow, SnapshotListQuery},
+    models::quorum::snapshot::{
+      NewScheduleSnapshot, ScheduleSnapshotListRow, ScheduleSnapshotRow, SnapshotFilters,
+      SnapshotListQuery,
+    },
   },
-  domain::quorum::contributor::{
-    NormalizationVersion, ScheduleContentHash, ScheduleKind, ScheduleSnapshot, ScheduleSnapshotId,
+  domain::{
+    error::{DomainError, DomainResult},
+    quorum::contributor::{
+      NormalizationVersion, ScheduleContentHash, ScheduleKind, ScheduleSnapshot, ScheduleSnapshotId,
+    },
+    schedule::date_override::SortDirection,
   },
 };
 
@@ -41,6 +48,18 @@ pub trait ScheduleSnapshotRepository: Send + Sync {
     &self,
     query: SnapshotListQuery,
   ) -> impl Future<Output = DatabaseResult<PaginatedResult<ScheduleSnapshot>>> + Send;
+}
+
+fn apply_filters(query: &mut QueryBuilder<Postgres>, filters: &SnapshotFilters) {
+  if let Some(schedule_kind) = filters.schedule_kind {
+    query.push(" AND schedule_kind = ").push_bind(schedule_kind);
+  }
+
+  if let Some(normalization_version) = filters.normalization_version {
+    query
+      .push(" AND normalization_version = ")
+      .push_bind(i32::from(normalization_version.0));
+  }
 }
 
 impl ScheduleSnapshotRepository for Database {
@@ -83,5 +102,91 @@ impl ScheduleSnapshotRepository for Database {
     .await?;
 
     Ok(row.map(TryInto::try_into).transpose()?)
+  }
+
+  async fn find_latest(&self, kind: ScheduleKind) -> DatabaseResult<Option<ScheduleSnapshot>> {
+    let row = query_as::<_, ScheduleSnapshotRow>(
+      r#"
+      SELECT id, schedule_kind, round_id, candidate_id, content_hash, 
+        normalization_version, payload, source, created_at, verified_by
+      FROM schedule_snapshots
+      WHERE schedule_kind = $1
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1
+      "#,
+    )
+    .bind(kind)
+    .fetch_optional(&self.0)
+    .await?;
+
+    Ok(row.map(TryInto::try_into).transpose()?)
+  }
+
+  async fn list(
+    &self,
+    query: SnapshotListQuery,
+  ) -> DatabaseResult<PaginatedResult<ScheduleSnapshot>> {
+    let filters = query.filters;
+
+    let pagination = query.pagination;
+
+    let sort_direction = query.sort_direction;
+
+    let mut query = QueryBuilder::<Postgres>::new(
+      r#"
+      SELECT id, schedule_kind, round_id, candidate_id, content_hash, 
+        normalization_version, payload, source, created_at, verified_by,
+        COUNT(*) OVER() AS total
+      FROM schedule_snapshots
+      WHERE TRUE
+      "#,
+    );
+
+    apply_filters(&mut query, &filters);
+
+    query.push(format!(
+      " ORDER BY created_at {}",
+      match sort_direction {
+        SortDirection::Asc => "ASC",
+        SortDirection::Desc => "DESC",
+      }
+    ));
+
+    query
+      .push(" OFFSET ")
+      .push_bind(pagination.offset())
+      .push(" LIMIT ")
+      .push_bind(pagination.limit());
+
+    let rows = query
+      .build_query_as::<ScheduleSnapshotListRow>()
+      .fetch_all(&self.0)
+      .await?;
+
+    let total = match rows.first() {
+      Some(row) => u64::try_from(row.total).map_err(|_| DomainError::InvalidTotalNumber)?,
+      None => {
+        let mut query =
+          QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM consensus_rounds WHERE TRUE");
+
+        apply_filters(&mut query, &filters);
+
+        let count = query.build_query_scalar::<i64>().fetch_one(&self.0).await?;
+
+        u64::try_from(count).map_err(|_| DomainError::InvalidTotalNumber)?
+      }
+    };
+
+    let rounds = rows
+      .into_iter()
+      .map(|row| row.snapshot.try_into())
+      .collect::<DomainResult<Vec<ScheduleSnapshot>>>()?;
+
+    Ok(PaginatedResult {
+      items: rounds,
+      total,
+      page: pagination.page,
+      per_page: pagination.per_page,
+    })
   }
 }
