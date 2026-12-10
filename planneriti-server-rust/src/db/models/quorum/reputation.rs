@@ -1,6 +1,10 @@
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
 use crate::domain::{
   quorum::contributor::{
     ConsensusRoundId, ContributorId, ReputationDelta, ReputationEventActor, ReputationEventKind,
+    ReputationEventKindRow,
   },
   schedule::date_override::{Pagination, SortDirection},
 };
@@ -35,4 +39,25 @@ pub enum ReputationEventKindFilter {
   ConsensusDisagreement,
   MaliciousSubmission,
   AdministrativeAdjustment,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct ReputationEventRow {
+  pub id: Uuid,
+  pub contributor_id: Uuid,
+  pub round_id: Option<Uuid>,
+  pub kind: ReputationEventKindRow,
+  pub previous_reputation: i16,
+  pub delta: i16,
+  pub new_reputation: i16,
+  pub reason: Option<String>,
+  pub created_at: DateTime<Utc>,
+  pub created_by: Option<Uuid>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct ReputationEventListRow {
+  #[sqlx(flatten)]
+  pub event: ReputationEventRow,
+  pub total: i64,
 }

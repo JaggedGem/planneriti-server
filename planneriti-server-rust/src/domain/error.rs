@@ -65,6 +65,9 @@ pub enum DomainError {
 
   #[error("The referenced consensus policy does not exist")]
   InexistentConsensusPolicy,
+
+  #[error("The round id is required when the reputation event kind is consensus agreement")]
+  RequiredRoundId,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

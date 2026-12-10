@@ -11,6 +11,7 @@ use crate::{
       policy::ConsensusPolicyRow,
       round::{ConsensusResolutionRow, ConsensusRoundRow},
     },
+    reputation::ReputationEventRow,
     snapshot::{ScheduleSnapshotRow, ScheduleSnapshotSourceRow},
   },
   domain::{
@@ -484,6 +485,15 @@ pub enum ReputationEventKind {
   AdministrativeAdjustment,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
+#[sqlx(type_name = "reputation_event_kind", rename_all = "snake_case")]
+pub enum ReputationEventKindRow {
+  ConsensusAgreement,
+  ConsensusDisagreement,
+  MaliciousSubmission,
+  AdministrativeAdjustment,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReputationEventActor {
   System,
@@ -505,5 +515,65 @@ pub struct ReputationEvent {
 impl ReputationEvent {
   pub fn delta(&self) -> ReputationDelta {
     ReputationDelta(i32::from(self.new_reputation.0) - i32::from(self.previous_reputation.0))
+  }
+}
+
+impl TryFrom<ReputationEventRow> for ReputationEvent {
+  type Error = DomainError;
+
+  fn try_from(row: ReputationEventRow) -> DomainResult<Self> {
+    let kind: ReputationEventKind = match row.kind {
+      ReputationEventKindRow::AdministrativeAdjustment => {
+        ReputationEventKind::AdministrativeAdjustment
+      }
+      ReputationEventKindRow::ConsensusAgreement => {
+        let round_id = row.round_id.ok_or(DomainError::RequiredRoundId)?;
+
+        ReputationEventKind::ConsensusAgreement {
+          round_id: ConsensusRoundId(round_id),
+        }
+      }
+      ReputationEventKindRow::ConsensusDisagreement => {
+        let round_id = row.round_id.ok_or(DomainError::RequiredRoundId)?;
+
+        ReputationEventKind::ConsensusDisagreement {
+          round_id: ConsensusRoundId(round_id),
+        }
+      }
+
+      ReputationEventKindRow::MaliciousSubmission => {
+        let round_id = row.round_id.ok_or(DomainError::RequiredRoundId)?;
+
+        ReputationEventKind::MaliciousSubmission {
+          round_id: ConsensusRoundId(round_id),
+        }
+      }
+    };
+
+    let previous_reputation: u16 = row
+      .previous_reputation
+      .try_into()
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+
+    let new_reputation: u16 = row
+      .new_reputation
+      .try_into()
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+
+    let created_by: ReputationEventActor = match row.created_by {
+      Some(val) => ReputationEventActor::Admin(AdminId(val)),
+      None => ReputationEventActor::System,
+    };
+
+    Ok(Self {
+      id: ReputationEventId(row.id),
+      contributor_id: ContributorId(row.contributor_id),
+      kind,
+      created_at: row.created_at,
+      previous_reputation: ContributorReputation(previous_reputation),
+      new_reputation: ContributorReputation(new_reputation),
+      reason: row.reason,
+      created_by,
+    })
   }
 }

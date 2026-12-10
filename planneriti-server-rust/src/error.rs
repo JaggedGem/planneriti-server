@@ -372,7 +372,8 @@ impl AppError {
           | DatabaseError::Query { .. }
           | DatabaseError::Domain(_)
           | DatabaseError::ScheduleCandidateNotFound
-          | DatabaseError::InvalidConfiguration => (
+          | DatabaseError::InvalidConfiguration
+          | DatabaseError::ContributorNotFound => (
             StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::InternalError,
             "An unexpected error occurred".to_owned(),

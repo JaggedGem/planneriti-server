@@ -57,6 +57,9 @@ pub enum DatabaseError {
 
   #[error("Schedule Candidate not found")]
   ScheduleCandidateNotFound,
+
+  #[error("Contributor not found")]
+  ContributorNotFound,
 }
 
 impl From<SqlxError> for DatabaseError {
