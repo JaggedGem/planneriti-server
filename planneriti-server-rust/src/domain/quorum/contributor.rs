@@ -12,6 +12,7 @@ use crate::{
       round::{ConsensusResolutionRow, ConsensusRoundRow},
     },
     contributor::{AttestationStatusRow, ContributorRow, ContributorStatusRow},
+    publication::{SchedulePublicationReasonRow, SchedulePublicationRow},
     reputation::ReputationEventRow,
     snapshot::{ScheduleSnapshotRow, ScheduleSnapshotSourceRow},
   },
@@ -519,6 +520,49 @@ impl SchedulePublication {
 
   pub fn is_stale(&self, now: DateTime<Utc>, ttl: Duration) -> bool {
     now >= self.verified_at + ttl
+  }
+}
+
+impl TryFrom<SchedulePublicationRow> for SchedulePublication {
+  type Error = DomainError;
+
+  fn try_from(row: SchedulePublicationRow) -> DomainResult<Self> {
+    let reason = match row.reason {
+      SchedulePublicationReasonRow::AdminCorrection => SchedulePublicationReason::AdminCorrection,
+      SchedulePublicationReasonRow::AdminOverride => SchedulePublicationReason::AdminOverride,
+      SchedulePublicationReasonRow::ConsensusAccepted => {
+        let round_id = row.round_id.ok_or(DomainError::RequiredRoundId)?;
+
+        SchedulePublicationReason::ConsensusAccepted {
+          round_id: ConsensusRoundId(round_id),
+        }
+      }
+      SchedulePublicationReasonRow::InitialPublication => {
+        SchedulePublicationReason::InitialPublication
+      }
+      SchedulePublicationReasonRow::Rollback => SchedulePublicationReason::Rollback,
+    };
+
+    let published_by = match row.published_by {
+      Some(val) => SchedulePublicationActor::Admin(AdminId(val)),
+      None => SchedulePublicationActor::System,
+    };
+
+    let status = match row.superseded_at {
+      Some(val) => SchedulePublicationStatus::Superseded { superseded_at: val },
+      None => SchedulePublicationStatus::Active,
+    };
+
+    Ok(Self {
+      id: SchedulePublicationId(row.id),
+      schedule_kind: row.schedule_kind,
+      snapshot_id: ScheduleSnapshotId(row.snapshot_id),
+      reason,
+      published_at: row.published_at,
+      verified_at: row.verified_at,
+      published_by,
+      status,
+    })
   }
 }
 

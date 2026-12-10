@@ -66,7 +66,7 @@ pub enum DomainError {
   #[error("The referenced consensus policy does not exist")]
   InexistentConsensusPolicy,
 
-  #[error("The round id is required when the reputation event kind is consensus agreement")]
+  #[error("This record requires an associated consensus round")]
   RequiredRoundId,
 
   #[error("Failed to convert the public key to its domain representation")]

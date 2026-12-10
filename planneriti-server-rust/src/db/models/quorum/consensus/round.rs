@@ -80,6 +80,7 @@ pub enum ConsensusRoundSortField {
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct ConsensusRoundRow {
+  #[sqlx(rename = "round_id")]
   pub id: Uuid,
   pub schedule_kind: ScheduleKind,
   pub opened_at: DateTime<Utc>,
