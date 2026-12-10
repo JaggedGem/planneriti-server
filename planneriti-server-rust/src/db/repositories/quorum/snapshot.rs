@@ -168,7 +168,7 @@ impl ScheduleSnapshotRepository for Database {
       Some(row) => u64::try_from(row.total).map_err(|_| DomainError::InvalidTotalNumber)?,
       None => {
         let mut query =
-          QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM consensus_rounds WHERE TRUE");
+          QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM schedule_snapshots WHERE TRUE");
 
         apply_filters(&mut query, &filters);
 

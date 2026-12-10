@@ -281,7 +281,7 @@ impl ReputationRepository for Database {
       Some(row) => u64::try_from(row.total).map_err(|_| DomainError::InvalidTotalNumber)?,
       None => {
         let mut query =
-          QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM schedule_observations WHERE TRUE");
+          QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM reputation_events WHERE TRUE");
 
         apply_filters(&mut query, &filters);
 

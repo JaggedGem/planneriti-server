@@ -68,6 +68,15 @@ pub enum DomainError {
 
   #[error("The round id is required when the reputation event kind is consensus agreement")]
   RequiredRoundId,
+
+  #[error("Failed to convert the public key to its domain representation")]
+  InvalidPublicKey,
+
+  #[error("The attested at timestamp is required when the attestation status is active")]
+  RequiredAttestedAt,
+
+  #[error("The suspended until timestamp is required when the contributor status is suspended")]
+  RequiredSuspendedUntil,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

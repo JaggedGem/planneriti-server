@@ -11,6 +11,7 @@ use crate::{
       policy::ConsensusPolicyRow,
       round::{ConsensusResolutionRow, ConsensusRoundRow},
     },
+    contributor::{AttestationStatusRow, ContributorRow, ContributorStatusRow},
     reputation::ReputationEventRow,
     snapshot::{ScheduleSnapshotRow, ScheduleSnapshotSourceRow},
   },
@@ -21,7 +22,7 @@ use crate::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ContributorPublicKey([u8; 32]);
+pub struct ContributorPublicKey(pub [u8; 32]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContributorId(pub Uuid);
@@ -41,7 +42,7 @@ pub enum ContributorStatus {
 pub struct ContributorReputation(u16);
 
 pub enum AttestationStatus {
-  Verified,
+  Verified { attested_at: DateTime<Utc> },
   Unverified,
 }
 
@@ -51,9 +52,59 @@ pub struct Contributor {
   pub status: ContributorStatus,
   pub reputation: ContributorReputation,
   pub attestation_status: AttestationStatus,
-  pub attested_at: Option<DateTime<Utc>>,
   pub created_at: DateTime<Utc>,
   pub last_seen_at: DateTime<Utc>,
+}
+
+impl TryFrom<ContributorRow> for Contributor {
+  type Error = DomainError;
+
+  fn try_from(row: ContributorRow) -> DomainResult<Self> {
+    let public_key: [u8; 32] = row
+      .public_key
+      .try_into()
+      .map_err(|_| DomainError::InvalidPublicKey)?;
+
+    let attestation_status: AttestationStatus = match row.attestation_status {
+      AttestationStatusRow::Verified => {
+        let attested_at = row.attested_at.ok_or(DomainError::RequiredAttestedAt)?;
+        AttestationStatus::Verified { attested_at }
+      }
+      AttestationStatusRow::Unverified => AttestationStatus::Unverified,
+    };
+
+    let contributor_status: ContributorStatus = match row.status {
+      ContributorStatusRow::Active => ContributorStatus::Active,
+      ContributorStatusRow::Blocked => ContributorStatus::Blocked {
+        reason: row.status_reason,
+      },
+      ContributorStatusRow::Suspended => {
+        let suspended_until = row
+          .suspended_until
+          .ok_or(DomainError::RequiredSuspendedUntil)?;
+
+        ContributorStatus::Suspended {
+          until: suspended_until,
+          reason: row.status_reason,
+        }
+      }
+    };
+
+    let reputation: u16 = row
+      .reputation
+      .try_into()
+      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+
+    Ok(Self {
+      id: ContributorId(row.id),
+      public_key: ContributorPublicKey(public_key),
+      attestation_status,
+      status: contributor_status,
+      created_at: row.created_at,
+      reputation: ContributorReputation(reputation),
+      last_seen_at: row.last_seen_at,
+    })
+  }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
