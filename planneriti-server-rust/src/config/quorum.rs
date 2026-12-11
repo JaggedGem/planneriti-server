@@ -4,6 +4,8 @@ use serde::Deserialize;
 
 use super::{common::deserialize_duration, file::FileConfig};
 
+use crate::domain::quorum::contributor::ContributorReputation;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuorumConfig {
@@ -152,6 +154,13 @@ impl QuorumConfig {
     ensure!(
       self.security.max_observation_bytes > 0,
       "quorum.security.max_observation_bytes must be positive"
+    );
+    ensure!(
+      self.contributors.max_reputation <= ContributorReputation::MAX,
+      format!(
+        "quorum.contributors.max_reputation must not exceed {}",
+        ContributorReputation::MAX
+      )
     );
     Ok(())
   }

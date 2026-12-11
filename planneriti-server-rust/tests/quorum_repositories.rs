@@ -41,7 +41,6 @@ async fn create_contributor(db: &Database) -> ContributorId {
       public_key: ContributorPublicKey([1; 32]),
       reputation: ContributorReputation::new(90).unwrap(),
       attestation_status: AttestationStatus::Unverified,
-      attested_at: None,
       created_at,
     },
   )

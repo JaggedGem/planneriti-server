@@ -13,7 +13,6 @@ pub struct NewContributor {
   pub public_key: ContributorPublicKey,
   pub reputation: ContributorReputation,
   pub attestation_status: AttestationStatus,
-  pub attested_at: Option<DateTime<Utc>>,
   pub created_at: DateTime<Utc>,
 }
 
