@@ -1,5 +1,4 @@
 use chrono::{DateTime, Duration, Utc};
-use tokio::time::Instant;
 use uuid::Uuid;
 
 pub use super::schedule::{ScheduleKind, SchedulePayload};
@@ -122,21 +121,6 @@ impl TryFrom<ContributorRow> for Contributor {
       last_seen_at: row.last_seen_at,
     })
   }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ChallengeNonce([u8; 32]);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChallengePurpose {
-  Registration,
-  AttestationRenewal { contributor_id: ContributorId },
-}
-
-pub struct ContributorChallenge {
-  pub nonce: ChallengeNonce,
-  pub purpose: ChallengePurpose,
-  pub created_at: Instant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

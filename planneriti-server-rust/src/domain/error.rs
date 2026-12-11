@@ -72,6 +72,9 @@ pub enum DomainError {
   #[error("Failed to convert the public key to its domain representation")]
   InvalidPublicKey,
 
+  #[error("Failed to generate challenge nonce")]
+  ChallengeNonceGeneration(#[source] getrandom::Error),
+
   #[error("The attested at timestamp is required when the attestation status is active")]
   RequiredAttestedAt,
 

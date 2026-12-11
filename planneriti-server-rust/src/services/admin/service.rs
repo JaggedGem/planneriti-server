@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use getrandom::getrandom;
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroize};
 use tokio::{sync::Semaphore, task::spawn_blocking};
 use uuid::Uuid;
@@ -59,7 +58,7 @@ impl AdminAuthService {
 
   fn generate_token() -> AdminAuthServiceResult<SecretString> {
     let mut bytes = [0u8; TOKEN_BYTES];
-    getrandom(&mut bytes).map_err(AdminAuthServiceError::TokenGeneration)?;
+    getrandom::fill(&mut bytes).map_err(AdminAuthServiceError::TokenGeneration)?;
 
     let token = SecretString::from(hex::encode(bytes));
     // Best-effort scrub of the raw entropy from the stack.
