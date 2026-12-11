@@ -5,7 +5,7 @@ use crate::domain::{
   quorum::contributor::ContributorId,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChallengeNonce([u8; 32]);
 
 impl ChallengeNonce {
@@ -30,6 +30,7 @@ pub enum ChallengePurpose {
   AttestationRenewal { contributor_id: ContributorId },
 }
 
+#[derive(Debug, Clone)]
 pub struct ContributorChallenge {
   pub nonce: ChallengeNonce,
   pub purpose: ChallengePurpose,
