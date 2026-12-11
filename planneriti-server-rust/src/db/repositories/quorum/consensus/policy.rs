@@ -37,6 +37,7 @@ impl ConsensusPolicyRepository for Database {
       .ok_or(DomainError::InvalidConsensusPolicyDuration)?;
     let min_contributors = i64::from(policy.min_contributors);
     let min_winning_votes = i64::from(policy.min_winning_votes);
+    let min_established_supporters = i64::from(policy.min_established_supporters);
     let min_agreement_bps = i16::try_from(policy.min_agreement_bps)
       .map_err(|source| DomainError::InvalidNumberConversion { source })?;
 
@@ -44,8 +45,8 @@ impl ConsensusPolicyRepository for Database {
       r#"
       INSERT INTO consensus_policies (
         min_duration_micros, max_duration_micros, min_contributors,
-        min_winning_votes, min_agreement_bps
-      ) VALUES ($1, $2, $3, $4, $5)
+        min_winning_votes, min_agreement_bps, min_established_supporters
+      ) VALUES ($1, $2, $3, $4, $5, $6)
       ON CONFLICT ON CONSTRAINT consensus_policies_settings_key DO NOTHING
       RETURNING id
       "#,
@@ -55,6 +56,7 @@ impl ConsensusPolicyRepository for Database {
     .bind(min_contributors)
     .bind(min_winning_votes)
     .bind(min_agreement_bps)
+    .bind(min_established_supporters)
     .fetch_optional(&self.0)
     .await?;
 
@@ -68,6 +70,7 @@ impl ConsensusPolicyRepository for Database {
       SELECT id FROM consensus_policies
       WHERE min_duration_micros = $1 AND max_duration_micros = $2
         AND min_contributors = $3 AND min_winning_votes = $4 AND min_agreement_bps = $5
+        AND min_established_supporters = $6
       "#,
     )
     .bind(min_duration_micros)
@@ -75,6 +78,7 @@ impl ConsensusPolicyRepository for Database {
     .bind(min_contributors)
     .bind(min_winning_votes)
     .bind(min_agreement_bps)
+    .bind(min_established_supporters)
     .fetch_one(&self.0)
     .await?;
 
@@ -85,7 +89,7 @@ impl ConsensusPolicyRepository for Database {
     let row = query_as::<_, ConsensusPolicyRow>(
       r#"
       SELECT id, min_duration_micros, max_duration_micros, min_contributors,
-        min_winning_votes, min_agreement_bps
+        min_winning_votes, min_agreement_bps, min_established_supporters
       FROM consensus_policies
       WHERE id = $1
       "#,

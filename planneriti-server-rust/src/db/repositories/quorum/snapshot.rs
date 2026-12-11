@@ -1,4 +1,4 @@
-use sqlx::{Postgres, QueryBuilder, query_as, types::Json};
+use sqlx::{PgExecutor, Postgres, QueryBuilder, Transaction, query_as, types::Json};
 
 use crate::{
   common::PaginatedResult,
@@ -23,6 +23,12 @@ use crate::{
 pub trait ScheduleSnapshotRepository: Send + Sync {
   fn create(
     &self,
+    snapshot: NewScheduleSnapshot,
+  ) -> impl Future<Output = DatabaseResult<ScheduleSnapshot>> + Send;
+
+  fn create_snapshot_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
     snapshot: NewScheduleSnapshot,
   ) -> impl Future<Output = DatabaseResult<ScheduleSnapshot>> + Send;
 
@@ -94,6 +100,8 @@ impl ScheduleSnapshotRepository for Database {
       WHERE schedule_kind = $1
         AND normalization_version = $2
         AND content_hash = $3
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1
       "#,
     )
     .bind(kind)
@@ -192,26 +200,46 @@ impl ScheduleSnapshotRepository for Database {
   }
 
   async fn create(&self, snapshot: NewScheduleSnapshot) -> DatabaseResult<ScheduleSnapshot> {
-    let (source, round_id, candidate_id, verified_by) = match snapshot.source {
-      ScheduleSnapshotSource::Consensus {
-        round_id,
-        candidate_id,
-      } => (
-        ScheduleSnapshotSourceRow::Consensus,
-        Some(round_id.0),
-        Some(candidate_id.0),
-        None,
-      ),
-      ScheduleSnapshotSource::AdminVerified { verified_by } => (
-        ScheduleSnapshotSourceRow::AdminVerified,
-        None,
-        None,
-        Some(verified_by.0),
-      ),
-    };
+    insert_snapshot(&self.0, snapshot).await
+  }
 
-    let row = query_as::<_, ScheduleSnapshotRow>(
-      r#"
+  async fn create_snapshot_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    snapshot: NewScheduleSnapshot,
+  ) -> DatabaseResult<ScheduleSnapshot> {
+    insert_snapshot(&mut **tx, snapshot).await
+  }
+}
+
+async fn insert_snapshot(
+  executor: impl PgExecutor<'_>,
+  snapshot: NewScheduleSnapshot,
+) -> DatabaseResult<ScheduleSnapshot> {
+  snapshot
+    .payload
+    .validate_event_types(snapshot.schedule_kind)?;
+
+  let (source, round_id, candidate_id, verified_by) = match snapshot.source {
+    ScheduleSnapshotSource::Consensus {
+      round_id,
+      candidate_id,
+    } => (
+      ScheduleSnapshotSourceRow::Consensus,
+      Some(round_id.0),
+      Some(candidate_id.0),
+      None,
+    ),
+    ScheduleSnapshotSource::AdminVerified { verified_by } => (
+      ScheduleSnapshotSourceRow::AdminVerified,
+      None,
+      None,
+      Some(verified_by.0),
+    ),
+  };
+
+  let row = query_as::<_, ScheduleSnapshotRow>(
+    r#"
       INSERT INTO schedule_snapshots (
         id, schedule_kind, content_hash, normalization_version, 
         payload, source, created_at, round_id, candidate_id, verified_by
@@ -221,20 +249,19 @@ impl ScheduleSnapshotRepository for Database {
       ) RETURNING id, schedule_kind, round_id, candidate_id, content_hash, 
         normalization_version, payload, source, created_at, verified_by
       "#,
-    )
-    .bind(snapshot.id.0)
-    .bind(snapshot.schedule_kind)
-    .bind(snapshot.content_hash.0)
-    .bind(i32::from(snapshot.normalization_version.0))
-    .bind(Json(snapshot.payload))
-    .bind(source)
-    .bind(snapshot.created_at)
-    .bind(round_id)
-    .bind(candidate_id)
-    .bind(verified_by)
-    .fetch_one(&self.0)
-    .await?;
+  )
+  .bind(snapshot.id.0)
+  .bind(snapshot.schedule_kind)
+  .bind(snapshot.content_hash.0)
+  .bind(i32::from(snapshot.normalization_version.0))
+  .bind(Json(snapshot.payload))
+  .bind(source)
+  .bind(snapshot.created_at)
+  .bind(round_id)
+  .bind(candidate_id)
+  .bind(verified_by)
+  .fetch_one(executor)
+  .await?;
 
-    Ok(row.try_into()?)
-  }
+  Ok(row.try_into()?)
 }

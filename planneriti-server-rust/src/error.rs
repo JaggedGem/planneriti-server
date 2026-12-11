@@ -362,7 +362,8 @@ impl AppError {
           DatabaseError::Constraint {
             kind: ConstraintKind::Unique,
             ..
-          } => (
+          }
+          | DatabaseError::ConsensusRoundNotOpen => (
             StatusCode::CONFLICT,
             ErrorCode::Conflict,
             "The requested operation conflicts with existing data".to_owned(),

@@ -1,9 +1,11 @@
-use sqlx::{Postgres, QueryBuilder, query, query_as, query_scalar};
+use sqlx::{PgExecutor, Postgres, QueryBuilder, Transaction, query, query_as, query_scalar};
+
+use super::ConsensusRoundRepository;
 
 use crate::{
   common::PaginatedResult,
   db::{
-    Database, DatabaseResult,
+    Database, DatabaseError, DatabaseResult,
     models::quorum::consensus::observation::{
       CandidateVoteSummary, CandidateVoteSummaryRow, NewScheduleObservation, ObservationFilters,
       ObservationListQuery, ObservationSortField, ObservationSorting, ScheduleObservationListRow,
@@ -13,8 +15,8 @@ use crate::{
   domain::{
     error::{DomainError, DomainResult},
     quorum::contributor::{
-      CandidateId, ConsensusRoundId, ContributorId, ObservationId, ObservationInvalidation,
-      ObservationRequestId, ScheduleObservation,
+      CandidateId, ConsensusRoundId, ConsensusRoundStatus, ContributorId, ObservationId,
+      ObservationInvalidation, ObservationRequestId, ScheduleObservation,
     },
     schedule::date_override::SortDirection,
   },
@@ -23,6 +25,13 @@ use crate::{
 pub trait ScheduleObservationRepository: Send + Sync {
   fn create_observation(
     &self,
+    observation: NewScheduleObservation,
+  ) -> impl Future<Output = DatabaseResult<ScheduleObservation>> + Send;
+
+  /// Locks the round and writes a vote in the caller's transaction.
+  fn create_observation_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
     observation: NewScheduleObservation,
   ) -> impl Future<Output = DatabaseResult<ScheduleObservation>> + Send;
 
@@ -37,8 +46,22 @@ pub trait ScheduleObservationRepository: Send + Sync {
     contributor_id: ContributorId,
   ) -> impl Future<Output = DatabaseResult<Option<ScheduleObservation>>> + Send;
 
+  fn find_contributor_observation_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    round_id: ConsensusRoundId,
+    contributor_id: ContributorId,
+  ) -> impl Future<Output = DatabaseResult<Option<ScheduleObservation>>> + Send;
+
   fn find_observation_by_request(
     &self,
+    contributor_id: ContributorId,
+    request_id: ObservationRequestId,
+  ) -> impl Future<Output = DatabaseResult<Option<ScheduleObservation>>> + Send;
+
+  fn find_observation_by_request_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
     contributor_id: ContributorId,
     request_id: ObservationRequestId,
   ) -> impl Future<Output = DatabaseResult<Option<ScheduleObservation>>> + Send;
@@ -65,6 +88,13 @@ pub trait ScheduleObservationRepository: Send + Sync {
     round_id: ConsensusRoundId,
   ) -> impl Future<Output = DatabaseResult<Vec<CandidateVoteSummary>>> + Send;
 
+  /// Read the tally after locking the round if it will be used to decide finalization.
+  fn aggregate_votes_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    round_id: ConsensusRoundId,
+  ) -> impl Future<Output = DatabaseResult<Vec<CandidateVoteSummary>>> + Send;
+
   /// Counts accepted rounds where the contributor has a valid observation for the winner.
   fn count_successful_rounds(
     &self,
@@ -88,9 +118,11 @@ fn apply_filters(query: &mut QueryBuilder<Postgres>, filters: &ObservationFilter
   }
 
   if let Some(is_invalidated) = filters.is_invalidated {
-    query
-      .push(" AND is_invalidated = ")
-      .push_bind(is_invalidated);
+    query.push(if is_invalidated {
+      " AND invalidated_at IS NOT NULL"
+    } else {
+      " AND invalidated_at IS NULL"
+    });
   }
 }
 
@@ -102,7 +134,7 @@ impl ScheduleObservationRepository for Database {
     let row = query_as::<_, ScheduleObservationRow>(
       r#"
       SELECT id, round_id, candidate_id, contributor_id, request_id, request_hash,
-        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidated_reason
+        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidation_reason
       FROM schedule_observations
       WHERE id = $1
       "#,
@@ -119,22 +151,41 @@ impl ScheduleObservationRepository for Database {
     id: ObservationId,
     invalidation: ObservationInvalidation,
   ) -> DatabaseResult<Option<ScheduleObservation>> {
+    let mut tx = self.0.begin().await?;
+    let round = query(
+      r#"
+      SELECT cr.id
+      FROM consensus_rounds cr
+      JOIN schedule_observations obs ON obs.round_id = cr.id
+      WHERE obs.id = $1
+      FOR NO KEY UPDATE OF cr
+      "#,
+    )
+    .bind(id.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if round.is_none() {
+      return Ok(None);
+    }
+
     let row = query_as::<_, ScheduleObservationRow>(
       r#"
       UPDATE schedule_observations
-        SET invalidated_at = $1, invalidated_reason = $2
+        SET invalidated_at = $1, invalidation_reason = $2
       WHERE id = $3
       RETURNING id, round_id, candidate_id, contributor_id, request_id, request_hash,
-        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidated_reason
+        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidation_reason
       "#,
     )
     .bind(invalidation.invalidated_at)
     .bind(invalidation.reason.as_str())
     .bind(id.0)
-    .fetch_optional(&self.0)
+    .fetch_optional(&mut *tx)
     .await?;
 
-    Ok(row.map(TryInto::try_into).transpose()?)
+    let observation = row.map(ScheduleObservation::try_from).transpose()?;
+    tx.commit().await?;
+    Ok(observation)
   }
 
   async fn find_contributor_observation(
@@ -142,20 +193,16 @@ impl ScheduleObservationRepository for Database {
     round_id: ConsensusRoundId,
     contributor_id: ContributorId,
   ) -> DatabaseResult<Option<ScheduleObservation>> {
-    let row = query_as::<_, ScheduleObservationRow>(
-      r#"
-      SELECT id, round_id, candidate_id, contributor_id, request_id, request_hash,
-        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidated_reason
-      FROM schedule_observations
-      WHERE round_id = $1 AND contributor_id = $2
-      "#,
-    )
-    .bind(round_id.0)
-    .bind(contributor_id.0)
-    .fetch_optional(&self.0)
-    .await?;
+    find_contributor_observation_on(&self.0, round_id, contributor_id).await
+  }
 
-    Ok(row.map(TryInto::try_into).transpose()?)
+  async fn find_contributor_observation_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    round_id: ConsensusRoundId,
+    contributor_id: ContributorId,
+  ) -> DatabaseResult<Option<ScheduleObservation>> {
+    find_contributor_observation_on(&mut **tx, round_id, contributor_id).await
   }
 
   async fn find_observation_by_request(
@@ -163,20 +210,16 @@ impl ScheduleObservationRepository for Database {
     contributor_id: ContributorId,
     request_id: ObservationRequestId,
   ) -> DatabaseResult<Option<ScheduleObservation>> {
-    let row = query_as::<_, ScheduleObservationRow>(
-      r#"
-      SELECT id, round_id, candidate_id, contributor_id, request_id, request_hash,
-        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidated_reason
-      FROM schedule_observations
-      WHERE contributor_id = $1 AND request_id = $2
-      "#,
-    )
-    .bind(contributor_id.0)
-    .bind(request_id.0)
-    .fetch_optional(&self.0)
-    .await?;
+    find_observation_by_request_on(&self.0, contributor_id, request_id).await
+  }
 
-    Ok(row.map(TryInto::try_into).transpose()?)
+  async fn find_observation_by_request_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    contributor_id: ContributorId,
+    request_id: ObservationRequestId,
+  ) -> DatabaseResult<Option<ScheduleObservation>> {
+    find_observation_by_request_on(&mut **tx, contributor_id, request_id).await
   }
 
   async fn list_candidate_observations(
@@ -186,7 +229,7 @@ impl ScheduleObservationRepository for Database {
     let rows = query_as::<_, ScheduleObservationRow>(
       r#"
       SELECT id, round_id, candidate_id, contributor_id, request_id, request_hash,
-        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidated_reason
+        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidation_reason
       FROM schedule_observations
       WHERE candidate_id = $1
       "#,
@@ -216,7 +259,7 @@ impl ScheduleObservationRepository for Database {
     let mut query = QueryBuilder::<Postgres>::new(
       r#"
       SELECT id, round_id, candidate_id, contributor_id, request_id, request_hash,
-        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidated_reason,
+        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidation_reason,
         COUNT(*) OVER() AS total
       FROM schedule_observations
       WHERE TRUE
@@ -281,114 +324,55 @@ impl ScheduleObservationRepository for Database {
     &self,
     observation: NewScheduleObservation,
   ) -> DatabaseResult<ScheduleObservation> {
-    let NewScheduleObservation {
-      id,
-      round_id,
-      candidate_id,
-      contributor_id,
-      request_id,
-      request_hash,
-      voting_power,
-      observed_at,
-      submitted_at,
-    } = observation;
+    let mut tx = self.0.begin().await?;
+    let observation = self.create_observation_in_tx(&mut tx, observation).await?;
+    tx.commit().await?;
+    Ok(observation)
+  }
 
-    let voting_weight = i16::try_from(voting_power.weight.0)
-      .map_err(|source| DomainError::InvalidNumberConversion { source })?;
-
-    query(
-      r#"
-    INSERT INTO schedule_observations (
-      id, round_id, candidate_id, contributor_id, request_id, request_hash,
-        voting_weight, is_established, observed_at, submitted_at
-    ) VALUES (
-      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
-    )
-    "#,
-    )
-    .bind(id.0)
-    .bind(round_id.0)
-    .bind(candidate_id.0)
-    .bind(contributor_id.0)
-    .bind(request_id.0)
-    .bind(request_hash.0)
-    .bind(voting_weight)
-    .bind(voting_power.is_established)
-    .bind(observed_at)
-    .bind(submitted_at)
-    .execute(&self.0)
-    .await?;
-
-    Ok(ScheduleObservation {
-      id,
-      round_id,
-      candidate_id,
-      contributor_id,
-      request_id,
-      request_hash,
-      voting_power,
-      observed_at,
-      submitted_at,
-      invalidation: None,
-    })
+  async fn create_observation_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    observation: NewScheduleObservation,
+  ) -> DatabaseResult<ScheduleObservation> {
+    let round = self
+      .find_round_for_update(tx, observation.round_id)
+      .await?
+      .ok_or(DatabaseError::ConsensusRoundNotOpen)?;
+    if !matches!(round.status, ConsensusRoundStatus::Open)
+      || observation.submitted_at < round.opened_at
+      || observation.submitted_at >= round.expires_at
+    {
+      return Err(DatabaseError::ConsensusRoundNotOpen);
+    }
+    insert_observation(&mut **tx, observation).await
   }
 
   async fn aggregate_votes(
     &self,
     round_id: ConsensusRoundId,
   ) -> DatabaseResult<Vec<CandidateVoteSummary>> {
-    let rows = query_as::<_, CandidateVoteSummaryRow>(
-      r#"
-      SELECT
-        candidate_id,
-        COUNT(*) AS contributor_count,
-        COUNT(*) FILTER (WHERE is_established) AS established_count,
-        SUM(voting_weight) AS total_weight
-      FROM schedule_observations
-      WHERE round_id = $1
-        AND invalidated_at IS NULL
-        AND voting_weight > 0
-      GROUP BY candidate_id
-      "#,
-    )
-    .bind(round_id.0)
-    .fetch_all(&self.0)
-    .await?;
+    aggregate_votes_on(&self.0, round_id).await
+  }
 
-    let summaries = rows
-      .into_iter()
-      .map(|row| -> DomainResult<CandidateVoteSummary> {
-        Ok(CandidateVoteSummary {
-          candidate_id: CandidateId(row.candidate_id),
-          contributor_count: row
-            .contributor_count
-            .try_into()
-            .map_err(|source| DomainError::InvalidNumberConversion { source })?,
-          established_count: row
-            .established_count
-            .try_into()
-            .map_err(|source| DomainError::InvalidNumberConversion { source })?,
-          total_weight: row
-            .total_weight
-            .try_into()
-            .map_err(|source| DomainError::InvalidNumberConversion { source })?,
-        })
-      })
-      .collect::<DomainResult<Vec<_>>>()?;
-
-    Ok(summaries)
+  async fn aggregate_votes_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    round_id: ConsensusRoundId,
+  ) -> DatabaseResult<Vec<CandidateVoteSummary>> {
+    aggregate_votes_on(&mut **tx, round_id).await
   }
 
   async fn count_successful_rounds(&self, contributor_id: ContributorId) -> DatabaseResult<u64> {
     let count = query_scalar::<_, i64>(
       r#"
-      SELECT COUNT(*) as count
+      SELECT COUNT(*) AS count
       FROM schedule_observations obs
-      JOIN consensus_rounds cr 
-        ON obs.round_id = cr.id
-      WHERE contributor_id = $1
-        AND cr.winning_candidate_id IS NOT NULL
+      JOIN consensus_rounds cr ON obs.round_id = cr.id
+      WHERE obs.contributor_id = $1
+        AND cr.status = 'accepted'
         AND obs.candidate_id = cr.winning_candidate_id
+        AND obs.invalidated_at IS NULL
       "#,
     )
     .bind(contributor_id.0)
@@ -401,4 +385,146 @@ impl ScheduleObservationRepository for Database {
         .map_err(|source| DomainError::InvalidNumberConversion { source })?,
     )
   }
+}
+
+async fn find_contributor_observation_on(
+  executor: impl PgExecutor<'_>,
+  round_id: ConsensusRoundId,
+  contributor_id: ContributorId,
+) -> DatabaseResult<Option<ScheduleObservation>> {
+  let row = query_as::<_, ScheduleObservationRow>(
+      r#"
+      SELECT id, round_id, candidate_id, contributor_id, request_id, request_hash,
+        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidation_reason
+      FROM schedule_observations
+      WHERE round_id = $1 AND contributor_id = $2
+      "#,
+    )
+    .bind(round_id.0)
+    .bind(contributor_id.0)
+    .fetch_optional(executor)
+    .await?;
+  Ok(row.map(TryInto::try_into).transpose()?)
+}
+
+async fn find_observation_by_request_on(
+  executor: impl PgExecutor<'_>,
+  contributor_id: ContributorId,
+  request_id: ObservationRequestId,
+) -> DatabaseResult<Option<ScheduleObservation>> {
+  let row = query_as::<_, ScheduleObservationRow>(
+      r#"
+      SELECT id, round_id, candidate_id, contributor_id, request_id, request_hash,
+        voting_weight, is_established, observed_at, submitted_at, invalidated_at, invalidation_reason
+      FROM schedule_observations
+      WHERE contributor_id = $1 AND request_id = $2
+      "#,
+    )
+    .bind(contributor_id.0)
+    .bind(request_id.0)
+    .fetch_optional(executor)
+    .await?;
+  Ok(row.map(TryInto::try_into).transpose()?)
+}
+
+async fn insert_observation(
+  executor: impl PgExecutor<'_>,
+  observation: NewScheduleObservation,
+) -> DatabaseResult<ScheduleObservation> {
+  let NewScheduleObservation {
+    id,
+    round_id,
+    candidate_id,
+    contributor_id,
+    request_id,
+    request_hash,
+    voting_power,
+    observed_at,
+    submitted_at,
+  } = observation;
+
+  let voting_weight = i16::try_from(voting_power.weight.0)
+    .map_err(|source| DomainError::InvalidNumberConversion { source })?;
+
+  query(
+    r#"
+    INSERT INTO schedule_observations (
+      id, round_id, candidate_id, contributor_id, request_id, request_hash,
+        voting_weight, is_established, observed_at, submitted_at
+    ) VALUES (
+      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+    )
+    "#,
+  )
+  .bind(id.0)
+  .bind(round_id.0)
+  .bind(candidate_id.0)
+  .bind(contributor_id.0)
+  .bind(request_id.0)
+  .bind(request_hash.0)
+  .bind(voting_weight)
+  .bind(voting_power.is_established)
+  .bind(observed_at)
+  .bind(submitted_at)
+  .execute(executor)
+  .await?;
+
+  Ok(ScheduleObservation {
+    id,
+    round_id,
+    candidate_id,
+    contributor_id,
+    request_id,
+    request_hash,
+    voting_power,
+    observed_at,
+    submitted_at,
+    invalidation: None,
+  })
+}
+
+async fn aggregate_votes_on(
+  executor: impl PgExecutor<'_>,
+  round_id: ConsensusRoundId,
+) -> DatabaseResult<Vec<CandidateVoteSummary>> {
+  let rows = query_as::<_, CandidateVoteSummaryRow>(
+    r#"
+      SELECT
+        candidate_id,
+        COUNT(*) AS contributor_count,
+        COUNT(*) FILTER (WHERE is_established) AS established_count,
+        SUM(voting_weight) AS total_weight
+      FROM schedule_observations
+      WHERE round_id = $1
+        AND invalidated_at IS NULL
+        AND voting_weight > 0
+      GROUP BY candidate_id
+      "#,
+  )
+  .bind(round_id.0)
+  .fetch_all(executor)
+  .await?;
+
+  let summaries = rows
+    .into_iter()
+    .map(|row| -> DomainResult<CandidateVoteSummary> {
+      Ok(CandidateVoteSummary {
+        candidate_id: CandidateId(row.candidate_id),
+        contributor_count: row
+          .contributor_count
+          .try_into()
+          .map_err(|source| DomainError::InvalidNumberConversion { source })?,
+        established_count: row
+          .established_count
+          .try_into()
+          .map_err(|source| DomainError::InvalidNumberConversion { source })?,
+        total_weight: row
+          .total_weight
+          .try_into()
+          .map_err(|source| DomainError::InvalidNumberConversion { source })?,
+      })
+    })
+    .collect::<DomainResult<Vec<_>>>()?;
+
+  Ok(summaries)
 }

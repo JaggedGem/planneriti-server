@@ -5,5 +5,6 @@ pub struct ConsensusPolicyRow {
   pub max_duration_micros: i64,
   pub min_contributors: i64,
   pub min_winning_votes: i64,
+  pub min_established_supporters: i64,
   pub min_agreement_bps: i16,
 }

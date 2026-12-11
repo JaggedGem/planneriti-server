@@ -77,6 +77,18 @@ pub enum DomainError {
 
   #[error("The suspended until timestamp is required when the contributor status is suspended")]
   RequiredSuspendedUntil,
+
+  #[error("The invalidation reason is required when the observation is invalidated")]
+  RequiredInvalidationReason,
+
+  #[error("Contributor reputation must be between 0 and 100")]
+  InvalidContributorReputation,
+
+  #[error("Each schedule entry requires an event type")]
+  RequiredScheduleEventType,
+
+  #[error("Schedule event type must match the schedule kind")]
+  ScheduleEventTypeMismatch,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

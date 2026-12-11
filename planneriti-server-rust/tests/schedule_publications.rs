@@ -46,6 +46,7 @@ async fn publications_preserve_history_and_replace_current_atomically() {
       max_duration: Duration::minutes(1),
       min_contributors: 1,
       min_winning_votes: 1,
+      min_established_supporters: 0,
       min_agreement_bps: 10000,
     })
     .await
@@ -111,7 +112,7 @@ async fn publications_preserve_history_and_replace_current_atomically() {
         schedule_kind,
         content_hash,
         normalization_version: version,
-        payload: SchedulePayload {},
+        payload: SchedulePayload::default(),
         created_at: now,
         source,
       },
@@ -142,6 +143,30 @@ async fn publications_preserve_history_and_replace_current_atomically() {
   assert_eq!(current.publication.id, first.id);
   assert_eq!(current.snapshot.id, exam_snapshot);
   assert_eq!(current.snapshot.source, consensus_source);
+
+  let newer_snapshot = ScheduleSnapshotRepository::create(
+    &database,
+    NewScheduleSnapshot {
+      id: ScheduleSnapshotId(Uuid::new_v4()),
+      schedule_kind: ScheduleKind::Exam,
+      content_hash,
+      normalization_version: version,
+      payload: SchedulePayload::default(),
+      created_at: next,
+      source: ScheduleSnapshotSource::AdminVerified { verified_by: admin },
+    },
+  )
+  .await
+  .unwrap();
+  assert_eq!(
+    database
+      .find_by_hash(ScheduleKind::Exam, version, &content_hash)
+      .await
+      .unwrap()
+      .unwrap()
+      .id,
+    newer_snapshot.id,
+  );
 
   let thesis_id = SchedulePublicationId(Uuid::new_v4());
   SchedulePublicationRepository::create(

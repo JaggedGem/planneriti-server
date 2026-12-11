@@ -60,6 +60,9 @@ pub enum DatabaseError {
 
   #[error("Contributor not found")]
   ContributorNotFound,
+
+  #[error("Consensus round is missing, closed, or outside its collection window")]
+  ConsensusRoundNotOpen,
 }
 
 impl From<SqlxError> for DatabaseError {

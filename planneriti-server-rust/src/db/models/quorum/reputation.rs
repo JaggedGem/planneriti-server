@@ -4,7 +4,6 @@ use uuid::Uuid;
 use crate::domain::{
   quorum::contributor::{
     ConsensusRoundId, ContributorId, ReputationDelta, ReputationEventActor, ReputationEventKind,
-    ReputationEventKindRow,
   },
   schedule::date_override::{Pagination, SortDirection},
 };
@@ -35,6 +34,15 @@ pub struct ReputationEventFilters {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReputationEventKindFilter {
+  ConsensusAgreement,
+  ConsensusDisagreement,
+  MaliciousSubmission,
+  AdministrativeAdjustment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
+#[sqlx(type_name = "reputation_event_kind", rename_all = "snake_case")]
+pub enum ReputationEventKindRow {
   ConsensusAgreement,
   ConsensusDisagreement,
   MaliciousSubmission,

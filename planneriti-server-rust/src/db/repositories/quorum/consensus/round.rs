@@ -52,6 +52,7 @@ pub trait ConsensusRoundRepository: Send + Sync {
     now: DateTime<Utc>,
   ) -> impl Future<Output = DatabaseResult<Vec<ConsensusRound>>> + Send;
 
+  /// Locks the round until this transaction ends. Keep vote reads and finalization in this transaction.
   fn find_round_for_update(
     &self,
     tx: &mut Transaction<'_, Postgres>,
@@ -61,6 +62,13 @@ pub trait ConsensusRoundRepository: Send + Sync {
   /// Closes a collecting round. Returns `None` if the round is missing or already closed.
   fn finalize_round(
     &self,
+    id: ConsensusRoundId,
+    finalization: ConsensusResolution,
+  ) -> impl Future<Output = DatabaseResult<Option<ConsensusRound>>> + Send;
+
+  fn finalize_round_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
     id: ConsensusRoundId,
     finalization: ConsensusResolution,
   ) -> impl Future<Output = DatabaseResult<Option<ConsensusRound>>> + Send;
@@ -96,6 +104,7 @@ impl ConsensusRoundRepository for Database {
         cp.max_duration_micros,
         cp.min_contributors,
         cp.min_winning_votes,
+        cp.min_established_supporters,
         cp.min_agreement_bps
       FROM consensus_rounds AS cr
       JOIN consensus_policies AS cp 
@@ -138,6 +147,7 @@ impl ConsensusRoundRepository for Database {
         cp.max_duration_micros,
         cp.min_contributors,
         cp.min_winning_votes,
+        cp.min_established_supporters,
         cp.min_agreement_bps,
         COUNT(*) OVER() AS total
       FROM consensus_rounds AS cr
@@ -218,6 +228,7 @@ impl ConsensusRoundRepository for Database {
         cp.max_duration_micros,
         cp.min_contributors,
         cp.min_winning_votes,
+        cp.min_established_supporters,
         cp.min_agreement_bps
       FROM consensus_rounds AS cr
       JOIN consensus_policies AS cp 
@@ -252,6 +263,7 @@ impl ConsensusRoundRepository for Database {
         cp.max_duration_micros,
         cp.min_contributors,
         cp.min_winning_votes,
+        cp.min_established_supporters,
         cp.min_agreement_bps
       FROM consensus_rounds AS cr
       JOIN consensus_policies AS cp
@@ -291,12 +303,13 @@ impl ConsensusRoundRepository for Database {
         cp.max_duration_micros,
         cp.min_contributors,
         cp.min_winning_votes,
+        cp.min_established_supporters,
         cp.min_agreement_bps
       FROM consensus_rounds AS cr
       JOIN consensus_policies AS cp 
         ON cp.id = cr.policy_id
       WHERE cr.id = $1
-      FOR UPDATE
+      FOR NO KEY UPDATE OF cr
       "#,
     )
     .bind(id.0)
@@ -325,6 +338,7 @@ impl ConsensusRoundRepository for Database {
         cp.max_duration_micros,
         cp.min_contributors,
         cp.min_winning_votes,
+        cp.min_established_supporters,
         cp.min_agreement_bps
       FROM consensus_rounds AS cr
       JOIN consensus_policies AS cp
@@ -392,6 +406,17 @@ impl ConsensusRoundRepository for Database {
     id: ConsensusRoundId,
     finalization: ConsensusResolution,
   ) -> DatabaseResult<Option<ConsensusRound>> {
+    let mut tx = self.0.begin().await?;
+    let round = self.finalize_round_in_tx(&mut tx, id, finalization).await?;
+    tx.commit().await?;
+    Ok(round)
+  }
+  async fn finalize_round_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    id: ConsensusRoundId,
+    finalization: ConsensusResolution,
+  ) -> DatabaseResult<Option<ConsensusRound>> {
     let (status, winning_candidate_id) = match finalization {
       ConsensusResolution::Accepted {
         winning_candidate_id,
@@ -404,8 +429,6 @@ impl ConsensusRoundRepository for Database {
       ConsensusResolution::Cancelled => (ConsensusRoundStatusRow::Cancelled, None),
     };
 
-    // Roll back if the updated row cannot be converted to a domain round.
-    let mut tx = self.0.begin().await?;
     let row = query_as::<_, ConsensusRoundRow>(
       r#"
       UPDATE consensus_rounds AS cr
@@ -433,6 +456,7 @@ impl ConsensusRoundRepository for Database {
         cp.max_duration_micros,
         cp.min_contributors,
         cp.min_winning_votes,
+        cp.min_established_supporters,
         cp.min_agreement_bps
       "#,
     )
@@ -440,7 +464,7 @@ impl ConsensusRoundRepository for Database {
     .bind(status)
     .bind(status.resolution())
     .bind(winning_candidate_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
       match error
@@ -454,9 +478,6 @@ impl ConsensusRoundRepository for Database {
       }
     })?;
 
-    let round = row.map(ConsensusRound::try_from).transpose()?;
-    tx.commit().await?;
-
-    Ok(round)
+    Ok(row.map(ConsensusRound::try_from).transpose()?)
   }
 }

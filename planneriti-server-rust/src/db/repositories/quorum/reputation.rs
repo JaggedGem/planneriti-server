@@ -7,15 +7,15 @@ use crate::{
   db::{
     Database, DatabaseError, DatabaseResult,
     models::quorum::reputation::{
-      ReputationChange, ReputationEventFilters, ReputationEventKindFilter,
+      ReputationChange, ReputationEventFilters, ReputationEventKindFilter, ReputationEventKindRow,
       ReputationEventListQuery, ReputationEventListRow, ReputationEventRow,
     },
   },
   domain::{
     error::{DomainError, DomainResult},
     quorum::contributor::{
-      ConsensusRoundId, ContributorId, ReputationEvent, ReputationEventActor, ReputationEventId,
-      ReputationEventKind, ReputationEventKindRow, ScheduleKind,
+      ConsensusRoundId, ContributorId, ContributorReputation, ReputationEvent,
+      ReputationEventActor, ReputationEventId, ReputationEventKind, ScheduleKind,
     },
     schedule::date_override::SortDirection,
   },
@@ -106,17 +106,21 @@ async fn apply_change_in_tx(
     return Err(DatabaseError::ContributorNotFound);
   };
 
-  let new_reputation = query_scalar::<_, i16>(
+  let new_reputation = i32::from(old_reputation)
+    .saturating_add(change.delta.0)
+    .clamp(0, i32::from(ContributorReputation::MAX));
+  let effective_delta = new_reputation - i32::from(old_reputation);
+
+  sqlx::query(
     r#"
       UPDATE contributors
         SET reputation = $1
       WHERE id = $2
-      RETURNING reputation
       "#,
   )
-  .bind((i32::from(old_reputation) + change.delta.0).clamp(0, 100))
+  .bind(new_reputation)
   .bind(change.contributor_id.0)
-  .fetch_one(&mut **tx)
+  .execute(&mut **tx)
   .await?;
 
   let (event_kind, round_id) = match change.kind {
@@ -159,7 +163,7 @@ async fn apply_change_in_tx(
   .bind(change.contributor_id.0)
   .bind(event_kind)
   .bind(old_reputation)
-  .bind(change.delta.0)
+  .bind(effective_delta)
   .bind(new_reputation)
   .bind(change.reason)
   .bind(Utc::now())
@@ -202,12 +206,14 @@ impl ReputationRepository for Database {
         ON re.round_id = cr.id
       WHERE re.contributor_id = $1
         AND cr.schedule_kind = $2
-      ORDER BY re.created_at DESC
+        AND re.kind = $3
+      ORDER BY re.created_at DESC, re.id DESC
       LIMIT 1
       "#,
     )
     .bind(contributor_id.0)
     .bind(kind)
+    .bind(ReputationEventKindRow::ConsensusAgreement)
     .fetch_optional(&self.0)
     .await?;
 
@@ -226,10 +232,12 @@ impl ReputationRepository for Database {
       FROM reputation_events
       WHERE contributor_id = $1
         AND round_id = $2
+        AND kind = $3
       "#,
     )
     .bind(contributor_id.0)
     .bind(round_id.0)
+    .bind(ReputationEventKindRow::ConsensusAgreement)
     .fetch_optional(&self.0)
     .await?;
 
@@ -326,6 +334,8 @@ impl ReputationRepository for Database {
     for change in changes {
       events.push(apply_change_in_tx(change, &mut tx).await?);
     }
+
+    tx.commit().await?;
 
     Ok(events)
   }

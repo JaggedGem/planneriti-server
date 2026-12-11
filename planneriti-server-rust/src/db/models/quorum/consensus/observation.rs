@@ -71,7 +71,7 @@ pub struct ScheduleObservationRow {
   pub observed_at: DateTime<Utc>,
   pub submitted_at: DateTime<Utc>,
   pub invalidated_at: Option<DateTime<Utc>>,
-  pub invalidated_reason: Option<String>,
+  pub invalidation_reason: Option<String>,
 }
 
 #[derive(Debug, sqlx::FromRow)]

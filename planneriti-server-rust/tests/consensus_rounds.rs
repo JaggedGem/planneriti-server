@@ -33,6 +33,7 @@ async fn accepted_round_copies_its_winning_payload_and_can_only_close_once() {
     max_duration: Duration::minutes(5),
     min_contributors: 2,
     min_winning_votes: 2,
+    min_established_supporters: 1,
     min_agreement_bps: 8000,
   };
   let policy_id = database.find_or_create_policy(&policy).await.unwrap();
@@ -163,6 +164,7 @@ async fn finalized_rounds_use_schema_statuses_and_remain_readable() {
       max_duration: Duration::minutes(1),
       min_contributors: 1,
       min_winning_votes: 1,
+      min_established_supporters: 0,
       min_agreement_bps: 10000,
     })
     .await

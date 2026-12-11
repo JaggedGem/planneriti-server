@@ -1,7 +1,8 @@
 use chrono::{DateTime, Duration, Utc};
-use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
+
+pub use super::schedule::{ScheduleKind, SchedulePayload};
 
 use crate::{
   db::models::quorum::{
@@ -13,7 +14,7 @@ use crate::{
     },
     contributor::{AttestationStatusRow, ContributorRow, ContributorStatusRow},
     publication::{SchedulePublicationReasonRow, SchedulePublicationRow},
-    reputation::ReputationEventRow,
+    reputation::{ReputationEventKindRow, ReputationEventRow},
     snapshot::{ScheduleSnapshotRow, ScheduleSnapshotSourceRow},
   },
   domain::{
@@ -41,6 +42,21 @@ pub enum ContributorStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContributorReputation(u16);
+
+impl ContributorReputation {
+  pub const MAX: u16 = 100;
+
+  pub fn new(value: u16) -> DomainResult<Self> {
+    if value > Self::MAX {
+      return Err(DomainError::InvalidContributorReputation);
+    }
+    Ok(Self(value))
+  }
+
+  pub const fn get(self) -> u16 {
+    self.0
+  }
+}
 
 pub enum AttestationStatus {
   Verified { attested_at: DateTime<Utc> },
@@ -102,7 +118,7 @@ impl TryFrom<ContributorRow> for Contributor {
       attestation_status,
       status: contributor_status,
       created_at: row.created_at,
-      reputation: ContributorReputation(reputation),
+      reputation: ContributorReputation::new(reputation)?,
       last_seen_at: row.last_seen_at,
     })
   }
@@ -145,13 +161,6 @@ pub enum ConsensusRoundStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConsensusRoundId(pub Uuid);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
-#[sqlx(type_name = "schedule_kind", rename_all = "snake_case")]
-pub enum ScheduleKind {
-  Exam,
-  Thesis,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConsensusPolicyId(pub i64);
 
@@ -162,6 +171,7 @@ pub struct ConsensusPolicy {
 
   pub min_contributors: u32,
   pub min_winning_votes: u32,
+  pub min_established_supporters: u32,
   pub min_agreement_bps: u16,
 }
 
@@ -175,6 +185,8 @@ impl TryFrom<ConsensusPolicyRow> for ConsensusPolicy {
       min_contributors: u32::try_from(row.min_contributors)
         .map_err(|source| DomainError::InvalidNumberConversion { source })?,
       min_winning_votes: u32::try_from(row.min_winning_votes)
+        .map_err(|source| DomainError::InvalidNumberConversion { source })?,
+      min_established_supporters: u32::try_from(row.min_established_supporters)
         .map_err(|source| DomainError::InvalidNumberConversion { source })?,
       min_agreement_bps: u16::try_from(row.min_agreement_bps)
         .map_err(|source| DomainError::InvalidNumberConversion { source })?,
@@ -251,10 +263,6 @@ impl TryFrom<ConsensusRoundRow> for ConsensusRound {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScheduleContentHash(pub [u8; 32]);
-
-// todo: implement data structure
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct SchedulePayload {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NormalizationVersion(pub u16);
@@ -382,7 +390,11 @@ impl TryFrom<ScheduleObservationRow> for ScheduleObservation {
     let invalidation = match row.invalidated_at {
       Some(val) => Some(ObservationInvalidation {
         invalidated_at: val,
-        reason: row.invalidated_reason.unwrap().as_str().try_into()?,
+        reason: row
+          .invalidation_reason
+          .ok_or(DomainError::RequiredInvalidationReason)?
+          .as_str()
+          .try_into()?,
       }),
       None => None,
     };
@@ -580,15 +592,6 @@ pub enum ReputationEventKind {
   AdministrativeAdjustment,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
-#[sqlx(type_name = "reputation_event_kind", rename_all = "snake_case")]
-pub enum ReputationEventKindRow {
-  ConsensusAgreement,
-  ConsensusDisagreement,
-  MaliciousSubmission,
-  AdministrativeAdjustment,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReputationEventActor {
   System,
@@ -665,8 +668,8 @@ impl TryFrom<ReputationEventRow> for ReputationEvent {
       contributor_id: ContributorId(row.contributor_id),
       kind,
       created_at: row.created_at,
-      previous_reputation: ContributorReputation(previous_reputation),
-      new_reputation: ContributorReputation(new_reputation),
+      previous_reputation: ContributorReputation::new(previous_reputation)?,
+      new_reputation: ContributorReputation::new(new_reputation)?,
       reason: row.reason,
       created_by,
     })

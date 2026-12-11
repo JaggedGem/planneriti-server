@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use sqlx::{Postgres, QueryBuilder, query, query_as};
+use sqlx::{Postgres, QueryBuilder, Transaction, query, query_as};
 
 use crate::{
   common::PaginatedResult,
@@ -29,6 +29,13 @@ pub trait ContributorRepository: Send + Sync {
 
   fn find_by_id(
     &self,
+    id: ContributorId,
+  ) -> impl Future<Output = DatabaseResult<Option<Contributor>>> + Send;
+
+  /// Serializes changes to the contributor and request checks across rounds.
+  fn find_contributor_for_update(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
     id: ContributorId,
   ) -> impl Future<Output = DatabaseResult<Option<Contributor>>> + Send;
 
@@ -292,7 +299,7 @@ impl ContributorRepository for Database {
         attestation_status, attested_at, created_at, last_seen_at
       ) VALUES (
         $1, $2, $3, $4,
-        $5, $6, $7
+        $5, $6, $7, $8
       )
       RETURNING id, public_key, status, suspended_until, status_reason, reputation,
         attestation_status, attested_at, created_at, last_seen_at
@@ -301,14 +308,33 @@ impl ContributorRepository for Database {
     .bind(contributor.id.0)
     .bind(contributor.public_key.0)
     .bind(ContributorStatusRow::Active)
-    .bind(0)
+    .bind(i32::from(contributor.reputation.get()))
     .bind(attestation_status)
     .bind(attested_at)
     .bind(contributor.created_at)
-    .bind(Utc::now())
+    .bind(contributor.created_at)
     .fetch_one(&self.0)
     .await?;
 
     Ok(row.try_into()?)
+  }
+  async fn find_contributor_for_update(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    id: ContributorId,
+  ) -> DatabaseResult<Option<Contributor>> {
+    let row = query_as::<_, ContributorRow>(
+      r#"
+      SELECT id, public_key, status, suspended_until, status_reason, reputation,
+        attestation_status, attested_at, created_at, last_seen_at
+      FROM contributors
+      WHERE id = $1
+      FOR NO KEY UPDATE
+      "#,
+    )
+    .bind(id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(TryInto::try_into).transpose()?)
   }
 }

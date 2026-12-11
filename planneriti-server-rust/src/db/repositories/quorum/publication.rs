@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use sqlx::{Executor, Postgres, QueryBuilder, query_as};
+use sqlx::{Executor, Postgres, QueryBuilder, Transaction, query, query_as};
 
 use crate::{
   common::PaginatedResult,
@@ -32,6 +32,12 @@ pub trait SchedulePublicationRepository: Send + Sync {
   /// and creates the replacement in the same transaction.
   fn replace_current(
     &self,
+    publication: NewSchedulePublication,
+  ) -> impl Future<Output = DatabaseResult<SchedulePublication>> + Send;
+
+  fn replace_current_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
     publication: NewSchedulePublication,
   ) -> impl Future<Output = DatabaseResult<SchedulePublication>> + Send;
 
@@ -146,12 +152,33 @@ async fn mark_current_superseded(
   Ok(row.map(TryInto::try_into).transpose()?)
 }
 
+async fn lock_publications(
+  tx: &mut Transaction<'_, Postgres>,
+  kind: ScheduleKind,
+) -> DatabaseResult<()> {
+  let key = match kind {
+    ScheduleKind::Exam => 1_i32,
+    ScheduleKind::Thesis => 2_i32,
+  };
+  // The lock also covers the first publication, when there is no row to lock.
+  query("SELECT pg_advisory_xact_lock($1, $2)")
+    .bind(i32::from_be_bytes(*b"PLAN"))
+    .bind(key)
+    .execute(&mut **tx)
+    .await?;
+  Ok(())
+}
+
 impl SchedulePublicationRepository for Database {
   async fn create(
     &self,
     publication: NewSchedulePublication,
   ) -> DatabaseResult<SchedulePublication> {
-    insert_publication(&self.0, publication).await
+    let mut tx = self.0.begin().await?;
+    lock_publications(&mut tx, publication.schedule_kind).await?;
+    let publication = insert_publication(&mut *tx, publication).await?;
+    tx.commit().await?;
+    Ok(publication)
   }
 
   async fn replace_current(
@@ -159,16 +186,25 @@ impl SchedulePublicationRepository for Database {
     publication: NewSchedulePublication,
   ) -> DatabaseResult<SchedulePublication> {
     let mut tx = self.0.begin().await?;
+    let replacement = self.replace_current_in_tx(&mut tx, publication).await?;
+    tx.commit().await?;
+
+    Ok(replacement)
+  }
+
+  async fn replace_current_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    publication: NewSchedulePublication,
+  ) -> DatabaseResult<SchedulePublication> {
+    lock_publications(tx, publication.schedule_kind).await?;
     mark_current_superseded(
-      &mut *tx,
+      &mut **tx,
       publication.schedule_kind,
       publication.published_at,
     )
     .await?;
-    let replacement = insert_publication(&mut *tx, publication).await?;
-    tx.commit().await?;
-
-    Ok(replacement)
+    insert_publication(&mut **tx, publication).await
   }
 
   async fn find_by_id(
@@ -233,7 +269,11 @@ impl SchedulePublicationRepository for Database {
     kind: ScheduleKind,
     superseded_at: DateTime<Utc>,
   ) -> DatabaseResult<Option<SchedulePublication>> {
-    mark_current_superseded(&self.0, kind, superseded_at).await
+    let mut tx = self.0.begin().await?;
+    lock_publications(&mut tx, kind).await?;
+    let publication = mark_current_superseded(&mut *tx, kind, superseded_at).await?;
+    tx.commit().await?;
+    Ok(publication)
   }
 
   async fn list_history(
