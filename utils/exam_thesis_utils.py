@@ -1,3 +1,5 @@
+import base64
+import binascii
 import re
 import subprocess
 import tempfile
@@ -175,18 +177,36 @@ _get_or_refresh_document_entry = odu._get_or_refresh_document_entry
 discover_document_candidates = odu.discover_document_candidates
 
 
+# CEITI sometimes embeds the schedule script as a data URL. Never execute it.
+def _dialog_sources(html: str):
+    yield html
+    for match in re.finditer(
+        r"""<script\b[^>]*?\ssrc\s*=\s*["']data:(?:text|application)/javascript;"""
+        r"""(?:charset=utf-8;)?base64,([^"']+)["']""",
+        html,
+        re.I,
+    ):
+        try:
+            yield base64.b64decode(match[1], validate=True).decode("utf-8")
+        except (binascii.Error, ValueError):
+            continue
+
+
 # The two dialog grids are populated from pipe-delimited template literals in
 # the returned page. Read those literals as data without executing JavaScript.
 def _dialog_events(html, document_type, group, now):
     section, setup = {"exam": ("examene", "setupExams"), "thesis": ("teze", "setupTeze")}[document_type]
     if not re.search(rf"""<section\b[^>]*\bdata-co-detail\s*=\s*["']{section}["']""", html, re.I):
         return []
-    table = re.search(
+    pattern = re.compile(
         rf"\bfunction\s+{setup}\s*\(\s*\)\s*\{{\s*(?://[^\n]*\s*)*"
         r"(?:const|let)\s+\w+\s*=\s*`([^`]*)`",
-        html,
     )
-    if not table:
+    for source in _dialog_sources(html):
+        table = pattern.search(source)
+        if table:
+            break
+    else:
         return []
     events = []
     period_times = _get_thesis_period_times() if document_type == "thesis" else {}
